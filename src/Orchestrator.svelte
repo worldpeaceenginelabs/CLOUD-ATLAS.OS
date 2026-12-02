@@ -60,7 +60,6 @@
     DELETION_TAG_VALUE,
     DEFAULT_ENCRYPTED_KIND,
     buildFilter,
-    createExpiryTracker,
     type NostrEvent,
     type NostrFilter,
     type SubscriptionHandle,
@@ -91,7 +90,7 @@
     combineClaims,
     type Interval,
   } from './orchestrator/coverage';
-  import { loadCoverage, saveCoverage, type CoverageBySegment } from './orchestrator/coverageStore';
+  import { loadCoverage, saveCoverageSegment, type CoverageBySegment } from './orchestrator/coverageStore';
   import { buildListingRows, categoryIdsOf } from './orchestrator/listingView';
   import { tombstoneBlocks } from './orchestrator/tombstoneCheck';
   import {
@@ -104,6 +103,8 @@
     deleteMission as deleteMissionPersisted,
     loadAllMissions,
   } from './orchestrator/missionPersistence';
+  import { getSyncCursor, saveSyncCursor } from './orchestrator/syncCursorStore';
+  import { sweepExpired, SWEEP_INTERVAL_MS } from './orchestrator/dbSweep';
   import { isInteractionMode, type LocationValue } from './hexmenu/domains';
   import LiveOverlay from './live/LiveOverlay.svelte';
   import ListingResultList from './listing/ListingResultList.svelte';
@@ -147,8 +148,6 @@
   /** A relay whose sync run did not complete is retried after this delay, doubling on every further failure up to the maximum. */
   const MISSION_SYNC_RETRY_BASE_MS = 30_000;
   const MISSION_SYNC_RETRY_MAX_MS = 300_000;
-  /** localStorage: `{ [relayUrl]: unix seconds }` — per relay, the start of its last completed mission sync. */
-  const MISSION_SYNC_CURSORS_KEY = 'cloudatlas.missionSyncCursors';
 
   // ═══════════════════════════════════════════════════════════════════
   // Entry point (§1) — plain prop, no exported imperative methods
@@ -326,8 +325,8 @@
 
   let client: NostrClient | null = null;
   let connectedRelays = 0;
-  const listingExpiryTracker = createExpiryTracker();
-  const missionExpiryTracker = createExpiryTracker();
+  /** Runs the cleanup of expired records (dbSweep.ts) every SWEEP_INTERVAL_MS. */
+  let sweepTimer: ReturnType<typeof setInterval> | null = null;
 
   // ─── LIVE session state — at most one active at a time (§11) ───────
 
@@ -1637,7 +1636,7 @@
 
     coverage = { ...coverage, [key]: addInterval(coverage[key] ?? [], from, to) };
 
-    saveCoverage(coverage, horizonSecs());
+    void saveCoverageSegment(key, coverage[key], horizonSecs());
   }
 
   function areaLabelOf(s: ListingSearchSession): string {
@@ -2126,12 +2125,19 @@
     scheduleListingViewPublish();
   }
 
-  async function expireListing(id: string) {
+  /**
+   * Deletes everything expired from the database (dbSweep.ts), then drops
+   * the deleted listings and missions from memory as well. The database is
+   * cleaned first, so memory never shows less than the database still holds.
+   */
+  async function runSweep() {
     try {
-      await deleteListingPersisted(id);
-      forgetListing(id);
-    } catch {
-      // Store nicht verändern, wenn die Persistenzlöschung fehlgeschlagen ist.
+      const removed = await sweepExpired(Math.floor(Date.now() / 1000));
+
+      for (const id of removed.listings) forgetListing(id);
+      for (const id of removed.missions) removeMissionFromStore(id);
+    } catch (err) {
+      console.warn('[Orchestrator] Cleanup of expired records failed:', err);
     }
   }
 
@@ -2175,8 +2181,6 @@
 
       if (isStaleEvent(id, event, true)) return;
 
-      listingExpiryTracker.clear(id);
-
       if (opts.persist) {
         await deleteListingPersisted(id);
       }
@@ -2215,8 +2219,6 @@
       Math.floor(Date.now() / 1000);
 
     if (expiresAt <= now) {
-      listingExpiryTracker.clear(id);
-
       if (opts.persist) {
         await deleteListingPersisted(id);
       }
@@ -2269,12 +2271,6 @@
     cachedListings.set(id, record);
 
     adoptListing(record);
-
-    listingExpiryTracker.set(
-      id,
-      expiresAt,
-      () => expireListing(id),
-    );
   }
 
   function upsertListingInStore(
@@ -2469,8 +2465,6 @@
 
       if (isStaleEvent(id, event, true)) return;
 
-      missionExpiryTracker.clear(id);
-
       if (opts.persist) {
         await deleteMissionPersisted(id);
       }
@@ -2504,8 +2498,6 @@
     if (expiresAt === null) return;
 
     if (expiresAt <= Math.floor(Date.now() / 1000)) {
-      missionExpiryTracker.clear(id);
-
       if (opts.persist) {
         await deleteMissionPersisted(id);
       }
@@ -2570,15 +2562,6 @@
     }
 
     upsertMissionInStore(record);
-
-    missionExpiryTracker.set(id, expiresAt, async () => {
-      try {
-        await deleteMissionPersisted(id);
-        removeMissionFromStore(id);
-      } catch {
-        // Store nicht verändern, wenn die Persistenzlöschung fehlgeschlagen ist.
-      }
-    });
   }
 
   function upsertMissionInStore(
@@ -2612,34 +2595,6 @@
         missions,
       };
     });
-  }
-
-  function readMissionSyncCursors(): Record<string, number> {
-    try {
-      const raw = localStorage.getItem(MISSION_SYNC_CURSORS_KEY);
-      const parsed = raw ? JSON.parse(raw) : null;
-
-      if (!parsed || typeof parsed !== 'object') return {};
-
-      const cursors: Record<string, number> = {};
-
-      for (const [url, at] of Object.entries(parsed)) {
-        if (typeof at === 'number') cursors[url] = at;
-      }
-
-      return cursors;
-    } catch {
-      return {};
-    }
-  }
-
-  function writeMissionSyncCursor(url: string, unixSecs: number) {
-    try {
-      localStorage.setItem(
-        MISSION_SYNC_CURSORS_KEY,
-        JSON.stringify({ ...readMissionSyncCursors(), [url]: unixSecs }),
-      );
-    } catch {}
   }
 
   /**
@@ -2742,7 +2697,7 @@
 
     const startedAt = Math.floor(Date.now() / 1000);
     const windowStart = startedAt - MISSION_TTL_DAYS * 86400;
-    const cursor = readMissionSyncCursors()[url];
+    const cursor = await getSyncCursor(url);
 
     const since =
       cursor === undefined
@@ -2764,7 +2719,7 @@
     if (destroyed) return;
 
     if (complete) {
-      writeMissionSyncCursor(url, startedAt);
+      await saveSyncCursor(url, startedAt);
       missionSyncFailures.delete(url);
       return;
     }
@@ -2859,6 +2814,9 @@
       fetchEntityByDeepLink(openDeepLink);
     }
 
+    // Expired records are removed from the database before anything is read from it.
+    await runSweep();
+
     const cached =
       await loadAllListings();
 
@@ -2886,15 +2844,9 @@
       });
 
       cachedListings.set(record.id, record);
-
-      listingExpiryTracker.set(
-        record.id,
-        record.expiresAt,
-        () => expireListing(record.id),
-      );
     }
 
-    coverage = loadCoverage(horizonSecs());
+    coverage = await loadCoverage(horizonSecs());
 
     // Only the caller's own listings are on the map after a start; anyone
     // else's appear through a search.
@@ -2937,23 +2889,6 @@
           deleted: false,
         });
 
-        missionExpiryTracker.set(
-          mission.id,
-          mission.expiresAt,
-          async () => {
-            try {
-              await deleteMissionPersisted(
-                mission.id,
-              );
-              removeMissionFromStore(
-                mission.id,
-              );
-            } catch {
-              // Store nicht verändern, wenn die Persistenzlöschung fehlgeschlagen ist.
-            }
-          },
-        );
-
         hydratedMissions[mission.id] =
           mission;
       }
@@ -2970,6 +2905,8 @@
     startRelaySync();
 
     startTombstoneWatchers();
+
+    sweepTimer = setInterval(runSweep, SWEEP_INTERVAL_MS);
   });
 
   onDestroy(() => {
@@ -2987,9 +2924,7 @@
 
     missionSyncRetryTimers.clear();
 
-    listingExpiryTracker.clearAll();
-
-    missionExpiryTracker.clearAll();
+    if (sweepTimer) clearInterval(sweepTimer);
 
     client?.disconnect();
   });

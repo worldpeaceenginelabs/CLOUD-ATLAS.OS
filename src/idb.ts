@@ -12,9 +12,11 @@
  *
  * It exposes only reusable IndexedDB plumbing: open a database, define
  * object stores declaratively, and perform get/set/delete/getAll/
- * getAllKeys/clear/has plus raw transactions. Callers supply the schema
- * (store names, key paths, indexes) and the values to store; this module
- * does not interpret either.
+ * getAllKeys/clear/has/count, reads through an index (getFromIndex/
+ * getAllFromIndex/getAllKeysFromIndex), deleting a whole database, plus
+ * raw transactions. Callers supply the schema (store names, key paths,
+ * indexes) and the values to store; this module does not interpret
+ * either.
  *
  * Higher-level modules (e.g. a future `nostr.ts`, `store.ts`, or an
  * orchestrating `Nostr.svelte`) are responsible for deciding what gets
@@ -218,6 +220,22 @@ export class IdbDatabase {
     return pending.then((db) => new IdbDatabase(db));
   }
 
+  /**
+   * Deletes the whole database `name`. Resolves once it is gone (also when
+   * it never existed). If another connection still holds it open the
+   * request waits until that connection closes, so callers that must not
+   * wait should not await the returned promise.
+   */
+  static deleteDatabase(name: string): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(name);
+      request.onsuccess = () => resolve();
+      request.onerror = () => {
+        reject(new IdbError(`Failed to delete database "${name}": ${request.error?.message ?? 'unknown error'}`, request.error));
+      };
+    });
+  }
+
   private assertOpen(): void {
     if (this.closed) {
       throw new IdbError('Database connection is closed');
@@ -298,6 +316,48 @@ export class IdbDatabase {
     const count = await requestToPromise(store.count(key), `has() on "${storeName}"`);
     await transactionDone(tx, `has() on "${storeName}"`);
     return count > 0;
+  }
+
+  /** Returns the number of records in `storeName`, optionally only those within a key range. */
+  async count(storeName: string, query?: IDBValidKey | IDBKeyRange): Promise<number> {
+    this.assertOpen();
+    const tx = this.db.transaction(storeName, 'readonly');
+    const store = tx.objectStore(storeName);
+    const result = await requestToPromise(store.count(query), `count() on "${storeName}"`);
+    await transactionDone(tx, `count() on "${storeName}"`);
+    return result;
+  }
+
+  /** Returns the first record whose key in index `indexName` matches `query`, or `undefined`. */
+  async getFromIndex<T>(storeName: string, indexName: string, query: IDBValidKey | IDBKeyRange): Promise<T | undefined> {
+    this.assertOpen();
+    const tx = this.db.transaction(storeName, 'readonly');
+    const index = tx.objectStore(storeName).index(indexName);
+    const result = await requestToPromise<T | undefined>(index.get(query) as IDBRequest<T | undefined>, `getFromIndex() on "${storeName}.${indexName}"`);
+    await transactionDone(tx, `getFromIndex() on "${storeName}.${indexName}"`);
+    return result;
+  }
+
+  /** Returns all records of `storeName` in the order of index `indexName`, optionally bounded by an index-key range and/or count. */
+  async getAllFromIndex<T>(storeName: string, indexName: string, options?: IdbRangeOptions): Promise<T[]> {
+    this.assertOpen();
+    const tx = this.db.transaction(storeName, 'readonly');
+    const index = tx.objectStore(storeName).index(indexName);
+    const request = index.getAll(options?.query, options?.count) as IDBRequest<T[]>;
+    const result = await requestToPromise(request, `getAllFromIndex() on "${storeName}.${indexName}"`);
+    await transactionDone(tx, `getAllFromIndex() on "${storeName}.${indexName}"`);
+    return result;
+  }
+
+  /** Returns the primary keys of the records matching an index-key range, in the order of index `indexName`. */
+  async getAllKeysFromIndex(storeName: string, indexName: string, options?: IdbRangeOptions): Promise<IdbKey[]> {
+    this.assertOpen();
+    const tx = this.db.transaction(storeName, 'readonly');
+    const index = tx.objectStore(storeName).index(indexName);
+    const request = index.getAllKeys(options?.query, options?.count);
+    const result = await requestToPromise(request, `getAllKeysFromIndex() on "${storeName}.${indexName}"`);
+    await transactionDone(tx, `getAllKeysFromIndex() on "${storeName}.${indexName}"`);
+    return result;
   }
 
   /**

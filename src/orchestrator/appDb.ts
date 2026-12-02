@@ -1,0 +1,168 @@
+/**
+ * appDb.ts — The one IndexedDB database of the app: schema, connection and
+ * the record shapes of the stores that do not have a type elsewhere.
+ * Built on the generic idb.ts; it knows the store names, key paths and
+ * indexes, but nothing about Nostr, relays or what gets persisted when —
+ * that is up to the callers (listingPersistence.ts, missionPersistence.ts,
+ * coverageStore.ts, syncCursorStore.ts, dbSweep.ts and, later, the
+ * receive pipeline).
+ *
+ * WHY ONE DATABASE
+ * IndexedDB transactions only span the stores of one database. Writing a
+ * tombstone and deleting the entity it retires (or blacklisting a pubkey
+ * and deleting all its records) must commit or abort together, so those
+ * stores live side by side here. The key store (keyManager.ts) keeps its
+ * own database on purpose and is not touched.
+ *
+ * STORES
+ *   listings    ListingRecord, key `id` (`${author}:${dTag}`)
+ *   missions    MissionRecord, key `id` (`${author}:${dTag}`)
+ *   tombstones  TombstoneRecord, key `id` (`${kind}:${author}:${dTag}`)
+ *   blacklist   BlacklistRecord, key `pubkey`
+ *   coverage    CoverageRecord, key `segment`
+ *   sync-cursors SyncCursorRecord, key `relayUrl`
+ *
+ * INDEXES
+ *   byEventId    (listings, missions, tombstones; unique) "do we already
+ *                have this event id?" and the unique constraint on it
+ *   byExpiresAt  (listings, missions, tombstones, blacklist) the cleanup
+ *                run deletes by range instead of reading everything
+ *   byAuthor     (listings, missions, tombstones) delete everything of a
+ *                pubkey when it is blacklisted
+ *   byAt         (blacklist) oldest entries first, for the size limit
+ *
+ * LEGACY DATA
+ * The two databases this one replaces (`app-listings`, `app-missions`) and
+ * the localStorage keys for the listing coverage and the mission sync
+ * cursors are removed on first use. The records are caches of what the
+ * relays hold and come back from there. The coverage and the cursors say
+ * "this stretch of time is loaded", which is only true for the records
+ * they belong to, so they go together with them.
+ */
+
+import { IdbDatabase, type IdbSchema } from '../idb';
+import type { Interval } from './coverage';
+
+export const DB_NAME = 'cloudatlas';
+export const DB_VERSION = 1;
+
+export const STORE_LISTINGS = 'listings';
+export const STORE_MISSIONS = 'missions';
+export const STORE_TOMBSTONES = 'tombstones';
+export const STORE_BLACKLIST = 'blacklist';
+export const STORE_COVERAGE = 'coverage';
+export const STORE_SYNC_CURSORS = 'sync-cursors';
+
+export const IDX_EVENT_ID = 'byEventId';
+export const IDX_EXPIRES_AT = 'byExpiresAt';
+export const IDX_AUTHOR = 'byAuthor';
+export const IDX_BLACKLISTED_AT = 'byAt';
+
+/** A blacklist entry is dropped this long after it was made. */
+export const BLACKLIST_TTL_SECS = 90 * 86400;
+/** The blacklist never holds more entries than this; the oldest go first. */
+export const BLACKLIST_MAX_ENTRIES = 50_000;
+
+/**
+ * What a received tombstone leaves behind, so that older versions of the
+ * entity it retired are still recognised as outdated after the entity
+ * itself is gone. `expiresAt` is the tombstone's own expiration.
+ */
+export interface TombstoneRecord {
+  /** `${kind}:${author}:${dTag}` — see `tombstoneId`. */
+  id: string;
+  kind: number;
+  author: string;
+  dTag: string;
+  /** The tombstone event's id. */
+  eventId: string;
+  /** Unix seconds. The tombstone event's `created_at`. */
+  createdAt: number;
+  /** Unix seconds. The tombstone event's `expiration`. */
+  expiresAt: number;
+}
+
+export interface BlacklistRecord {
+  pubkey: string;
+  /** Unix seconds. When the pubkey was blacklisted. */
+  at: number;
+  /** Unix seconds. `at` + BLACKLIST_TTL_SECS. */
+  expiresAt: number;
+}
+
+export interface CoverageRecord {
+  segment: string;
+  intervals: Interval[];
+}
+
+export interface SyncCursorRecord {
+  relayUrl: string;
+  /** Unix seconds. The start of this relay's last completed sync. */
+  at: number;
+}
+
+/** The key under which a tombstone is stored: one per kind and entity. */
+export function tombstoneId(kind: number, author: string, dTag: string): string {
+  return `${kind}:${author}:${dTag}`;
+}
+
+const entityIndexes = [
+  { name: IDX_EVENT_ID, keyPath: 'eventId', unique: true },
+  { name: IDX_EXPIRES_AT, keyPath: 'expiresAt' },
+  { name: IDX_AUTHOR, keyPath: 'author' },
+];
+
+const SCHEMA: IdbSchema = {
+  name: DB_NAME,
+  version: DB_VERSION,
+  stores: [
+    { name: STORE_LISTINGS, keyPath: 'id', indexes: entityIndexes },
+    { name: STORE_MISSIONS, keyPath: 'id', indexes: entityIndexes },
+    { name: STORE_TOMBSTONES, keyPath: 'id', indexes: entityIndexes },
+    {
+      name: STORE_BLACKLIST,
+      keyPath: 'pubkey',
+      indexes: [
+        { name: IDX_EXPIRES_AT, keyPath: 'expiresAt' },
+        { name: IDX_BLACKLISTED_AT, keyPath: 'at' },
+      ],
+    },
+    { name: STORE_COVERAGE, keyPath: 'segment' },
+    { name: STORE_SYNC_CURSORS, keyPath: 'relayUrl' },
+  ],
+};
+
+const LEGACY_DATABASES = ['app-listings', 'app-missions'];
+const LEGACY_LOCAL_STORAGE_KEYS = ['cloudatlas.listingCoverage', 'cloudatlas.missionSyncCursors'];
+
+/**
+ * Removes the data of the storage this database replaced. Best effort and
+ * never waited for: deleting a database that another open tab still holds
+ * only completes once that tab lets go, and must not hold up the start.
+ */
+function removeLegacyStorage(): void {
+  try {
+    for (const key of LEGACY_LOCAL_STORAGE_KEYS) localStorage.removeItem(key);
+  } catch {
+    // localStorage unavailable: nothing to remove.
+  }
+
+  for (const name of LEGACY_DATABASES) {
+    IdbDatabase.deleteDatabase(name).catch(() => {});
+  }
+}
+
+let dbPromise: Promise<IdbDatabase> | null = null;
+
+/** The shared connection; opened on first use, which also clears the legacy storage. */
+export function getDb(): Promise<IdbDatabase> {
+  if (!dbPromise) {
+    removeLegacyStorage();
+    dbPromise = IdbDatabase.open(SCHEMA).catch((err) => {
+      // Let the next call try again instead of keeping a failed open forever.
+      dbPromise = null;
+      throw err;
+    });
+  }
+  return dbPromise;
+}
