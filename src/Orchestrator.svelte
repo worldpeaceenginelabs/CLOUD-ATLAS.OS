@@ -68,8 +68,14 @@
   import {
     getModelPolicy,
     ABSOLUTE_MAX_VALIDITY_DAYS,
+    EVENT_MAX_FUTURE_SECS,
+    LISTING_KIND,
+    LIVE_KIND,
+    LIVE_TTL_SECS,
+    MISSION_KIND,
+    MISSION_TTL_DAYS,
     type ListingModelPolicy,
-  } from './orchestrator/listingPolicy';
+  } from './orchestrator/SharedValidationRules';
   import { getKeypair, parseSecretKey, saveSecretKey } from './orchestrator/keyManager';
   import {
     appStore,
@@ -111,14 +117,7 @@
 
   // ─── Tuning constants (orchestrator's own policy, not infrastructure) ──
 
-  /** Distinct replaceable-event kinds so LIVE claims, LISTINGs and Missions never share a NIP-33 identity space. */
-  const LIVE_KIND = 30079;
-  const LISTING_KIND = 30078;
-  const MISSION_KIND = 30080;
-
   const LIVE_G6_PRECISION = 6;
-  /** Short claim lifetime — renewed by heartbeat well before it elapses. */
-  const LIVE_TTL_SECS = 75;
   /** Heartbeat fires this many seconds before the current claim would expire. */
   const LIVE_HEARTBEAT_LEAD_SECS = 20;
   const LIVE_EXPAND_EMPTY_INTERVAL_MS = 15_000;
@@ -135,16 +134,12 @@
   /** All relays mirror each other, so one complete answer is the full answer: a fetch counts as complete once this many relays have answered completely. */
   const MIN_COMPLETE_RELAYS = 1;
 
-  /** A mission stays visible this long after its last publish; editing/saving it republishes and renews the clock. */
-  const MISSION_TTL_DAYS = 30;
   const MISSION_QUERY_TIMEOUT_MS = 20_000;
 
   /** Mission sync pages are requested newest-first and walk backwards through `until`. A relay may answer with fewer events than this (its own cap) — the sync keeps going until a page brings nothing new. */
   const MISSION_SYNC_PAGE_LIMIT = 500;
   /** How far into the past a mission sync or live subscription reaches beyond its start, to absorb the clock skew of other clients and late propagation: the sync resumes this much before a relay's stored cursor, the live subscriptions start this much before now. */
   const MISSION_SYNC_OVERLAP_SECS = 3600;
-  /** The other half of the clock-skew rule: an event dated further than this into the future is discarded on receipt (relays commonly refuse such events as well). Without it an author could keep an entry at the top of every result list. */
-  const EVENT_MAX_FUTURE_SECS = 900;
   /** A relay whose sync run did not complete is retried after this delay, doubling on every further failure up to the maximum. */
   const MISSION_SYNC_RETRY_BASE_MS = 30_000;
   const MISSION_SYNC_RETRY_MAX_MS = 300_000;
