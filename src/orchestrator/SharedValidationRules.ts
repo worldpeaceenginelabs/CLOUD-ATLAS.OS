@@ -277,7 +277,19 @@ export function parseEventShape(value: unknown): Verdict<NostrEvent> {
     }
   }
 
-  return pass(value as NostrEvent);
+  // A fresh object with exactly the seven fields. This drops anything else the
+  // input object may carry — nostr-tools, for one, marks the events it signed
+  // itself as verified with a hidden property, which must never stand in for a
+  // real check of an event that arrives here.
+  return pass({
+    id: record.id,
+    pubkey: record.pubkey,
+    created_at: record.created_at,
+    kind: record.kind,
+    tags: record.tags as string[][],
+    content: record.content,
+    sig: record.sig,
+  } as NostrEvent);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -337,7 +349,7 @@ function toCoordinate(value: unknown): Coordinate | null {
 }
 
 /** The place a listing is found at: the point, or the start of a route. Mirrors how the publish form reads `location`. */
-function startCoordinateOf(location: unknown): Coordinate | null {
+export function startCoordinateOf(location: unknown): Coordinate | null {
   if (!isPlainObject(location)) return null;
   if (location.geometry === 'point') return toCoordinate(location.point);
   if (location.geometry === 'route') return toCoordinate(location.from);
@@ -697,7 +709,10 @@ function validateMission(event: NostrEvent, cutover: number): Verdict<Validated>
     const point = toCoordinate(location);
     if (!point) return violation('mission point location has no valid coordinates');
     expectedG.push(encode(point.latitude, point.longitude, MISSION_GEOHASH_PRECISION));
-  } else if (location.kind !== 'area') {
+  } else if (location.kind === 'area') {
+    const box = ['west', 'south', 'east', 'north'].every((k) => typeof location[k] === 'number' && Number.isFinite(location[k]));
+    if (!box) return violation('mission area location has no valid bounds');
+  } else {
     return violation('mission location is neither a point nor an area');
   }
 
