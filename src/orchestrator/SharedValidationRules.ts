@@ -328,12 +328,16 @@ function parseJsonObject(text: string): Record<string, any> | null {
   }
 }
 
+// Only "a number" is required of a coordinate, not a range: the geohash tag is
+// computed from the very same numbers by the same function on both sides, so
+// the tag proves the numbers whatever they are, and a map that hands out a
+// longitude of 181 must not get its author blacklisted.
 function isLatitude(v: unknown): v is number {
-  return typeof v === 'number' && Number.isFinite(v) && v >= -90 && v <= 90;
+  return typeof v === 'number' && Number.isFinite(v);
 }
 
 function isLongitude(v: unknown): v is number {
-  return typeof v === 'number' && Number.isFinite(v) && v >= -180 && v <= 180;
+  return typeof v === 'number' && Number.isFinite(v);
 }
 
 interface Coordinate {

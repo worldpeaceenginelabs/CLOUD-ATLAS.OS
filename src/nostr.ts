@@ -4,9 +4,16 @@
  * Generic Nostr infrastructure API.
  *
  * Provides the mechanisms for creating, signing, publishing, querying,
- * subscribing to, verifying, encrypting, and decrypting Nostr events, plus
- * the relay-connectivity and synchronization primitives needed to use those
+ * subscribing to, encrypting, and decrypting Nostr events, plus the
+ * relay-connectivity and synchronization primitives needed to use those
  * mechanisms reliably over real WebSocket relays.
+ *
+ * It is pure transport on the receiving side: whatever a relay sends is
+ * handed on exactly as it came (as `unknown`, together with the relay it
+ * came from). It does not verify, deduplicate, filter or interpret it, and
+ * it treats events of our own pubkey no differently from anyone else's.
+ * Deciding what an incoming event is and whether to believe it is the job
+ * of the receive pipeline (orchestrator/ReceiveVerifyApply.ts).
  *
  * This module knows about the Nostr protocol. It does NOT know about any
  * application built on top of it: no domain models, no business workflows,
@@ -34,7 +41,6 @@ import {
     finalizeEvent,
     generateSecretKey,
     getPublicKey,
-    verifyEvent as verifyNostrEvent,
     type EventTemplate,
     type Event as NostrEvent,
   } from 'nostr-tools/pure';
@@ -72,7 +78,7 @@ import {
   export const DEFAULT_REPLACEABLE_KIND = 30078;
   
   /**
-   * Default event kind used by sendEncrypted()/subscribeEncrypted().
+   * Default event kind used by sendEncrypted().
    * NIP-44 defines the encryption scheme (how content is encrypted/decrypted)
    * and is independent of event kind — it says nothing about which kind an
    * encrypted event should carry. This constant is only this client's
@@ -83,7 +89,6 @@ import {
   
   const RECONNECT_BASE_MS = 1000;
   const RECONNECT_MAX_MS = 30000;
-  const MAX_SEEN_IDS = 10000;
   
   // ═══════════════════════════════════════════════════════════════════════
   // Generic protocol types
@@ -117,7 +122,8 @@ import {
   
   export interface RelayQueryResult {
     status: RelaySyncStatus;
-    events: NostrEvent[];
+    /** The events as the relays sent them, unchecked. */
+    events: unknown[];
     meta: RelayQueryMeta;
   }
   
@@ -144,12 +150,11 @@ import {
   
   interface StoredSubscription {
     id: string;
-    /** Event ids this subscription already delivered. Deduplication is per subscription: a later query must still receive events an earlier query or subscription has already seen. */
-    seenEventIds: Set<string>;
     /** If set, the subscription lives on this one relay only (see queryRelay) instead of on every connected relay. */
     relayUrl?: string;
     filter: NostrFilter;
-    onEvent: (event: NostrEvent) => void;
+    /** Receives every event message of this subscription as the relay sent it: unchecked, undeduplicated. */
+    onEvent: (event: unknown, relayUrl: string) => void;
     onEose?: () => void;
     onEoseRelay?: (relayUrl: string) => void;
   }
@@ -178,7 +183,7 @@ import {
     retries?: number;
     retryBackoffMs?: number;
     timeoutMs?: number;
-    onEvent?: (event: NostrEvent) => void;
+    onEvent?: (event: unknown) => void;
     onMetrics?: (meta: RelayQueryMeta & { status: RelaySyncStatus }) => void;
   }
   
@@ -221,22 +226,6 @@ import {
     return getPublicKey(secretKey);
   }
   
-  /** Verify an event's signature and id. */
-  export function verify(event: NostrEvent): boolean {
-    return verifyNostrEvent(event);
-  }
-  
-  /**
-   * Read the NIP-40 `expiration` tag off an event, if present.
-   * Returns undefined if absent or malformed.
-   */
-  export function getExpiration(event: NostrEvent): number | undefined {
-    const tag = event.tags?.find((t) => t[0] === 'expiration');
-    if (!tag?.[1]) return undefined;
-    const n = parseInt(tag[1], 10);
-    return Number.isFinite(n) ? n : undefined;
-  }
-  
   /**
    * Tag value that marks a parameterized-replaceable event as a
    * deletion/tombstone marker (custom convention, not NIP-09). A tombstone
@@ -245,28 +234,10 @@ import {
    * relays and late subscribers converge on "this `d`-tag from this author
    * is deleted" the same way they converge on any other replaceable state.
    *
-   * This is a generic replaceable-event-level mechanism — it recognizes and
-   * produces tombstone markers, but has no notion of what a `d` tag
-   * identifies in any given application.
+   * This module only produces such markers (publishDeletionMarker); what
+   * one means is for the receiver to decide.
    */
   export const DELETION_TAG_VALUE = 'DELETE';
-  
-  /** True if a replaceable event is a deletion/tombstone marker. */
-  export function isDeletionEvent(event: NostrEvent): boolean {
-    return event.tags?.some((t) => t[0] === 't' && t[1] === DELETION_TAG_VALUE) ?? false;
-  }
-  
-  /**
-   * If `event` is a tombstone marker, returns the identifier (`d` tag) and
-   * author (pubkey) of the replaceable resource it retires. Returns null if
-   * the event isn't a deletion marker, or is missing a `d` tag/pubkey.
-   */
-  export function getDeletionTarget(event: NostrEvent): { dTag: string; author: string } | null {
-    if (!isDeletionEvent(event)) return null;
-    const dTag = event.tags?.find((t) => t[0] === 'd')?.[1];
-    if (!dTag || !event.pubkey) return null;
-    return { dTag, author: event.pubkey };
-  }
   
   /**
    * Build a generic NIP-01 filter from structured options, including
@@ -298,68 +269,6 @@ import {
   }
   
   // ═══════════════════════════════════════════════════════════════════════
-  // Expiry tracker — generic NIP-40 local-timer bookkeeping
-  // ═══════════════════════════════════════════════════════════════════════
-  
-  /**
-   * Tracks per-key local expiry timers (e.g. "fire a callback when this
-   * event's NIP-40 expiration is reached"). Purely a technical convenience
-   * for scheduling setTimeout-based local expiry; carries no opinion about
-   * what a key or an expiry callback means.
-   */
-  export interface ExpiryTracker {
-    /** (Re)schedule a callback to fire at the given unix-seconds timestamp. */
-    set(key: string, expirationUnixSecs: number, onExpire: () => void): void;
-    /** Cancel a pending timer, if any. */
-    clear(key: string): void;
-    /** Cancel all pending timers. */
-    clearAll(): void;
-  }
-  
-  const MAX_TIMEOUT_MS = 2 ** 31 - 1;
-
-  export function createExpiryTracker(): ExpiryTracker {
-    const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  
-    return {
-      set(key, expirationUnixSecs, onExpire) {
-        const existing = timers.get(key);
-        if (existing) clearTimeout(existing);
-  
-        // setTimeout stores its delay as a signed 32-bit int (~24.8 days);
-        // anything longer fires immediately. Arm in chunks and re-check.
-        const arm = () => {
-          const remainingMs = expirationUnixSecs * 1000 - Date.now();
-          const delayMs = Math.min(Math.max(0, remainingMs), MAX_TIMEOUT_MS);
-          timers.set(
-            key,
-            setTimeout(() => {
-              timers.delete(key);
-              if (expirationUnixSecs * 1000 - Date.now() > 0) {
-                arm();
-                return;
-              }
-              onExpire();
-            }, delayMs),
-          );
-        };
-        arm();
-      },
-      clear(key) {
-        const existing = timers.get(key);
-        if (existing) {
-          clearTimeout(existing);
-          timers.delete(key);
-        }
-      },
-      clearAll() {
-        for (const t of timers.values()) clearTimeout(t);
-        timers.clear();
-      },
-    };
-  }
-  
-  // ═══════════════════════════════════════════════════════════════════════
   // NostrClient
   // ═══════════════════════════════════════════════════════════════════════
   
@@ -367,7 +276,7 @@ import {
     relays?: string[];
     /** Default kind used by publishReplaceable() when not overridden per-call. */
     replaceableKind?: number;
-    /** Default kind used by sendEncrypted()/subscribeEncrypted() when not overridden per-call. */
+    /** Default kind used by sendEncrypted() when not overridden per-call. */
     encryptedKind?: number;
     /** Optional hook for structured logging; defaults to a no-op. */
     onLog?: (level: 'info' | 'warn', message: string) => void;
@@ -378,14 +287,13 @@ import {
    *
    * Provides Nostr primitives with no domain-specific logic:
    *   - WebSocket relay connections with exponential-backoff auto-reconnect
-   *   - Event creation, signing, and signature verification
+   *   - Event creation and signing
    *   - NIP-33 parameterized-replaceable event publishing (NIP-40 expiration friendly)
    *   - One-off event publishing
    *   - Subscriptions with late-relay replay, EOSE tracking, and updates
    *   - Reliable snapshot queries (settle-detection, timeout, retry)
    *   - Publish-then-verify workflow
-   *   - NIP-44 payload encryption/decryption and encrypted event send/receive
-   *   - Cross-relay event deduplication
+   *   - NIP-44 payload encryption/decryption and encrypted event sending
    */
   export class NostrClient {
     private readonly sk: Uint8Array;
@@ -404,7 +312,6 @@ import {
      * generic infrastructure for late-relay replay, not a persistence layer.
      */
     private publishReplayBuffer = new Map<string, string>(); // cacheKey -> signed ["EVENT", ...] JSON
-    private verifiedEventIds = new Set<string>(); // signature already checked (avoids re-verifying the same event per subscription)
     private conversationKeys = new Map<string, Uint8Array>(); // peer pubkey -> NIP-44 key
     private reconnectAttempts = new Map<string, number>();
     private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -585,15 +492,16 @@ import {
       this.relayCountCallback(this.getConnectedRelayCount(), this.relays.length);
     }
   
-    // ─── Message handling / dedup / verification ───────────────────────
-  
+    // ─── Message handling ──────────────────────────────────────────────
+
     private handleMessage(raw: string, relayUrl: string): void {
       try {
         const data = JSON.parse(raw);
         if (!Array.isArray(data)) return;
-  
-        if (data[0] === 'EVENT' && data[1] && data[2]) {
-          this.handleIncomingEvent(data[1] as string, data[2] as NostrEvent);
+
+        if (data[0] === 'EVENT' && typeof data[1] === 'string' && data[2] !== undefined) {
+          // Handed on as it came: no verification, no deduplication, no special case for our own pubkey.
+          this.subscriptions.get(data[1])?.onEvent(data[2], relayUrl);
         } else if (data[0] === 'EOSE' && data[1]) {
           const sub = this.subscriptions.get(data[1] as string);
           sub?.onEoseRelay?.(relayUrl);
@@ -602,32 +510,6 @@ import {
       } catch {
         // Malformed relay message — ignore.
       }
-    }
-  
-    private handleIncomingEvent(subId: string, event: NostrEvent): void {
-      const sub = this.subscriptions.get(subId);
-      if (!sub) return;
-
-      const isOwn = event.pubkey === this.pk;
-
-      // Own events skip verification/dedup so self-subscriptions see every echo.
-      if (!isOwn) {
-        // Cross-relay and replay dedup, scoped to this subscription only.
-        if (sub.seenEventIds.has(event.id)) return;
-
-        if (!this.verifiedEventIds.has(event.id)) {
-          if (!verifyNostrEvent(event)) {
-            this.log('warn', `Rejected event with invalid signature: ${event.id?.slice(0, 8)}`);
-            return;
-          }
-
-          addCapped(this.verifiedEventIds, event.id);
-        }
-
-        addCapped(sub.seenEventIds, event.id);
-      }
-
-      sub.onEvent(event);
     }
 
     // ─── Publishing ─────────────────────────────────────────────────────
@@ -692,7 +574,8 @@ import {
       const snapshot = await this.query(options.verifyFilter, {
         ...options.query,
         onEvent: (e) => {
-          if (e.id === event.id) verified = true;
+          // Only "did a relay hand our event back": whether it is believed is for the receive pipeline.
+          if ((e as { id?: unknown } | null)?.id === event.id) verified = true;
           options.query?.onEvent?.(e);
         },
       });
@@ -746,12 +629,12 @@ import {
     subscribe(
       id: string,
       filter: NostrFilter,
-      onEvent: (event: NostrEvent) => void,
+      onEvent: (event: unknown, relayUrl: string) => void,
       onEose?: () => void,
       onEoseRelay?: (relayUrl: string) => void,
       relayUrl?: string,
     ): SubscriptionHandle {
-      this.subscriptions.set(id, { id, seenEventIds: new Set(), relayUrl, filter, onEvent, onEose, onEoseRelay });
+      this.subscriptions.set(id, { id, relayUrl, filter, onEvent, onEose, onEoseRelay });
   
       for (const [url, ws] of this.sockets) {
         if (relayUrl && relayUrl !== url) continue;
@@ -845,9 +728,9 @@ import {
       subIdPrefix: string,
       connectedRelayUrls: string[],
       timeoutMs: number,
-      onEvent?: (event: NostrEvent) => void,
+      onEvent?: (event: unknown) => void,
     ): Promise<RelayQueryResult> {
-      const events: NostrEvent[] = [];
+      const events: unknown[] = [];
       const expected = new Set(connectedRelayUrls);
       const seenEose = new Set<string>();
       const subId = `${subIdPrefix}-${Date.now()}`;
@@ -911,8 +794,8 @@ import {
       url: string,
       filter: NostrFilter,
       options: { timeoutMs?: number } = {},
-    ): Promise<{ complete: boolean; events: NostrEvent[] }> {
-      const events: NostrEvent[] = [];
+    ): Promise<{ complete: boolean; events: unknown[] }> {
+      const events: unknown[] = [];
       const ws = this.sockets.get(url);
 
       if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -989,42 +872,12 @@ import {
       this.log('info', `Encrypted event sent to ${toPubkey.slice(0, 8)}`);
       return event;
     }
-  
-    /**
-     * Subscribe to encrypted events matching a filter, decrypting each
-     * with the sender's derived conversation key before calling back.
-     * Decryption failures are swallowed (logged) rather than surfaced,
-     * since a bad payload from one peer shouldn't break the subscription.
-     * Returns the subscription handle.
-     */
-    subscribeEncrypted(
-      filter: NostrFilter,
-      onDecrypted: (fromPubkey: string, plaintext: string, event: NostrEvent) => void,
-      id: string = `enc-${Date.now()}`,
-    ): SubscriptionHandle {
-      return this.subscribe(id, filter, (event: NostrEvent) => {
-        try {
-          const plaintext = this.decrypt(event.pubkey, event.content);
-          onDecrypted(event.pubkey, plaintext, event);
-        } catch {
-          this.log('warn', `Failed to decrypt event from ${event.pubkey.slice(0, 8)}`);
-        }
-      });
-    }
   }
   
   // ═══════════════════════════════════════════════════════════════════════
   // Internal utilities
   // ═══════════════════════════════════════════════════════════════════════
   
-  /** Adds `id` to `set`, evicting the oldest entry once MAX_SEEN_IDS is exceeded. */
-  function addCapped(set: Set<string>, id: string): void {
-    set.add(id);
-    if (set.size > MAX_SEEN_IDS) {
-      set.delete(set.values().next().value!);
-    }
-  }
-
   function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }

@@ -54,10 +54,6 @@
   import { get } from 'svelte/store';
   import {
     NostrClient,
-    getExpiration,
-    isDeletionEvent,
-    getDeletionTarget,
-    DELETION_TAG_VALUE,
     DEFAULT_ENCRYPTED_KIND,
     buildFilter,
     type NostrEvent,
@@ -68,7 +64,7 @@
   import {
     getModelPolicy,
     ABSOLUTE_MAX_VALIDITY_DAYS,
-    EVENT_MAX_FUTURE_SECS,
+    DELETION_TAG_VALUE,
     LISTING_KIND,
     LIVE_KIND,
     LIVE_TTL_SECS,
@@ -87,7 +83,13 @@
     type MissionLanes,
     type DeepLink,
   } from './orchestrator/appStore';
-  import { runRelayPages } from './orchestrator/pagedQuery';
+  import { runRelayPages, type PagedEvent, type RelayPageQuery } from './orchestrator/pagedQuery';
+  import {
+    createPipeline,
+    type IngestItem,
+    type IngestResult,
+    type BlacklistInfo,
+  } from './orchestrator/ReceiveVerifyApply';
   import {
     addInterval,
     unionIntervals,
@@ -229,7 +231,7 @@
    * once present, across both listings and missions). The URL's domain
    * segment decides the kind (`mission` → MISSION_KIND, any other domain →
    * LISTING_KIND); the fetched event then goes through the normal
-   * processEvent() pipeline — not a second discovery mechanism.
+   * receive pipeline (ingestRaw) — not a second discovery mechanism.
    */
   export let openDeepLink: DeepLink | null = null;
 
@@ -420,111 +422,183 @@
   /** Consecutive incomplete runs per relay — drives the retry back-off. */
   const missionSyncFailures = new Map<string, number>();
   const missionSyncRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Event ids already processed by a mission sync run, across all relays: the same event arriving from seven mirrors is persisted once. */
-  const missionSyncProcessed = new Set<string>();
   let destroyed = false;
 
-  // ─── Generic event processing — kind-agnostic dispatch (persist → store) ──
+  // ─── The receive path: every incoming event goes through the pipeline ────
   //
-  // Every place in this file that receives a raw Nostr event — listing
-  // searches, mission syncs, live subscriptions, our own publish-echoes,
-  // tombstone checks, deep-link fetches — hands it to processEvent() instead
-  // of deciding for itself whether it's a LISTING or a MISSION. The switch
-  // on `event.kind` lives in exactly one place, right below; nowhere else
-  // in the orchestrator branches on kind or calls processListingEvent()/
-  // processMissionEvent() directly.
-  //
-  // Both domain processors share one non-negotiable contract, regardless
-  // of entity type: **event fully processed → persistence awaited to
-  // completion → only then is the store updated.** There is no path where
-  // a store write happens before its persistence has resolved — see
-  // processListingEvent() and processMissionEvent() below for the two
-  // (entity-specific) implementations of that same contract.
+  // Every place in this file that receives an event from a relay — listing
+  // searches, mission syncs, live subscriptions, our own publish read-backs,
+  // tombstone checks, deep-link fetches, LIVE claims and messages — hands it,
+  // unchecked, to ingestRaw(). The pipeline (orchestrator/ReceiveVerifyApply.ts)
+  // decides what the event is, whether to believe it and what to persist;
+  // this file knows no rule of what a valid event is. All it does with the
+  // answer is update what the person sees (applyResult).
 
-  interface ProcessEventOptions {
-    persist: boolean;
+  const pipeline = createPipeline({
+    decrypt: (event) => {
+      try {
+        return client ? client.decrypt(event.pubkey, event.content) : null;
+      } catch {
+        return null;
+      }
+    },
+    fetchAuthorEvents: (pubkey) => fetchAuthorEvents(pubkey),
+    onBlacklisted: (info) => dropBlacklisted(info),
+  });
+
+  interface IngestHooks {
+    live?: (result: Extract<IngestResult, { status: 'live' }>) => void;
+    message?: (result: Extract<IngestResult, { status: 'message' }>) => void;
   }
 
-  /**
-   * Returns the event's NIP-40 `expiration` if it is acceptable on
-   * receipt, otherwise null (→ the caller discards the event). Required:
-   * no tag, a malformed tag, or an expiration more than `maxDays` after the
-   * event's own `created_at` is rejected. Measured from `created_at`, not
-   * from now: that is what guarantees nothing lives longer than `maxDays`
-   * after its `created_at` (see horizonSecs), and it does not depend on
-   * the receiver's clock. An expiration in the past is still returned —
-   * the caller treats that as "expired" and removes the record.
-   */
-  function acceptableExpiration(event: NostrEvent, maxDays: number): number | null {
-    const tag = event.tags?.find((t) => t[0] === 'expiration')?.[1];
-    if (!tag || !/^\d+$/.test(tag)) return null;
+  /** Runs the events through the pipeline and applies every result, in order. */
+  async function ingestRaw(items: IngestItem[], hooks: IngestHooks = {}): Promise<IngestResult[]> {
+    const results = await pipeline.ingestMany(items);
 
-    const expiresAt = getExpiration(event);
-    if (expiresAt === undefined) return null;
+    for (const result of results) applyResult(result, hooks);
 
-    if (expiresAt > event.created_at + maxDays * 86400) return null;
-
-    return expiresAt;
+    return results;
   }
 
-  /**
-   * Newest version seen per logical id (`${author}:${dTag}`), for listings and
-   * missions alike. Relays can hand back an older version of a replaceable
-   * event after a newer one (a lagging relay in a query result, the order
-   * inside one result, a replay after reconnect) — without this check the
-   * older version would overwrite the newer one in the store *and* in
-   * IndexedDB, and a deleted entity could reappear. Also covers a tombstone
-   * arriving before a stale copy of the entity it deleted.
-   *
-   * `created_at` has one-second resolution, so a tie is decided explicitly:
-   * a tombstone beats a live version of the same second.
-   *
-   * Kept independent of the store on purpose: a new listing search empties
-   * the store, but must not make the guard forget a tombstone. Seeded from
-   * the local cache at startup (see onMount).
-   */
-  const latestEventAt = new Map<string, { at: number; deleted: boolean }>();
+  /** What one pipeline result changes in memory. The database was written by the pipeline already. */
+  function applyResult(result: IngestResult, hooks: IngestHooks = {}) {
+    switch (result.status) {
+      case 'stored':
+      case 'known': {
+        const entity = result.entity;
 
-  function isStaleEvent(id: string, event: NostrEvent, deleted: boolean): boolean {
-    const seen = latestEventAt.get(id);
+        if (!entity) return;
 
-    if (seen) {
-      if (event.created_at < seen.at) return true;
-      if (event.created_at === seen.at && seen.deleted && !deleted) return true;
+        if (entity.kind === 'listing') {
+          cachedListings.set(entity.id, entity);
+          adoptListing(entity);
+        } else if (result.status === 'stored') {
+          upsertMissionInStore(entity);
+        }
+
+        return;
+      }
+
+      case 'deleted':
+        if (result.entity === 'listing') forgetListing(result.id);
+        else removeMissionFromStore(result.id);
+        return;
+
+      case 'live':
+        hooks.live?.(result);
+        return;
+
+      case 'message':
+        hooks.message?.(result);
+        return;
+
+      default:
+        return;
     }
+  }
 
-    latestEventAt.set(id, { at: event.created_at, deleted });
-    return false;
+  /** A pubkey was blacklisted and everything of it deleted from the database: drop it from memory too. */
+  function dropBlacklisted(info: BlacklistInfo) {
+    for (const id of info.listings) forgetListing(id);
+    for (const id of info.missions) removeMissionFromStore(id);
+  }
+
+  /**
+   * The id and `created_at` of an event for the page walk — unless the
+   * pipeline refused to read it as an event or its signature did not hold,
+   * in which case it has no say in where the walk goes.
+   */
+  function pagedEventOf(raw: unknown, result: IngestResult): PagedEvent | null {
+    if (result.status === 'rejected' && (result.stage === 'verify' || result.malformed)) return null;
+    if (typeof raw !== 'object' || raw === null) return null;
+
+    const { id, created_at } = raw as { id?: unknown; created_at?: unknown };
+
+    return typeof id === 'string' && typeof created_at === 'number' && Number.isInteger(created_at)
+      ? { id, created_at }
+      : null;
+  }
+
+  /**
+   * One relay's answer to one filter, run through the pipeline before the
+   * page walk (pagedQuery.ts) sees it: the walk's boundaries come from what
+   * the pipeline accepted as events, not from what the relay claimed.
+   */
+  function relayPage(url: string, timeoutMs: number): RelayPageQuery {
+    return async (filter) => {
+      const answer = await client!.queryRelay(url, filter, { timeoutMs });
+      const results = await ingestRaw(answer.events.map((raw) => ({ raw, relay: url, source: 'query' as const })));
+
+      const events: PagedEvent[] = [];
+
+      answer.events.forEach((raw, i) => {
+        const paged = pagedEventOf(raw, results[i]);
+        if (paged) events.push(paged);
+      });
+
+      return { events, complete: answer.complete };
+    };
+  }
+
+  /** Events per page and pages at most when the pipeline asks the relays for everything one pubkey holds. */
+  const AUTHOR_FETCH_PAGE_LIMIT = 100;
+  const AUTHOR_FETCH_MAX_PAGES = 5;
+
+  /**
+   * Everything one pubkey has published that counts towards the limits
+   * (listings, missions, their tombstones, LIVE claims), from all connected
+   * relays, for the pipeline's rate-limit check. Capped: a pubkey with a
+   * flood of events does not make the check endless — it is over the limit
+   * long before the cap.
+   */
+  async function fetchAuthorEvents(pubkey: string): Promise<unknown[]> {
+    if (!client) return [];
+
+    const base = buildFilter({ kinds: [LISTING_KIND, MISSION_KIND, LIVE_KIND], authors: [pubkey] });
+    const collected = new Map<string, unknown>();
+
+    await Promise.all(
+      client.getConnectedRelayUrls().map(async (url) => {
+        const run = await runRelayPages(
+          async (filter) => {
+            const answer = await client!.queryRelay(url, filter, { timeoutMs: LISTING_QUERY_TIMEOUT_MS });
+            const events: PagedEvent[] = [];
+
+            for (const raw of answer.events) {
+              const { id, created_at } = (raw ?? {}) as { id?: unknown; created_at?: unknown };
+
+              if (typeof id === 'string' && typeof created_at === 'number' && Number.isInteger(created_at)) {
+                events.push(raw as PagedEvent);
+              }
+            }
+
+            return { events, complete: answer.complete };
+          },
+          base,
+          {
+            since: horizonSecs(),
+            limit: AUTHOR_FETCH_PAGE_LIMIT,
+            maxPages: AUTHOR_FETCH_MAX_PAGES,
+            shouldStop: () => destroyed,
+          },
+        );
+
+        for (const event of run.events) collected.set(event.id, event);
+      }),
+    );
+
+    return [...collected.values()];
   }
 
   /** Lower bound for the `created_at` of our next event for this id: strictly newer than the newest version we know, so edit/delete in the same second stay ordered on every relay. */
   function nextCreatedAt(id: string): number | undefined {
-    const seen = latestEventAt.get(id);
-    return seen ? seen.at + 1 : undefined;
+    const known = cachedListings.get(id)?.createdAt ?? get(appStore).missions[id]?.createdAt;
+    return known === undefined ? undefined : known + 1;
   }
 
   /** A tombstone only has to outlive the longest-lived copy of the entity it retires. */
   function tombstoneExpirationTag(lifetimeDays: number): string[] {
     return ['expiration', String(Math.floor(Date.now() / 1000) + lifetimeDays * 86400)];
-  }
-
-  async function processEvent(
-    event: NostrEvent,
-    opts: ProcessEventOptions = { persist: true },
-  ) {
-    // Before anything else, so that such an event cannot even move the stale guard.
-    if (event.created_at > nowSecs() + EVENT_MAX_FUTURE_SECS) return;
-
-    switch (event.kind) {
-      case LISTING_KIND:
-        return processListingEvent(event, opts);
-
-      case MISSION_KIND:
-        return processMissionEvent(event, opts);
-
-      default:
-        return;
-    }
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -553,9 +627,7 @@
       { timeoutMs: LISTING_QUERY_TIMEOUT_MS, retries: 1 },
     );
 
-    for (const event of own.events) {
-      await processEvent(event, { persist: true });
-    }
+    await ingestRaw(own.events.map((raw) => ({ raw, source: 'echo' as const })));
   }
 
   /** Same as deleteOwnListing, for a Mission's replaceable identity/kind instead of a listing's. */
@@ -580,9 +652,7 @@
       { timeoutMs: MISSION_QUERY_TIMEOUT_MS, retries: 1 },
     );
 
-    for (const event of own.events) {
-      await processEvent(event, { persist: true });
-    }
+    await ingestRaw(own.events.map((raw) => ({ raw, source: 'echo' as const })));
   }
 
   /**
@@ -608,9 +678,7 @@
       },
     );
 
-    for (const event of result.events) {
-      await processEvent(event, { persist: true });
-    }
+    await ingestRaw(result.events.map((raw) => ({ raw, source: 'deeplink' as const })));
 
     // Someone else's listing is cached but not on the map: show it the way a
     // list row does. (The caller's own are drawn, EntityLayer's deepLink finds them.)
@@ -881,7 +949,11 @@
     session.discoverySub = client.subscribe(
       `live-disc-${session.dTag}`,
       filter,
-      (event) => handleLiveCandidate(session, event),
+      (raw, relay) => {
+        void ingestRaw([{ raw, relay, source: 'subscription' }], {
+          live: ({ event }) => handleLiveCandidate(session, event),
+        });
+      },
     );
   }
 
@@ -899,8 +971,6 @@
     ) {
       return;
     }
-
-    if (isDeletionEvent(event)) return;
 
     let body: any;
 
@@ -1078,35 +1148,20 @@
       since,
     });
 
-    session.dmSub = client.subscribeEncrypted(
-      filter,
-      (fromPubkey, plaintext) => {
-        if (
-          liveSession !== session ||
-          session.status !== 'searching'
-        ) {
-          return;
-        }
-
-        let msg: any;
-
-        try {
-          msg = JSON.parse(plaintext);
-        } catch {
-          return;
-        }
-
-        if (
-          msg?.type !== 'accept' ||
-          msg?.requestId !== session.dTag
-        ) {
-          return;
-        }
-
-        session.peerPubkey = fromPubkey;
-        confirmLiveMatch(session);
-      },
+    session.dmSub = client.subscribe(
       `live-dm-${session.dTag}`,
+      filter,
+      (raw, relay) => {
+        void ingestRaw([{ raw, relay, source: 'subscription' }], {
+          message: ({ event, message }) => {
+            if (liveSession !== session || session.status !== 'searching') return;
+            if (message.type !== 'accept' || message.requestId !== session.dTag) return;
+
+            session.peerPubkey = event.pubkey;
+            confirmLiveMatch(session);
+          },
+        });
+      },
     );
   }
 
@@ -1568,9 +1623,7 @@
 
     if (activeWorkflowToken !== token) return;
 
-    for (const event of own.events) {
-      await processEvent(event, { persist: true });
-    }
+    await ingestRaw(own.events.map((raw) => ({ raw, source: 'echo' as const })));
 
     if (activeWorkflowToken !== token) return;
 
@@ -1596,7 +1649,7 @@
     return Math.floor(Date.now() / 1000);
   }
 
-  /** The oldest `created_at` a live listing can have: acceptableExpiration lets nothing live longer than ABSOLUTE_MAX_VALIDITY_DAYS after its `created_at`. */
+  /** The oldest `created_at` a live listing can have: the rules (SharedValidationRules.ts) let nothing live longer than ABSOLUTE_MAX_VALIDITY_DAYS after its `created_at`. */
   function horizonSecs(): number {
     return nowSecs() - ABSOLUTE_MAX_VALIDITY_DAYS * 86400;
   }
@@ -1670,7 +1723,6 @@
     for (const record of cachedListings.values()) {
       if (
         record.expiresAt > now &&
-        !latestEventAt.get(record.id)?.deleted &&
         matchesSession(record, s)
       ) {
         s.viewIds.add(record.id);
@@ -1782,8 +1834,7 @@
     const runs = await Promise.all(
       relays.map((url) =>
         runRelayPages(
-          (filter) =>
-            client!.queryRelay(url, filter, { timeoutMs: LISTING_QUERY_TIMEOUT_MS }),
+          relayPage(url, LISTING_QUERY_TIMEOUT_MS),
           base,
           {
             since: floor,
@@ -1792,11 +1843,6 @@
             maxPages: 1,
             confirmShortPages: true,
             shouldStop: () => activeWorkflowToken !== token,
-            onEvents: async (events) => {
-              for (const event of events) {
-                await processEvent(event, { persist: true });
-              }
-            },
           },
         ),
       ),
@@ -1858,18 +1904,13 @@
 
         for (let b = 0; b < blocks.length; b++) {
           const run = await runRelayPages(
-            (f) => client!.queryRelay(url, f, { timeoutMs: LISTING_QUERY_TIMEOUT_MS }),
+            relayPage(url, LISTING_QUERY_TIMEOUT_MS),
             blocks[b].filter,
             {
               since,
               limit: LISTING_PAGE_LIMIT,
               maxPages: Infinity,
               shouldStop: () => destroyed || (token !== null && activeWorkflowToken !== token),
-              onEvents: async (events) => {
-                for (const event of events) {
-                  await processEvent(event, { persist: true });
-                }
-              },
             },
           );
 
@@ -1913,7 +1954,7 @@
     if (!client) return;
 
     await runRelayPages(
-      (filter) => client!.queryRelay(url, filter, { timeoutMs: LISTING_QUERY_TIMEOUT_MS }),
+      relayPage(url, LISTING_QUERY_TIMEOUT_MS),
       buildFilter({
         kinds: [LISTING_KIND],
         authors: [client.pubkey],
@@ -1924,11 +1965,6 @@
         limit: LISTING_PAGE_LIMIT,
         maxPages: Infinity,
         shouldStop: () => destroyed,
-        onEvents: async (events) => {
-          for (const event of events) {
-            await processEvent(event, { persist: true });
-          }
-        },
       },
     );
   }
@@ -2153,121 +2189,6 @@
     }
   }
 
-  /**
-   * The single receive-path pipeline for every listing-kind event,
-   * regardless of source (search page, tombstone check, our own
-   * just-published listing fetched back, or a deep link). Only ever called
-   * from processEvent() — the `LISTING_KIND` case of its switch — never
-   * directly. Persistence is always awaited to completion before cache,
-   * list or map are touched; see the persist → store contract above
-   * processEvent().
-   */
-  async function processListingEvent(
-    event: NostrEvent,
-    opts: ProcessEventOptions,
-  ) {
-    if (isDeletionEvent(event)) {
-      const target = getDeletionTarget(event);
-
-      if (!target) return;
-
-      const id =
-        `${target.author}:${target.dTag}`;
-
-      if (isStaleEvent(id, event, true)) return;
-
-      if (opts.persist) {
-        await deleteListingPersisted(id);
-      }
-
-      forgetListing(id);
-
-      return;
-    }
-
-    const dTag = dTagOf(event);
-    if (!dTag) return;
-
-    const id =
-      `${event.pubkey}:${dTag}`;
-
-    if (isStaleEvent(id, event, false)) return;
-
-    // This exact version is already cached: nothing to persist, it only may
-    // have become part of the current list.
-    const known = cachedListings.get(id);
-
-    if (known?.eventId === event.id) {
-      adoptListing(known);
-      return;
-    }
-
-    const expiresAt =
-      acceptableExpiration(
-        event,
-        ABSOLUTE_MAX_VALIDITY_DAYS,
-      );
-
-    if (expiresAt === null) return;
-
-    const now =
-      Math.floor(Date.now() / 1000);
-
-    if (expiresAt <= now) {
-      if (opts.persist) {
-        await deleteListingPersisted(id);
-      }
-
-      forgetListing(id);
-
-      return;
-    }
-
-    let content: Record<string, any>;
-
-    try {
-      content = JSON.parse(event.content);
-    } catch {
-      return;
-    }
-
-    // Every listing states how it can be taken part in; one that doesn't is not valid.
-    if (!isInteractionMode(content.interactionMode)) return;
-
-    const record: ListingRecord = {
-      kind: 'listing',
-      id,
-      eventId: event.id,
-      author: event.pubkey,
-      dTag,
-      domain:
-        event.tags.find(
-          (t) => t[0] === 'domain',
-        )?.[1] ?? '',
-      model:
-        event.tags.find(
-          (t) => t[0] === 'model',
-        )?.[1] ?? '',
-      createdAt: event.created_at,
-      expiresAt,
-      location:
-        extractStartCoordinate(
-          content.location as
-            | LocationValue
-            | undefined,
-        ),
-      content,
-    };
-
-    if (opts.persist) {
-      await saveListing(record);
-    }
-
-    cachedListings.set(id, record);
-
-    adoptListing(record);
-  }
-
   function upsertListingInStore(
     record: ListingRecord,
   ) {
@@ -2316,8 +2237,8 @@
         tags: { t: [DELETION_TAG_VALUE] },
         since: nowSecs() - MISSION_SYNC_OVERLAP_SECS,
       }),
-      (event) => {
-        processEvent(event, { persist: true });
+      (raw, relay) => {
+        void ingestRaw([{ raw, relay, source: 'subscription' }]);
       },
     );
   }
@@ -2421,9 +2342,7 @@
 
     if (activeWorkflowToken !== token) return;
 
-    for (const event of own.events) {
-      await processEvent(event, { persist: true });
-    }
+    await ingestRaw(own.events.map((raw) => ({ raw, source: 'echo' as const })));
 
     endWorkflow();
 
@@ -2433,130 +2352,6 @@
     if (published) {
       requestOpen(published, { fly: true, temporary: false });
     }
-  }
-
-  /**
-   * The single receive-path pipeline for every mission-kind event,
-   * regardless of source (mission sync, the live subscription, our own
-   * just-published mission fetched back, or the mission tombstone sync and
-   * watcher). Only ever called from
-   * processEvent() — the `MISSION_KIND` case of its switch — never
-   * directly. Same persist → store contract as processListingEvent():
-   * persistence is always awaited to completion before the store is
-   * touched.
-   */
-  async function processMissionEvent(
-    event: NostrEvent,
-    opts: ProcessEventOptions,
-  ) {
-    if (isDeletionEvent(event)) {
-      const target =
-        getDeletionTarget(event);
-
-      if (!target) return;
-
-      const id =
-        `${target.author}:${target.dTag}`;
-
-      if (isStaleEvent(id, event, true)) return;
-
-      if (opts.persist) {
-        await deleteMissionPersisted(id);
-      }
-
-      removeMissionFromStore(id);
-
-      return;
-    }
-
-    const dTag = dTagOf(event);
-    if (!dTag) return;
-
-    const id =
-      `${event.pubkey}:${dTag}`;
-
-    if (isStaleEvent(id, event, false)) return;
-
-    // This exact version is already in the store: nothing to persist or update.
-    if (get(appStore).missions[id]?.eventId === event.id) return;
-
-    // Must come after the stale check: an old, already-expired version
-    // handed back by a lagging relay must not remove a freshly renewed one.
-    // A mission without a valid `expiration` tag (or one beyond
-    // MISSION_TTL_DAYS after its `created_at`) is discarded — no fallback.
-    const expiresAt =
-      acceptableExpiration(
-        event,
-        MISSION_TTL_DAYS,
-      );
-
-    if (expiresAt === null) return;
-
-    if (expiresAt <= Math.floor(Date.now() / 1000)) {
-      if (opts.persist) {
-        await deleteMissionPersisted(id);
-      }
-
-      removeMissionFromStore(id);
-
-      return;
-    }
-
-    let parsed: any;
-
-    try {
-      parsed = JSON.parse(event.content);
-    } catch {
-      return;
-    }
-
-    const location =
-      parsed?.location;
-
-    if (
-      !location ||
-      (location.kind !== 'point' &&
-        location.kind !== 'area')
-    ) {
-      return;
-    }
-
-    const record: MissionRecord = {
-      kind: 'mission',
-      id,
-      eventId: event.id,
-      author: event.pubkey,
-      dTag,
-      location,
-      createdAt: event.created_at,
-      expiresAt,
-      content: {
-        title:
-          typeof parsed.title === 'string'
-            ? parsed.title
-            : '',
-        description:
-          typeof parsed.description === 'string'
-            ? parsed.description
-            : '',
-        lanes: {
-          brainstorming:
-            parsed.lanes?.brainstorming ?? '',
-          meetanddo:
-            parsed.lanes?.meetanddo ?? '',
-          petition:
-            parsed.lanes?.petition ?? '',
-          crowdfunding:
-            parsed.lanes?.crowdfunding ?? '',
-        },
-      },
-    };
-
-    if (opts.persist) {
-      await saveMission(record);
-    }
-
-    upsertMissionInStore(record);
   }
 
   function upsertMissionInStore(
@@ -2611,23 +2406,13 @@
     if (!client) return false;
 
     const run = await runRelayPages(
-      (filter) =>
-        client!.queryRelay(url, filter, { timeoutMs: MISSION_QUERY_TIMEOUT_MS }),
+      relayPage(url, MISSION_QUERY_TIMEOUT_MS),
       buildFilter({ kinds: [MISSION_KIND], tags: { t: ['mission'] } }),
       {
         since,
         limit: MISSION_SYNC_PAGE_LIMIT,
         maxPages: Infinity,
         shouldStop: () => destroyed,
-        onEvents: async (events) => {
-          for (const event of events) {
-            if (missionSyncProcessed.has(event.id)) continue;
-
-            await processEvent(event, { persist: true });
-
-            missionSyncProcessed.add(event.id);
-          }
-        },
       },
     );
 
@@ -2647,23 +2432,13 @@
     if (!client) return false;
 
     const run = await runRelayPages(
-      (filter) =>
-        client!.queryRelay(url, filter, { timeoutMs: MISSION_QUERY_TIMEOUT_MS }),
+      relayPage(url, MISSION_QUERY_TIMEOUT_MS),
       buildFilter({ kinds: [MISSION_KIND], tags: { t: [DELETION_TAG_VALUE] } }),
       {
         since,
         limit: MISSION_SYNC_PAGE_LIMIT,
         maxPages: Infinity,
         shouldStop: () => destroyed,
-        onEvents: async (events) => {
-          for (const event of events) {
-            if (missionSyncProcessed.has(event.id)) continue;
-
-            await processEvent(event, { persist: true });
-
-            missionSyncProcessed.add(event.id);
-          }
-        },
       },
     );
 
@@ -2755,8 +2530,8 @@
         tags: { t: ['mission'] },
         since: nowSecs() - MISSION_SYNC_OVERLAP_SECS,
       }),
-      (event) => {
-        processEvent(event, { persist: true });
+      (raw, relay) => {
+        void ingestRaw([{ raw, relay, source: 'subscription' }]);
       },
     );
 
@@ -2802,13 +2577,6 @@
 
     client.connect();
 
-    // Resolve an App.svelte deep link only after the Nostr client exists.
-    // This avoids the startup race where openDeepLink is already populated
-    // while client is still null.
-    if (openDeepLink) {
-      fetchEntityByDeepLink(openDeepLink);
-    }
-
     // Expired records are removed from the database before anything is read from it.
     await runSweep();
 
@@ -2832,11 +2600,6 @@
         ).catch(() => {});
         continue;
       }
-
-      latestEventAt.set(record.id, {
-        at: record.createdAt,
-        deleted: false,
-      });
 
       cachedListings.set(record.id, record);
     }
@@ -2879,11 +2642,6 @@
           continue;
         }
 
-        latestEventAt.set(mission.id, {
-          at: mission.createdAt,
-          deleted: false,
-        });
-
         hydratedMissions[mission.id] =
           mission;
       }
@@ -2895,6 +2653,13 @@
           ...hydratedMissions,
         },
       }));
+    }
+
+    // Resolve an App.svelte deep link only after the Nostr client exists and
+    // the local records are loaded: what the link fetches is then judged
+    // against what we already hold.
+    if (openDeepLink) {
+      fetchEntityByDeepLink(openDeepLink);
     }
 
     startRelaySync();

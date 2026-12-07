@@ -134,7 +134,8 @@ export type IngestResult =
   | { status: 'known'; entity?: ListingRecord | MissionRecord }
   /** An older version than the one held, or retired by a tombstone. */
   | { status: 'stale' }
-  | { status: 'rejected'; stage: 'receive' | 'verify' | 'apply'; reason: string; blacklisted?: BlacklistInfo }
+  /** `malformed` is set when the input could not even be read as an event (not JSON, wrong structure). */
+  | { status: 'rejected'; stage: 'receive' | 'verify' | 'apply'; reason: string; blacklisted?: BlacklistInfo; malformed?: true }
   | { status: 'error'; reason: string };
 
 export interface PipelineDeps {
@@ -496,12 +497,12 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       try {
         value = JSON.parse(value);
       } catch {
-        return { result: rejected('receive', 'not valid JSON') };
+        return { result: { status: 'rejected', stage: 'receive', reason: 'not valid JSON', malformed: true } };
       }
     }
 
     const shape = parseEventShape(value);
-    if (shape.ok === false) return { result: rejected('receive', shape.reason) };
+    if (shape.ok === false) return { result: { status: 'rejected', stage: 'receive', reason: shape.reason, malformed: true } };
 
     const event = shape.value;
 
@@ -912,6 +913,3 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
-
-/** The app-wide pipeline. */
-export const pipeline = createPipeline();

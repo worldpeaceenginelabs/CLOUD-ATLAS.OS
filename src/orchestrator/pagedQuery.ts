@@ -18,11 +18,23 @@
  * seconds. This assumes a relay answers at least `limit` events per request.
  */
 
-import type { NostrEvent, NostrFilter } from '../nostr';
+import type { NostrFilter } from '../nostr';
+
+/**
+ * The part of an event the walk reads: its id (to count it once) and its
+ * `created_at` (the page boundary). The walk does not look at anything else
+ * and does not judge an event; the caller's page query hands in only events
+ * it vouches for — in the app, those that passed the receive pipeline's
+ * checks (see Orchestrator.svelte, relayPage).
+ */
+export interface PagedEvent {
+  id: string;
+  created_at: number;
+}
 
 /** One relay's answer to one filter. `complete` is true only if the relay finished with EOSE. */
 export interface RelayPage {
-  events: NostrEvent[];
+  events: PagedEvent[];
   complete: boolean;
 }
 
@@ -49,7 +61,7 @@ export interface PageRunOptions {
   /** Checked before every page; true ends the run as incomplete (workflow aborted). */
   shouldStop?: () => boolean;
   /** Called with each page's new (not yet seen in this run) events, before the next page is requested. */
-  onEvents?: (events: NostrEvent[]) => Promise<void> | void;
+  onEvents?: (events: PagedEvent[]) => Promise<void> | void;
   /**
    * Upper bound of the limit `drainSecond` asks for when one second holds
    * more events than a page. If the second is still not delivered whole
@@ -61,7 +73,7 @@ export interface PageRunOptions {
 
 export interface PageRun {
   /** Every distinct event this run received, in arrival order. */
-  events: NostrEvent[];
+  events: PagedEvent[];
   /** True only if every page request was answered completely (EOSE) and the run was not stopped. */
   complete: boolean;
   /** True if a page brought nothing new: the relay has nothing older in the window. Meaningful only when `complete`. */
@@ -76,7 +88,7 @@ export async function runRelayPages(
   options: PageRunOptions,
 ): Promise<PageRun> {
   const seen = new Set<string>();
-  const events: NostrEvent[] = [];
+  const events: PagedEvent[] = [];
   const maxSecondLimit = options.maxSecondLimit ?? options.limit * 64;
   let until = options.until;
   let oldest: number | null = null;
@@ -86,7 +98,7 @@ export async function runRelayPages(
   let confirmed = false;
 
   /** Records the answer's new events and hands them to the caller. */
-  const take = async (batch: NostrEvent[]): Promise<NostrEvent[]> => {
+  const take = async (batch: PagedEvent[]): Promise<PagedEvent[]> => {
     const fresh = batch.filter((e) => !seen.has(e.id));
 
     for (const event of fresh) {
