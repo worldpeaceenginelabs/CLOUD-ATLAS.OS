@@ -204,6 +204,8 @@ import {
     kind?: number;
     /** Lower bound for `created_at` (unix seconds). Callers pass the newest version they know of plus one, so a follow-up event (edit, tombstone) is strictly newer than its predecessor even within the same second. */
     minCreatedAt?: number;
+    /** The exact `created_at` (unix seconds) to sign with, instead of the device clock. Callers that derive the expiration from `created_at` (or stamp with a synchronised time) pass it; `minCreatedAt` is ignored then. */
+    createdAt?: number;
   }
   
   export interface PublishWithVerifyOptions extends ReplaceableEventInput {
@@ -547,7 +549,7 @@ import {
       const kind = input.kind ?? this.replaceableKind;
       const template: EventTemplate = {
         kind,
-        created_at: Math.max(Math.floor(Date.now() / 1000), input.minCreatedAt ?? 0),
+        created_at: input.createdAt ?? Math.max(Math.floor(Date.now() / 1000), input.minCreatedAt ?? 0),
         tags: [['d', input.dTag], ...(input.tags ?? [])],
         content: input.content,
       };
@@ -608,6 +610,7 @@ import {
       extraTags: string[][] = [],
       kind?: number,
       minCreatedAt?: number,
+      createdAt?: number,
     ): NostrEvent {
       return this.publishReplaceable({
         dTag,
@@ -615,6 +618,7 @@ import {
         content: '',
         kind,
         minCreatedAt,
+        createdAt,
       });
     }
   
@@ -859,11 +863,11 @@ import {
      * pubkey. `tags` are additional plaintext tags (e.g. NIP-40 expiration);
      * `p` is always added automatically per NIP-44 convention.
      */
-    sendEncrypted(toPubkey: string, plaintext: string, tags: string[][] = [], kind?: number): NostrEvent {
+    sendEncrypted(toPubkey: string, plaintext: string, tags: string[][] = [], kind?: number, createdAt?: number): NostrEvent {
       const ciphertext = this.encrypt(toPubkey, plaintext);
       const template: EventTemplate = {
         kind: kind ?? this.encryptedKind,
-        created_at: Math.floor(Date.now() / 1000),
+        created_at: createdAt ?? Math.floor(Date.now() / 1000),
         tags: [['p', toPubkey], ...tags],
         content: ciphertext,
       };

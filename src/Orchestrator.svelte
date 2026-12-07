@@ -65,13 +65,20 @@
     getModelPolicy,
     ABSOLUTE_MAX_VALIDITY_DAYS,
     DELETION_TAG_VALUE,
+    LIMITS,
     LISTING_KIND,
     LIVE_KIND,
-    LIVE_TTL_SECS,
     MISSION_KIND,
     MISSION_TTL_DAYS,
+    liveExpiration,
+    listingExpiration,
+    missionExpiration,
+    remainingSlots,
+    tombstoneExpiration,
+    zonedFromLocalDateTime,
     type ListingModelPolicy,
   } from './orchestrator/SharedValidationRules';
+  import { timeSync } from './orchestrator/TimeSync';
   import { getKeypair, parseSecretKey, saveSecretKey } from './orchestrator/keyManager';
   import {
     appStore,
@@ -324,6 +331,8 @@
   let connectedRelays = 0;
   /** Runs the cleanup of expired records (dbSweep.ts) every SWEEP_INTERVAL_MS. */
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
+  /** Stops the regular sync of the clock with the time services (TimeSync.ts). */
+  let stopTimeSync: (() => void) | null = null;
 
   // ─── LIVE session state — at most one active at a time (§11) ───────
 
@@ -411,7 +420,7 @@
   // the listings it shows (see fetchTombstonesFor), and each relay is asked
   // once for the caller's own on connect (see checkOwnTombstonesOnRelay).
   // A tombstone only has to outlive the longest-lived copy of what it
-  // retires — see tombstoneExpirationTag().
+  // retires — see tombstoneExpiration() in SharedValidationRules.ts.
   let missionTombstoneSub: SubscriptionHandle | null = null;
 
   // ─── Mission sync — paginated catch-up plus a standing live subscription ──
@@ -596,9 +605,61 @@
     return known === undefined ? undefined : known + 1;
   }
 
-  /** A tombstone only has to outlive the longest-lived copy of the entity it retires. */
-  function tombstoneExpirationTag(lifetimeDays: number): string[] {
-    return ['expiration', String(Math.floor(Date.now() / 1000) + lifetimeDays * 86400)];
+  const TIME_UNAVAILABLE =
+    'The time could not be checked online right now, so nothing can be published. Check your connection and try again.';
+
+  /**
+   * The time to stamp an event we publish with: the synchronised time (see
+   * TimeSync.ts), asking the time services first if it is not synchronised.
+   * Null if they cannot agree — nothing is published then, because an event
+   * stamped with a wrong clock would be taken for an offence by everyone else.
+   */
+  async function publishTime(): Promise<number | null> {
+    let now = timeSync.trustedNowSecs();
+
+    if (now === null) {
+      await timeSync.sync();
+      now = timeSync.trustedNowSecs();
+    }
+
+    return now;
+  }
+
+  /** `publishTime()`, but never older than the newest version we know of for `id`: an edit or a tombstone must be strictly newer than what it replaces. */
+  async function stampFor(id: string): Promise<number | null> {
+    const now = await publishTime();
+    if (now === null) return null;
+
+    const next = nextCreatedAt(id);
+    return next === undefined ? now : Math.max(now, next);
+  }
+
+  /** `created_at` of the last claim we published per LIVE session: a status change within the second of a heartbeat must still be newer. */
+  const liveLastCreatedAt = new Map<string, number>();
+
+  /**
+   * Asks the relays what the caller has published and still counts, runs it
+   * through the pipeline (so only verified events count, and tombstones and
+   * expirations apply), and says whether one more of this class may be
+   * published. Sets the error and returns false if not.
+   */
+  async function checkPublishLimit(entityClass: 'listing' | 'mission'): Promise<boolean> {
+    if (!client) return false;
+
+    const held = await fetchAuthorEvents(client.pubkey);
+    await ingestRaw(held.map((raw) => ({ raw, source: 'echo' as const })));
+
+    const active = await pipeline.activeEntities(client.pubkey);
+
+    if (remainingSlots(active, entityClass) > 0) return true;
+
+    setError(
+      entityClass === 'mission'
+        ? `You already have ${LIMITS.mission} active missions, the most allowed at once. Delete one first.`
+        : `You already have ${LIMITS.listing} active listings, the most allowed at once. Delete one first.`,
+    );
+
+    return false;
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -614,12 +675,20 @@
       return;
     }
 
+    const createdAt = await stampFor(id);
+
+    if (createdAt === null) {
+      setError(TIME_UNAVAILABLE);
+      return;
+    }
+
     const dTag = id.slice(id.indexOf(':') + 1);
     const marker = client.publishDeletionMarker(
       dTag,
-      [tombstoneExpirationTag(ABSOLUTE_MAX_VALIDITY_DAYS)],
+      [['expiration', String(tombstoneExpiration(LISTING_KIND, createdAt))]],
       LISTING_KIND,
-      nextCreatedAt(id),
+      undefined,
+      createdAt,
     );
 
     const own = await client.query(
@@ -639,12 +708,20 @@
       return;
     }
 
+    const createdAt = await stampFor(id);
+
+    if (createdAt === null) {
+      setError(TIME_UNAVAILABLE);
+      return;
+    }
+
     const dTag = id.slice(id.indexOf(':') + 1);
     const marker = client.publishDeletionMarker(
       dTag,
-      [tombstoneExpirationTag(MISSION_TTL_DAYS)],
+      [['expiration', String(tombstoneExpiration(MISSION_KIND, createdAt))]],
       MISSION_KIND,
-      nextCreatedAt(id),
+      undefined,
+      createdAt,
     );
 
     const own = await client.query(
@@ -865,8 +942,13 @@
   ): Promise<boolean> {
     if (!client) return false;
 
-    const expiresAt =
-      Math.floor(Date.now() / 1000) + LIVE_TTL_SECS;
+    const now = await publishTime();
+    if (now === null) return false;
+
+    const createdAt = Math.max(now, (liveLastCreatedAt.get(session.dTag) ?? 0) + 1);
+    liveLastCreatedAt.set(session.dTag, createdAt);
+
+    const expiresAt = liveExpiration(createdAt);
 
     const counterKind =
       session.role === 'requester' ? 'need' : 'offer';
@@ -886,6 +968,7 @@
         ['expiration', String(expiresAt)],
       ],
       content: body,
+      createdAt,
       verifyFilter: {
         kinds: [LIVE_KIND],
         authors: [client.pubkey],
@@ -1088,21 +1171,27 @@
     session.awaitingConfirmation = true;
     syncLiveStore(session);
 
-    client?.sendEncrypted(
-      offer.pubkey,
-      JSON.stringify({
-        type: 'accept',
-        requestId: offer.requestId,
-      }),
-      [
-        [
-          'expiration',
-          String(
-            Math.floor(Date.now() / 1000) + LIVE_TTL_SECS,
-          ),
-        ],
-      ],
-    );
+    void (async () => {
+      const createdAt = await publishTime();
+
+      if (createdAt === null || !client) {
+        // Without a checked time nothing is sent; the driver can accept again.
+        session.awaitingConfirmation = false;
+        syncLiveStore(session);
+        return;
+      }
+
+      client.sendEncrypted(
+        offer.pubkey,
+        JSON.stringify({
+          type: 'accept',
+          requestId: offer.requestId,
+        }),
+        [['expiration', String(liveExpiration(createdAt))]],
+        undefined,
+        createdAt,
+      );
+    })();
   }
 
   /** Driver clicks Decline on the currently offered rider — a purely local matching step (§ spec: never an event shown to the rider). Immediately presents the next queued rider, if any. */
@@ -1369,25 +1458,6 @@
   // LISTING mode (§3)
   // ═══════════════════════════════════════════════════════════════════
 
-  function parseTimestamp(raw: unknown): number | null {
-    if (raw == null || raw === '') return null;
-
-    if (typeof raw === 'number') {
-      return raw > 1e12
-        ? Math.floor(raw / 1000)
-        : Math.floor(raw);
-    }
-
-    if (typeof raw === 'string') {
-      const ms = Date.parse(raw);
-      return Number.isNaN(ms)
-        ? null
-        : Math.floor(ms / 1000);
-    }
-
-    return null;
-  }
-
   /**
    * Stable string form of a JSON value: object keys sorted recursively and
    * strings trimmed, so two payloads with the same attributes compare equal
@@ -1484,47 +1554,47 @@
       return;
     }
 
-    const now = Math.floor(Date.now() / 1000);
+    const createdAt = await publishTime();
 
-    let expiresAt: number;
+    if (activeWorkflowToken !== token) return;
 
-    if (policy.referenceField) {
-      const refTs = parseTimestamp(
-        content[policy.referenceField],
-      );
-
-      if (refTs != null) {
-        const maxLeadSecs = policy.maxLeadDays * 86400;
-
-        if (refTs <= now) {
-          setError('That date is already in the past.');
-          return;
-        }
-
-        if (refTs - now > maxLeadSecs) {
-          setError(
-            `This can only be published up to ${policy.maxLeadDays} day(s) in advance.`,
-          );
-          return;
-        }
-
-        expiresAt = refTs;
-      } else {
-        expiresAt =
-          now + policy.maxLeadDays * 86400;
-      }
-    } else {
-      expiresAt =
-        now + policy.maxLeadDays * 86400;
+    if (createdAt === null) {
+      setError(TIME_UNAVAILABLE);
+      return;
     }
 
-    expiresAt = Math.min(
-      expiresAt,
-      now + ABSOLUTE_MAX_VALIDITY_DAYS * 86400,
-    );
+    // A date a model keeps its listing for is stored with its time zone, so that
+    // every receiver reads the same instant and can check the expiration exactly.
+    const publishedContent: Record<string, any> = { ...content };
+
+    if (policy.referenceField) {
+      const typed = content[policy.referenceField];
+      const zoned = typeof typed === 'string' ? zonedFromLocalDateTime(typed) : null;
+
+      if (zoned) publishedContent[policy.referenceField] = zoned;
+    }
+
+    const expiration = listingExpiration(policy, publishedContent, createdAt);
+
+    if (expiration.ok === false) {
+      setError(
+        expiration.error === 'reference_in_past'
+          ? 'That date is already in the past.'
+          : expiration.error === 'reference_too_far'
+            ? `This can only be published up to ${policy.maxLeadDays} day(s) in advance.`
+            : 'That date could not be read.',
+      );
+      return;
+    }
+
+    const expiresAt = expiration.expiresAt;
+
+    if (!(await checkPublishLimit('listing'))) return;
+
+    if (activeWorkflowToken !== token) return;
 
     // Same offer already published and synced? Then don't publish it again.
-    const duplicate = await findOwnDuplicateListing(domain, model, content);
+    const duplicate = await findOwnDuplicateListing(domain, model, publishedContent);
 
     if (activeWorkflowToken !== token) return;
 
@@ -1588,7 +1658,8 @@
         dTag,
         kind: LISTING_KIND,
         tags,
-        content: JSON.stringify(content),
+        content: JSON.stringify(publishedContent),
+        createdAt,
         verifyFilter: {
           kinds: [LISTING_KIND],
           authors: [client.pubkey],
@@ -2270,15 +2341,23 @@
       payload.dTag ??
       `mission-${crypto.randomUUID()}`;
 
+    const createdAt = await stampFor(`${client.pubkey}:${dTag}`);
+
+    if (activeWorkflowToken !== token) return;
+
+    if (createdAt === null) {
+      setError(TIME_UNAVAILABLE);
+      return;
+    }
+
+    // Editing a mission replaces it; only a new one counts against the limit.
+    if (!payload.dTag && !(await checkPublishLimit('mission'))) return;
+
+    if (activeWorkflowToken !== token) return;
+
     const tags: string[][] = [
       ['t', 'mission'],
-      [
-        'expiration',
-        String(
-          Math.floor(Date.now() / 1000) +
-            MISSION_TTL_DAYS * 86400,
-        ),
-      ],
+      ['expiration', String(missionExpiration(createdAt))],
     ];
 
     if (
@@ -2307,7 +2386,7 @@
         kind: MISSION_KIND,
         tags,
         content,
-        minCreatedAt: nextCreatedAt(`${client.pubkey}:${dTag}`),
+        createdAt,
         verifyFilter: {
           kinds: [MISSION_KIND],
           authors: [client.pubkey],
@@ -2667,6 +2746,8 @@
     startTombstoneWatchers();
 
     sweepTimer = setInterval(runSweep, SWEEP_INTERVAL_MS);
+
+    stopTimeSync = timeSync.start();
   });
 
   onDestroy(() => {
@@ -2685,6 +2766,7 @@
     missionSyncRetryTimers.clear();
 
     if (sweepTimer) clearInterval(sweepTimer);
+    stopTimeSync?.();
 
     client?.disconnect();
   });

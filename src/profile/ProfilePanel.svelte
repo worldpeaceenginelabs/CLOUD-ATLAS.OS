@@ -14,6 +14,7 @@
   import { createEventDispatcher } from 'svelte';
   import { npubEncode } from 'nostr-tools/nip19';
   import { strings } from '../strings';
+  import { LIMITS } from '../orchestrator/SharedValidationRules';
   import type { ListingRecord, MissionRecord } from '../orchestrator/appStore';
   import { formatExpiry } from '../shared/formatExpiry';
   import CloseButton from '../shared/CloseButton.svelte';
@@ -120,7 +121,7 @@
     <div class="stack">
 
     <section class="block">
-      <h3 class="subheading first">{strings.profile.listingsHeading}</h3>
+      <h3 class="subheading first">{strings.profile.listingsHeading} ({listings.length} {strings.profile.limitOf} {LIMITS.listing})</h3>
       {#if listings.length}
         <div class="items">
           {#each listings as record (record.id)}
@@ -137,7 +138,7 @@
     </section>
 
     <section class="block">
-      <h3 class="subheading first">{strings.profile.missionsHeading}</h3>
+      <h3 class="subheading first">{strings.profile.missionsHeading} ({missions.length} {strings.profile.limitOf} {LIMITS.mission})</h3>
       {#if missions.length}
         <div class="items">
           {#each missions as record (record.id)}

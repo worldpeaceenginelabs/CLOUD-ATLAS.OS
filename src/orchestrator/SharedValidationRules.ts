@@ -35,9 +35,8 @@
  * published before the exact rule existed were built with `Date.now()`
  * instead of `created_at`, so theirs differ by some seconds. They are
  * judged by the old rule (expiration present, not beyond the maximum)
- * until EXACT_EXPIRATION_FROM, a unix timestamp that is set to the day
- * the new publisher goes live. Until then it is `Infinity`: every event
- * counts as old.
+ * until EXACT_EXPIRATION_FROM, a unix timestamp: the day the new publisher
+ * has reached its users. From then on every event is held to the exact rule.
  */
 
 import { encode } from './geohash';
@@ -76,8 +75,14 @@ export const MISSION_GEOHASH_PRECISION = 6;
 /** Most entities one pubkey may have active at the same time. */
 export const LIMITS = { mission: 3, listing: 10, live: 1 } as const;
 
-/** See the header: events created from this unix second on are held to the exact expiration. */
-export const EXACT_EXPIRATION_FROM: number = Number.POSITIVE_INFINITY;
+/**
+ * See the header: events created from this unix second on are held to the
+ * exact expiration. 2027-01-15 00:00 UTC. Every publisher of this version
+ * already sets the exact expiration; the date only decides how long events
+ * of older versions, which cannot, are still accepted. Move it to the day
+ * the new version has reached its users.
+ */
+export const EXACT_EXPIRATION_FROM = 1_799_971_200;
 
 // ═══════════════════════════════════════════════════════════════════════
 // 2. Model policies

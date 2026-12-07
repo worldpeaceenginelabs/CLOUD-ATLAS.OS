@@ -173,9 +173,8 @@ export function createTimeSync(overrides: Partial<TimeSyncDeps> = {}) {
 
   /** Asks all sources; on agreement of at least two, stores the offset. Returns whether the time is synchronised afterwards. */
   async function sync(): Promise<boolean> {
-    const answers = (await Promise.all(deps.sources.map(askSource)))
-      .filter((v): v is number => v !== null)
-      .sort((a, b) => a - b);
+    const replies = await Promise.all(deps.sources.map(askSource));
+    const answers = replies.filter((v): v is number => v !== null).sort((a, b) => a - b);
 
     if (answers.length >= 2) {
       const middle = median(answers);
@@ -190,7 +189,15 @@ export function createTimeSync(overrides: Partial<TimeSyncDeps> = {}) {
       }
     }
 
-    return trustedNowSecs() !== null;
+    const synchronised = trustedNowSecs() !== null;
+
+    if (!synchronised) {
+      // The usual cause is a service that is down or does not allow requests from this page (CORS).
+      const silent = deps.sources.filter((_, i) => replies[i] === null).map((source) => source.name);
+      console.warn(`[TimeSync] time not synchronised. No usable answer from: ${silent.join(', ') || 'none'}.`);
+    }
+
+    return synchronised;
   }
 
   /** The synchronised time in unix seconds, or null if the time is not synchronised. */

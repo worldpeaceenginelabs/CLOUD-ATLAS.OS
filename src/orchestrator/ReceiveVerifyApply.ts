@@ -827,7 +827,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
   // ─── rate limit ──────────────────────────────────────────────────────
 
-  /** What the pubkey has active right now, from the database (listings, missions) and the session (LIVE). */
+  /** What a pubkey has active right now, from the database (listings, missions) and the session (LIVE). */
   async function activeNow(pubkey: string): Promise<ActiveEntities> {
     const db = await getDb();
     const nowSecs = currentSecs();
@@ -907,7 +907,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     while (background.size > 0) await Promise.all([...background]);
   }
 
-  return { ingest, ingestMany, init, isBlacklisted, idle };
+  return { ingest, ingestMany, init, isBlacklisted, idle, activeEntities: activeNow };
 }
 
 function errorText(err: unknown): string {

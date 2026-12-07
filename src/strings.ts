@@ -13,6 +13,8 @@ export const strings = {
     pubkeyNpub: 'npub (to share)',
     pubkeyCopyFailed: 'Copying is not possible – please select the key by hand.',
     listingsHeading: 'My listings',
+    /** Between the number in use and the most allowed at once: "1 of 10". */
+    limitOf: 'of',
     listingsEmpty: 'You have no active listings.',
     missionsHeading: 'My missions',
     missionsEmpty: 'You have no active missions.',
