@@ -1,7 +1,7 @@
 /**
  * dbSweep.ts — The cleanup run over the shared database (appDb.ts): deletes
  * everything whose expiration has passed, from the listings, missions,
- * tombstones and blacklist stores, in one transaction. It replaces a
+ * tombstones, blacklist and relay-blocks stores, in one transaction. It replaces a
  * timer per record: it runs once at app start and then every
  * SWEEP_INTERVAL_MS (the caller schedules it), and finds its work through
  * the `byExpiresAt` index instead of reading every record.
@@ -17,6 +17,7 @@ import {
   STORE_BLACKLIST,
   STORE_LISTINGS,
   STORE_MISSIONS,
+  STORE_RELAY_BLOCKS,
   STORE_TOMBSTONES,
 } from './appDb';
 
@@ -32,18 +33,20 @@ export interface SweepResult {
   tombstones: number;
   /** Number of blacklist entries deleted. */
   blacklist: number;
+  /** Number of relay blocks deleted. */
+  relayBlocks: number;
 }
 
 /** Deletes every record whose `expiresAt` is `nowSecs` or earlier. */
 export async function sweepExpired(nowSecs: number): Promise<SweepResult> {
   const db = await getDb();
-  const result: SweepResult = { listings: [], missions: [], tombstones: 0, blacklist: 0 };
+  const result: SweepResult = { listings: [], missions: [], tombstones: 0, blacklist: 0, relayBlocks: 0 };
   const expired = IDBKeyRange.upperBound(nowSecs);
 
   // The transaction completes only after every request below has run, so
   // `result` is filled by the time `runTransaction` resolves.
   await db.runTransaction(
-    [STORE_LISTINGS, STORE_MISSIONS, STORE_TOMBSTONES, STORE_BLACKLIST],
+    [STORE_LISTINGS, STORE_MISSIONS, STORE_TOMBSTONES, STORE_BLACKLIST, STORE_RELAY_BLOCKS],
     'readwrite',
     (tx) => {
       const sweep = (storeName: string, collect: (keys: IDBValidKey[]) => void) => {
@@ -67,6 +70,9 @@ export async function sweepExpired(nowSecs: number): Promise<SweepResult> {
       });
       sweep(STORE_BLACKLIST, (keys) => {
         result.blacklist = keys.length;
+      });
+      sweep(STORE_RELAY_BLOCKS, (keys) => {
+        result.relayBlocks = keys.length;
       });
     },
   );

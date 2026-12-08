@@ -2,6 +2,15 @@
   import { createEventDispatcher } from 'svelte';
   import CloseButton from '../shared/CloseButton.svelte';
   import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS } from './domains';
+  import { supportedTimeZones, deviceTimeZone } from '../orchestrator/SharedValidationRules';
+
+  // The time zone the date and time above are meant in: the place the event
+  // happens in, which is not always where the person typing is. Defaults to
+  // the zone of this device.
+  const deviceZone = deviceTimeZone();
+  const zones = supportedTimeZones().includes(deviceZone)
+    ? supportedTimeZones()
+    : [deviceZone, ...supportedTimeZones()];
 
   // schema: one entry from formSchema.ts, or null/undefined if the
   // current model/ride-type has no schema — Details renders a small
@@ -110,6 +119,17 @@
             value={values.date || ''}
             on:input={(e) => set('date', e.currentTarget.value)}
           />
+          <label class="field-label" for="details-timezone">Time zone of this date</label>
+          <select
+            id="details-timezone"
+            class="text-input"
+            value={values.timeZone || deviceZone}
+            on:change={(e) => set('timeZone', e.currentTarget.value)}
+          >
+            {#each zones as zone}
+              <option value={zone}>{zone}</option>
+            {/each}
+          </select>
           {#if !schema.date.required}
             <p class="subtle">Optional — leave empty for recurring or open-ended.</p>
           {/if}

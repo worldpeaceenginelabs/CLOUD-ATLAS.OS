@@ -29,14 +29,17 @@
  * builds. Details of the content that the user types (title, texts) are
  * not judged.
  *
- * EXPIRATION: EXACT, AFTER A CUT-OVER
- * New events carry an expiration that is exactly `created_at` plus the
- * lifetime of their kind (listings: from their model's policy). Events
- * published before the exact rule existed were built with `Date.now()`
- * instead of `created_at`, so theirs differ by some seconds. They are
- * judged by the old rule (expiration present, not beyond the maximum)
- * until EXACT_EXPIRATION_FROM, a unix timestamp: the day the new publisher
- * has reached its users. From then on every event is held to the exact rule.
+ * EXPIRATION: EXACT
+ * Every event carries an expiration that is exactly `created_at` plus the
+ * lifetime of its kind (listings: from their model's policy). There is no
+ * tolerance and no older rule.
+ *
+ * TIME OF A LISTING'S DATE
+ * The date a listing refers to (departure, event) is stored as the local
+ * time of the place with its offset to UTC, e.g. 2027-01-15T18:00:00+01:00.
+ * That names one exact instant, which is the listing's expiration; nobody
+ * has to convert anything to judge it. A value without an offset is a
+ * violation.
  */
 
 import { encode } from './geohash';
@@ -73,16 +76,7 @@ export const LISTING_GEOHASH_PRECISION = 5;
 export const MISSION_GEOHASH_PRECISION = 6;
 
 /** Most entities one pubkey may have active at the same time. */
-export const LIMITS = { mission: 3, listing: 10, live: 1 } as const;
-
-/**
- * See the header: events created from this unix second on are held to the
- * exact expiration. 2027-01-15 00:00 UTC. Every publisher of this version
- * already sets the exact expiration; the date only decides how long events
- * of older versions, which cannot, are still accepted. Move it to the day
- * the new version has reached its users.
- */
-export const EXACT_EXPIRATION_FROM = 1_799_971_200;
+export const LIMITS = { mission: 3, listing: 10 } as const;
 
 // ═══════════════════════════════════════════════════════════════════════
 // 2. Model policies
@@ -211,7 +205,7 @@ export function policyForListingTags(domain: string, model: string): ModelPolicy
 
 export type Verdict<T> =
   | { ok: true; value: T }
-  | { ok: false; reason: string; blacklist: boolean };
+  | { ok: false; reason: string; blacklist: boolean; tooLarge?: true };
 
 function pass<T>(value: T): Verdict<T> {
   return { ok: true, value };
@@ -220,6 +214,11 @@ function pass<T>(value: T): Verdict<T> {
 /** The event is wrong and its (verified) author is to be blacklisted. */
 function violation(reason: string): { ok: false; reason: string; blacklist: true } {
   return { ok: false, reason, blacklist: true };
+}
+
+/** The event is dropped because of its size; nobody is blamed, and the relay neither (anybody may sign a big event). */
+function tooLarge(reason: string): { ok: false; reason: string; blacklist: false; tooLarge: true } {
+  return { ok: false, reason, blacklist: false, tooLarge: true };
 }
 
 /** The event is dropped; nobody is blamed. */
@@ -269,16 +268,18 @@ export function parseEventShape(value: unknown): Verdict<NostrEvent> {
   }
 
   if (typeof record.content !== 'string') return drop('content is not a string');
-  if (record.content.length > MAX_CONTENT_CHARS) return drop('content is too large');
+  if (record.content.length > MAX_CONTENT_CHARS) return tooLarge('content is too large');
 
   if (!Array.isArray(record.tags)) return drop('tags is not an array');
-  if (record.tags.length > MAX_TAGS) return drop('too many tags');
+  if (record.tags.length > MAX_TAGS) return tooLarge('too many tags');
 
   for (const tag of record.tags) {
-    if (!Array.isArray(tag) || tag.length < 1 || tag.length > MAX_TAG_ITEMS) return drop('a tag is not an array of 1 to 8 items');
+    if (!Array.isArray(tag) || tag.length < 1) return drop('a tag is not a non-empty array');
+    if (tag.length > MAX_TAG_ITEMS) return tooLarge('a tag has too many items');
 
     for (const item of tag) {
-      if (typeof item !== 'string' || item.length > MAX_TAG_VALUE_CHARS) return drop('a tag item is not a short string');
+      if (typeof item !== 'string') return drop('a tag item is not a string');
+      if (item.length > MAX_TAG_VALUE_CHARS) return tooLarge('a tag item is too long');
     }
   }
 
@@ -436,15 +437,110 @@ export function parseReferenceTimestamp(raw: unknown): ReferenceTimestamp | null
   return null;
 }
 
+/** The offset of an IANA time zone to UTC at one instant, in seconds. Null for an unknown zone. */
+function zoneOffsetSecs(instantMs: number, timeZone: string): number | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(new Date(instantMs));
+
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+    const wall = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+    const secs = Math.round((wall - Math.floor(instantMs / 1000) * 1000) / 1000);
+
+    return Number.isFinite(secs) ? secs : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatOffset(secs: number): string {
+  const sign = secs < 0 ? '-' : '+';
+  const abs = Math.abs(secs);
+  const hh = String(Math.floor(abs / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((abs % 3600) / 60)).padStart(2, '0');
+  return `${sign}${hh}:${mm}`;
+}
+
+/** The IANA time zones the browser knows, for the publish form's dropdown. */
+export function supportedTimeZones(): string[] {
+  try {
+    const list = (Intl as any).supportedValuesOf?.('timeZone') as string[] | undefined;
+    if (list && list.length > 0) return list;
+  } catch {
+    // Older browser: fall through.
+  }
+
+  return ['UTC'];
+}
+
+/** The time zone of this device, or UTC if the browser does not say. */
+export function deviceTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
 /**
- * Turns the value of a datetime-local field into an ISO time with `Z`, read
- * in the local time zone of the device it was typed on. The publisher stores
- * this, so that every receiver gets the same instant.
+ * Turns the value of a datetime-local field, read as the wall-clock time of
+ * the IANA zone `timeZone`, into an ISO time with that zone's offset, e.g.
+ * `2027-01-15T18:00` in Europe/Berlin → `2027-01-15T18:00:00+01:00`. The
+ * publisher stores this, so that every receiver gets the same instant
+ * without converting anything.
+ *
+ * Null if the zone is unknown, or the wall-clock time does not exist in it
+ * (the hour skipped when the clocks go forward). A wall-clock time that
+ * occurs twice (when the clocks go back) is taken as its first occurrence.
  */
-export function zonedFromLocalDateTime(value: string): string | null {
+export function zonedFromLocalDateTime(value: string, timeZone: string): string | null {
   if (!UNZONED_DATETIME.test(value)) return null;
-  const ms = new Date(value).getTime();
-  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+
+  const withSeconds = value.length === 16 ? `${value}:00` : value;
+  const wallMs = Date.parse(`${withSeconds.slice(0, 19)}Z`);
+  if (Number.isNaN(wallMs)) return null;
+
+  const DAY = 86_400_000;
+  const around = [zoneOffsetSecs(wallMs - DAY, timeZone), zoneOffsetSecs(wallMs + DAY, timeZone)];
+  if (around.some((o) => o === null)) return null;
+
+  const candidates = [...new Set(around as number[])].filter((offset) => zoneOffsetSecs(wallMs - offset * 1000, timeZone) === offset);
+
+  if (candidates.length === 0) return null;
+
+  const offset = Math.max(...candidates);
+  if (offset % 60 !== 0) return null;
+
+  return `${withSeconds.slice(0, 19)}${formatOffset(offset)}`;
+}
+
+/**
+ * How a listing's date is shown to the person reading it: the time of the
+ * place, with its offset — `{ date: '2027-01-15', time: '18:00', utc: 'UTC+1' }`.
+ * Null if the value is not a time with an offset.
+ */
+export function describeLocalTime(raw: unknown): { date: string; time: string; utc: string } | null {
+  if (typeof raw !== 'string') return null;
+
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
+  if (!match) return null;
+
+  const [, date, time, zone] = match;
+  if (zone === 'Z') return { date, time, utc: 'UTC' };
+
+  const [hh, mm] = zone.slice(1).split(':').map(Number);
+  const sign = zone[0] === '-' ? '-' : '+';
+  const utc = `UTC${sign}${hh}${mm ? `:${String(mm).padStart(2, '0')}` : ''}`;
+
+  return { date, time, utc: hh === 0 && mm === 0 ? 'UTC' : utc };
 }
 
 export type ListingExpirationResult =
@@ -475,55 +571,20 @@ export function listingExpiration(
   return { ok: true, expiresAt: Math.min(createdAt + lead, ceiling) };
 }
 
-/**
- * Judges the expiration tag of an event whose kind has one fixed lifetime.
- * Old events: present and not beyond the lifetime. New events: exactly it.
- */
-function checkFixedExpiration(event: NostrEvent, expected: number, cutover: number): Verdict<number> {
+/** Judges the expiration tag of an event whose kind has one fixed lifetime: exactly `expected`. */
+function checkFixedExpiration(event: NostrEvent, expected: number): Verdict<number> {
   const expiresAt = expirationOf(event);
 
   if (expiresAt === null) return violation('expiration tag is missing or malformed');
-  if (expiresAt > expected) return violation('expiration is later than the lifetime of this kind allows');
-  if (event.created_at >= cutover && expiresAt !== expected) {
-    return violation('expiration is not created_at plus the lifetime of this kind');
-  }
+  if (expiresAt !== expected) return violation('expiration is not created_at plus the lifetime of this kind');
 
   return pass(expiresAt);
 }
 
-// The widest spread of time zones: UTC−12 to UTC+14.
-const TZ_LATEST_OFFSET_SECS = 14 * 3600;
-const TZ_EARLIEST_OFFSET_SECS = 12 * 3600;
-
-function checkListingExpiration(
-  event: NostrEvent,
-  policy: ListingModelPolicy,
-  content: Record<string, any>,
-  cutover: number,
-): Verdict<number> {
+function checkListingExpiration(event: NostrEvent, policy: ListingModelPolicy, content: Record<string, any>): Verdict<number> {
   const expiresAt = expirationOf(event);
-  const ceiling = event.created_at + ABSOLUTE_MAX_VALIDITY_DAYS * 86400;
 
   if (expiresAt === null) return violation('expiration tag is missing or malformed');
-  if (expiresAt > ceiling) return violation('expiration is later than the lifetime of a listing allows');
-
-  // Old events: only the ceiling.
-  if (event.created_at < cutover) return pass(expiresAt);
-
-  const reference = policy.referenceField ? parseReferenceTimestamp(content[policy.referenceField]) : null;
-
-  if (reference && !reference.zoned) {
-    // The wall-clock time of the publisher's zone is not known, only that
-    // every zone lies within -12h..+14h of UTC.
-    const lead = policy.maxLeadDays * 86400;
-    const inWindow =
-      expiresAt >= reference.ts - TZ_LATEST_OFFSET_SECS &&
-      expiresAt <= reference.ts + TZ_EARLIEST_OFFSET_SECS &&
-      expiresAt > event.created_at &&
-      expiresAt - event.created_at <= lead;
-
-    return inWindow ? pass(expiresAt) : violation('expiration does not match the reference date');
-  }
 
   const expected = listingExpiration(policy, content, event.created_at);
 
@@ -542,8 +603,6 @@ export interface RuleContext {
   nowSecs: number;
   /** True if `nowSecs` comes from TimeSync. Only then may a time-window violation blacklist. */
   timeTrusted: boolean;
-  /** Overrides EXACT_EXPIRATION_FROM (tests, or a later change without a new build). */
-  exactExpirationFrom?: number;
 }
 
 export interface ValidatedListing {
@@ -606,23 +665,21 @@ export function validateEvent(event: NostrEvent, ctx: RuleContext): Verdict<Vali
       : drop('created_at is too far in the future (time not synchronised, nobody blamed)');
   }
 
-  const cutover = ctx.exactExpirationFrom ?? EXACT_EXPIRATION_FROM;
-
   switch (event.kind) {
     case LISTING_KIND:
-      return isTombstone(event) ? validateTombstone(event, cutover) : validateListing(event, cutover);
+      return isTombstone(event) ? validateTombstone(event) : validateListing(event);
     case MISSION_KIND:
-      return isTombstone(event) ? validateTombstone(event, cutover) : validateMission(event, cutover);
+      return isTombstone(event) ? validateTombstone(event) : validateMission(event);
     case LIVE_KIND:
-      return validateLive(event, cutover);
+      return validateLive(event);
     case ENCRYPTED_KIND:
-      return validateDm(event, cutover);
+      return validateDm(event);
     default:
       return drop('unknown kind');
   }
 }
 
-function validateTombstone(event: NostrEvent, cutover: number): Verdict<Validated> {
+function validateTombstone(event: NostrEvent): Verdict<Validated> {
   if (!onlyTagNames(event, ['d', 't', 'expiration'])) return violation('tombstone carries a tag it never has');
 
   const dTag = singleTag(event, 'd');
@@ -633,13 +690,13 @@ function validateTombstone(event: NostrEvent, cutover: number): Verdict<Validate
 
   if (event.content !== '') return violation('tombstone content is not empty');
 
-  const expiration = checkFixedExpiration(event, tombstoneExpiration(event.kind, event.created_at), cutover);
+  const expiration = checkFixedExpiration(event, tombstoneExpiration(event.kind, event.created_at));
   if (expiration.ok === false) return expiration;
 
   return pass({ type: 'tombstone', targetKind: event.kind, dTag, expiresAt: expiration.value });
 }
 
-function validateListing(event: NostrEvent, cutover: number): Verdict<Validated> {
+function validateListing(event: NostrEvent): Verdict<Validated> {
   if (!onlyTagNames(event, ['d', 'domain', 'model', 'expiration', 'anypay', 'c', 't', 'g'])) {
     return violation('listing carries a tag it never has');
   }
@@ -685,13 +742,13 @@ function validateListing(event: NostrEvent, cutover: number): Verdict<Validated>
 
   if (!sameList(tagValues(event, 'g'), expectedG)) return violation('listing g tags do not match its location');
 
-  const expiration = checkListingExpiration(event, policy, content, cutover);
+  const expiration = checkListingExpiration(event, policy, content);
   if (expiration.ok === false) return expiration;
 
   return pass({ type: 'listing', dTag, expiresAt: expiration.value, domain, model, content });
 }
 
-function validateMission(event: NostrEvent, cutover: number): Verdict<Validated> {
+function validateMission(event: NostrEvent): Verdict<Validated> {
   if (!onlyTagNames(event, ['d', 't', 'expiration', 'g'])) return violation('mission carries a tag it never has');
 
   const dTag = singleTag(event, 'd');
@@ -727,7 +784,7 @@ function validateMission(event: NostrEvent, cutover: number): Verdict<Validated>
 
   if (!sameList(tagValues(event, 'g'), expectedG)) return violation('mission g tag does not match its location');
 
-  const expiration = checkFixedExpiration(event, missionExpiration(event.created_at), cutover);
+  const expiration = checkFixedExpiration(event, missionExpiration(event.created_at));
   if (expiration.ok === false) return expiration;
 
   return pass({ type: 'mission', dTag, expiresAt: expiration.value, content });
@@ -736,7 +793,7 @@ function validateMission(event: NostrEvent, cutover: number): Verdict<Validated>
 const GEOHASH = /^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$/;
 const LIVE_T_TAG = /^(need|offer)-(.+)$/;
 
-function validateLive(event: NostrEvent, cutover: number): Verdict<Validated> {
+function validateLive(event: NostrEvent): Verdict<Validated> {
   if (!onlyTagNames(event, ['d', 't', 'g', 'expiration'])) return violation('LIVE claim carries a tag it never has');
 
   const dTag = singleTag(event, 'd');
@@ -755,13 +812,13 @@ function validateLive(event: NostrEvent, cutover: number): Verdict<Validated> {
   const content = parseJsonObject(event.content);
   if (!content) return violation('LIVE claim content is not a JSON object');
 
-  const expiration = checkFixedExpiration(event, liveExpiration(event.created_at), cutover);
+  const expiration = checkFixedExpiration(event, liveExpiration(event.created_at));
   if (expiration.ok === false) return expiration;
 
   return pass({ type: 'live', dTag, expiresAt: expiration.value, content });
 }
 
-function validateDm(event: NostrEvent, cutover: number): Verdict<Validated> {
+function validateDm(event: NostrEvent): Verdict<Validated> {
   if (!onlyTagNames(event, ['p', 'expiration'])) return violation('message carries a tag it never has');
 
   const recipient = singleTag(event, 'p');
@@ -769,7 +826,7 @@ function validateDm(event: NostrEvent, cutover: number): Verdict<Validated> {
 
   if (event.content === '') return violation('message content is empty');
 
-  const expiration = checkFixedExpiration(event, liveExpiration(event.created_at), cutover);
+  const expiration = checkFixedExpiration(event, liveExpiration(event.created_at));
   if (expiration.ok === false) return expiration;
 
   return pass({ type: 'dm', recipient, expiresAt: expiration.value });
@@ -798,20 +855,19 @@ export type EntityClass = keyof typeof LIMITS;
 export interface ActiveEntities {
   listing: string[];
   mission: string[];
-  live: string[];
 }
 
 function entityClassOf(kind: number): EntityClass | null {
   if (kind === LISTING_KIND) return 'listing';
   if (kind === MISSION_KIND) return 'mission';
-  if (kind === LIVE_KIND) return 'live';
   return null;
 }
 
 /**
  * The entities (their d tags, per class) one pubkey has active at
  * `nowSecs`, from the events it published. Per kind and d tag only the
- * newest event counts (on a tie the tombstone); that event makes the
+ * newest event counts (on the same second the smaller event id, as in
+ * the pipeline); that event makes the
  * entity active unless it is a tombstone or has expired. Events without a
  * valid expiration are not counted. Pass the events of ONE pubkey.
  */
@@ -830,13 +886,13 @@ export function activeEntities(events: readonly NostrEvent[], nowSecs: number): 
     if (
       !known ||
       event.created_at > known.created_at ||
-      (event.created_at === known.created_at && isTombstone(event) && !isTombstone(known))
+      (event.created_at === known.created_at && event.id < known.id)
     ) {
       newest.set(key, event);
     }
   }
 
-  const result: ActiveEntities = { listing: [], mission: [], live: [] };
+  const result: ActiveEntities = { listing: [], mission: [] };
 
   for (const event of newest.values()) {
     const entityClass = entityClassOf(event.kind);

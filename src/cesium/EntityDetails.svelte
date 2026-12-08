@@ -65,6 +65,7 @@
   import Marketing from '../shared/Marketing.svelte';
   import CloseButton from '../shared/CloseButton.svelte';
   import { formatExpiry } from '../shared/formatExpiry';
+  import { describeLocalTime } from '../orchestrator/SharedValidationRules';
   import { INTERACTION_MODE_LABELS, type InteractionMode } from '../hexmenu/domains';
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { ENTITY_OWNER_STEPS, ENTITY_VISITOR_STEPS } from '../onboarding/entitySteps';
@@ -504,6 +505,14 @@
 
         {#if record.kind !== 'mission'}
           <div class="model">{record.model.replace(/_/g, ' ')}</div>
+        {/if}
+
+        {#if record.kind === 'listing' && describeLocalTime(record.content?.date)}
+          {@const when = describeLocalTime(record.content.date)}
+          <div class="field">
+            <span class="label">Date</span>
+            <span class="value">{when.date} {when.time} ({when.utc})</span>
+          </div>
         {/if}
 
         <div class="field">

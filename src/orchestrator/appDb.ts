@@ -21,11 +21,12 @@
  *   blacklist   BlacklistRecord, key `pubkey`
  *   coverage    CoverageRecord, key `segment`
  *   sync-cursors SyncCursorRecord, key `relayUrl`
+ *   relay-blocks RelayBlockRecord, key `url` (added in version 2)
  *
  * INDEXES
  *   byEventId    (listings, missions, tombstones; unique) "do we already
  *                have this event id?" and the unique constraint on it
- *   byExpiresAt  (listings, missions, tombstones, blacklist) the cleanup
+ *   byExpiresAt  (listings, missions, tombstones, blacklist, relay-blocks) the cleanup
  *                run deletes by range instead of reading everything
  *   byAuthor     (listings, missions, tombstones) delete everything of a
  *                pubkey when it is blacklisted
@@ -44,7 +45,12 @@ import { IdbDatabase, type IdbSchema } from '../idb';
 import type { Interval } from './coverage';
 
 export const DB_NAME = 'cloudatlas';
-export const DB_VERSION = 1;
+/**
+ * Version 1: listings, missions, tombstones, blacklist, coverage, sync-cursors.
+ * Version 2: relay-blocks. The upgrade only adds what is missing; existing
+ * stores and their data stay as they are.
+ */
+export const DB_VERSION = 2;
 
 export const STORE_LISTINGS = 'listings';
 export const STORE_MISSIONS = 'missions';
@@ -52,6 +58,7 @@ export const STORE_TOMBSTONES = 'tombstones';
 export const STORE_BLACKLIST = 'blacklist';
 export const STORE_COVERAGE = 'coverage';
 export const STORE_SYNC_CURSORS = 'sync-cursors';
+export const STORE_RELAY_BLOCKS = 'relay-blocks';
 
 export const IDX_EVENT_ID = 'byEventId';
 export const IDX_EXPIRES_AT = 'byExpiresAt';
@@ -60,6 +67,8 @@ export const IDX_BLACKLISTED_AT = 'byAt';
 
 /** A blacklist entry is dropped this long after it was made. */
 export const BLACKLIST_TTL_SECS = 90 * 86400;
+/** A relay that delivered something no honest relay delivers is not used for this long. */
+export const RELAY_BLOCK_SECS = 24 * 3600;
 /** The blacklist never holds more entries than this; the oldest go first. */
 export const BLACKLIST_MAX_ENTRIES = 50_000;
 
@@ -87,6 +96,17 @@ export interface BlacklistRecord {
   /** Unix seconds. When the pubkey was blacklisted. */
   at: number;
   /** Unix seconds. `at` + BLACKLIST_TTL_SECS. */
+  expiresAt: number;
+}
+
+export interface RelayBlockRecord {
+  /** The relay's URL, exactly as it is configured. */
+  url: string;
+  /** What it delivered, for the log. */
+  reason: string;
+  /** Unix seconds. When the relay was blocked. */
+  at: number;
+  /** Unix seconds. `at` + RELAY_BLOCK_SECS. */
   expiresAt: number;
 }
 
@@ -129,6 +149,7 @@ const SCHEMA: IdbSchema = {
     },
     { name: STORE_COVERAGE, keyPath: 'segment' },
     { name: STORE_SYNC_CURSORS, keyPath: 'relayUrl' },
+    { name: STORE_RELAY_BLOCKS, keyPath: 'url', indexes: [{ name: IDX_EXPIRES_AT, keyPath: 'expiresAt' }] },
   ],
 };
 

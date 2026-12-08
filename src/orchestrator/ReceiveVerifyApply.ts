@@ -10,14 +10,24 @@
  *   RECEIVE  parse the JSON, check the structure, drop blacklisted pubkeys,
  *            drop unknown kinds.
  *   DEDUP    drop what we already have (database, or the session for LIVE),
- *            drop what is outdated, queue copies and variants of one event
- *            id so that only one is processed at a time.
+ *            drop what is outdated, let only one copy of an event id be
+ *            verified at a time.
  *   VERIFY   recompute the id, check the signature (and, for a message,
  *            decrypt it). Only from here on the pubkey is a confirmed signer.
  *   APPLY    judge the event by its kind's rules. A violation blacklists the
  *            confirmed signer and deletes everything of theirs we hold.
  *   PERSIST  one database transaction decides against the stored state and
  *            writes. LIVE events are not persisted.
+ *
+ * RELAYS
+ * A relay that delivers something no honest relay delivers is blocked for
+ * RELAY_BLOCK_SECS (persisted, so a restart does not forgive it): a message
+ * that is not an event, an event whose id does not match its content, an
+ * invalid signature, the same event twice in one answer. The rest of that
+ * relay's answer is dropped. Not a fault of the relay: an unknown kind, an
+ * event of a blacklisted pubkey, an event that breaks a rule (anybody can
+ * sign one), an oversized event, and duplicates across pages, queries or
+ * subscriptions.
  *
  * The cheap and safe drops come first: anything dropped on a claim alone (a
  * pubkey, an id, a version number) can only lose the event itself, never
@@ -36,15 +46,14 @@
  * relays (`fetchAuthorEvents`), run through this same pipeline (so only
  * verified events count, and tombstones and expirations are applied), and
  * the entities are counted again. Only if the count still exceeds the
- * limit is the pubkey blacklisted. For LIVE claims the check waits out one
- * claim lifetime first: a user who ends one session and starts the next
- * has two claims for up to that long and is not abusing anything.
+ * limit is the pubkey blacklisted. LIVE claims have no limit.
  */
 
 import { getEventHash, verifyEvent, type Event as NostrEvent } from 'nostr-tools/pure';
 import {
   BLACKLIST_MAX_ENTRIES,
   BLACKLIST_TTL_SECS,
+  RELAY_BLOCK_SECS,
   getDb,
   IDX_AUTHOR,
   IDX_BLACKLISTED_AT,
@@ -52,19 +61,19 @@ import {
   STORE_BLACKLIST,
   STORE_LISTINGS,
   STORE_MISSIONS,
+  STORE_RELAY_BLOCKS,
   STORE_TOMBSTONES,
   tombstoneId,
   type BlacklistRecord,
+  type RelayBlockRecord,
   type TombstoneRecord,
 } from './appDb';
 import type { ListingRecord, MissionLocation, MissionRecord } from './appStore';
 import {
-  DELETION_TAG_VALUE,
   ENCRYPTED_KIND,
   LIMITS,
   LISTING_KIND,
   LIVE_KIND,
-  LIVE_TTL_SECS,
   MISSION_KIND,
   isKnownKind,
   limitViolation,
@@ -89,16 +98,12 @@ export type { NostrEvent };
 // Settings
 // ═══════════════════════════════════════════════════════════════════════
 
-/** Different events claiming one id that are queued at the same time; further ones are dropped. */
-export const MAX_VARIANTS_PER_ID = 4;
 /** LIVE event ids remembered for the session, oldest forgotten first. */
 export const SESSION_SEEN_MAX = 5000;
 /** A pubkey whose limits were checked is not checked again for this long. */
 export const RECHECK_COOLDOWN_SECS = 300;
 /** At most this many pubkeys are re-checked against the relays at the same time. */
 export const MAX_CONCURRENT_RECHECKS = 2;
-/** How long a LIVE suspicion waits before the claims are counted again: one claim lifetime plus a margin. */
-export const LIVE_CONFIRM_DELAY_MS = (LIVE_TTL_SECS + 15) * 1000;
 
 // ═══════════════════════════════════════════════════════════════════════
 // Types
@@ -134,8 +139,18 @@ export type IngestResult =
   | { status: 'known'; entity?: ListingRecord | MissionRecord }
   /** An older version than the one held, or retired by a tombstone. */
   | { status: 'stale' }
-  /** `malformed` is set when the input could not even be read as an event (not JSON, wrong structure). */
-  | { status: 'rejected'; stage: 'receive' | 'verify' | 'apply'; reason: string; blacklisted?: BlacklistInfo; malformed?: true }
+  /**
+   * `malformed` is set when the input could not even be read as an event (not JSON, wrong structure).
+   * `relayBlocked` is set when the event was dropped because its relay is (now) blocked.
+   */
+  | {
+      status: 'rejected';
+      stage: 'receive' | 'verify' | 'apply';
+      reason: string;
+      blacklisted?: BlacklistInfo;
+      malformed?: true;
+      relayBlocked?: true;
+    }
   | { status: 'error'; reason: string };
 
 export interface PipelineDeps {
@@ -147,11 +162,19 @@ export interface PipelineDeps {
   verifySignature?: (event: NostrEvent) => boolean;
   /** Decrypts a LIVE message; null if it cannot be read. Needs the secret key, so the caller provides it. */
   decrypt?: (event: NostrEvent) => Promise<string | null> | string | null;
-  /** All events of one pubkey (all relevant kinds, all pages) from all relays. Without it a rate-limit suspicion cannot be confirmed and nobody is blacklisted for it. */
-  fetchAuthorEvents?: (pubkey: string) => Promise<unknown[]>;
+  /**
+   * Fetches the events of one pubkey (all relevant kinds, all pages) from all
+   * relays and hands the answer of EACH relay to `ingestMany` on its own,
+   * with the relay named, before the next one is looked at. Without it a
+   * rate-limit suspicion cannot be confirmed and nobody is blacklisted for it.
+   */
+  fetchAuthorEvents?: (pubkey: string) => Promise<void>;
   /** Called whenever a pubkey was blacklisted, with what was deleted. */
   onBlacklisted?: (info: BlacklistInfo) => void;
-  delay?: (ms: number) => Promise<void>;
+  /** Called when a relay was blocked, so the connection can be closed. */
+  onRelayBlocked?: (url: string, reason: string) => void;
+  /** Where the relay block is logged. */
+  warn?: (message: string) => void;
   blacklistMax?: number;
 }
 
@@ -196,37 +219,27 @@ function firstTag(event: NostrEvent, name: string): string | null {
   return tag && tag[1] ? tag[1] : null;
 }
 
-function claimsTombstone(event: NostrEvent): boolean {
-  return event.tags.some((t) => t[0] === 't' && t[1] === DELETION_TAG_VALUE);
-}
-
 function isPersistentKind(kind: number): boolean {
   return kind === LISTING_KIND || kind === MISSION_KIND;
 }
 
 /**
- * Whether the held state makes an event outdated. A tombstone wins a tie
- * against a live version; between two live versions, or two tombstones, of
- * the same second the lower event id wins (NIP-01).
+ * Whether version `a` of an entity beats version `b`: the newer `created_at`
+ * wins; within the same second the smaller event id wins. Listings,
+ * missions and tombstones are compared alike — a tombstone has no
+ * advantage over a live version.
  */
-export function isOutdated(
-  event: { id: string; created_at: number },
-  isTombstoneEvent: boolean,
-  state: EntityState | undefined,
-): boolean {
+export function beats(a: { id: string; created_at: number }, b: { id: string; created_at: number }): boolean {
+  return a.created_at > b.created_at || (a.created_at === b.created_at && a.id < b.id);
+}
+
+/** Whether something held for the entity (its version or its tombstone) beats the event, which makes the event outdated. */
+export function isOutdated(event: { id: string; created_at: number }, state: EntityState | undefined): boolean {
   if (!state) return false;
 
-  const at = event.created_at;
-
-  if (isTombstoneEvent) {
-    if (state.tomb && (state.tomb.createdAt > at || (state.tomb.createdAt === at && state.tomb.eventId <= event.id))) return true;
-    // A version newer than the tombstone means the entity was published again after it.
-    if (state.entity && state.entity.createdAt > at) return true;
-    return false;
+  for (const held of [state.entity, state.tomb]) {
+    if (held && beats({ id: held.eventId, created_at: held.createdAt }, event)) return true;
   }
-
-  if (state.tomb && state.tomb.createdAt >= at) return true;
-  if (state.entity && (state.entity.createdAt > at || (state.entity.createdAt === at && state.entity.eventId <= event.id))) return true;
 
   return false;
 }
@@ -336,23 +349,12 @@ function buildMissionRecord(event: NostrEvent, v: ValidatedMission): MissionReco
 // The pipeline
 // ═══════════════════════════════════════════════════════════════════════
 
-interface Group {
-  /** The variants of this event id are processed one after the other: each waits for this. */
-  tail: Promise<void>;
-  fingerprints: Set<string>;
-  pending: number;
-  /** A variant was decided; the ones still waiting are dropped. */
-  closed: boolean;
-}
-
 interface Outcome {
   result: IngestResult;
-  /** True if the event id is settled and no other variant needs to be looked at. */
+  /** True if the event id is settled, so a copy waiting for it need not be looked at. */
   closes: boolean;
-}
-
-function fingerprintOf(event: NostrEvent): string {
-  return JSON.stringify([event.id, event.pubkey, event.created_at, event.kind, event.tags, event.content, event.sig]);
+  /** Set if the relay that delivered it is to blame: it handed over an event that is not what its id and signature say. */
+  relayFault?: string;
 }
 
 function rejected(stage: 'receive' | 'verify' | 'apply', reason: string, blacklisted?: BlacklistInfo): IngestResult {
@@ -376,7 +378,8 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     decrypt: overrides.decrypt,
     fetchAuthorEvents: overrides.fetchAuthorEvents,
     onBlacklisted: overrides.onBlacklisted,
-    delay: overrides.delay ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
+    onRelayBlocked: overrides.onRelayBlocked,
+    warn: overrides.warn ?? ((message: string) => console.warn(message)),
     blacklistMax: overrides.blacklistMax ?? BLACKLIST_MAX_ENTRIES,
   };
 
@@ -384,10 +387,13 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   const blacklist = new Map<string, number>();
   let ready: Promise<void> | null = null;
 
-  const groups = new Map<string, Group>();
+  /** Event ids being verified right now; resolves true if that settled the id. */
+  const inFlight = new Map<string, Promise<boolean>>();
+  /** relay URL → unix second at which its block ends. */
+  const relayBlocks = new Map<string, number>();
+  /** Writes of relay blocks to the database that are under way. */
+  const relayBlockWrites = new Set<Promise<void>>();
   const sessionSeen = new Set<string>();
-  /** LIVE claims seen this session, per pubkey: d tag → expiration. */
-  const sessionLive = new Map<string, Map<string, number>>();
 
   /** Pubkeys whose suspicion is being confirmed against the relays right now (capped by MAX_CONCURRENT_RECHECKS). */
   const checking = new Set<string>();
@@ -407,6 +413,11 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       ready = (async () => {
         const db = await getDb();
         for (const row of await db.getAll<BlacklistRecord>(STORE_BLACKLIST)) blacklist.set(row.pubkey, row.expiresAt);
+
+        const now = currentSecs();
+        for (const row of await db.getAll<RelayBlockRecord>(STORE_RELAY_BLOCKS)) {
+          if (row.expiresAt > now) relayBlocks.set(row.url, row.expiresAt);
+        }
       })().catch((err) => {
         ready = null;
         throw err;
@@ -480,7 +491,6 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
     blacklist.set(pubkey, record.expiresAt);
     for (const gone of removed.evicted) blacklist.delete(gone);
-    sessionLive.delete(pubkey);
 
     const info: BlacklistInfo = { pubkey, reason, listings: removed.listings, missions: removed.missions };
     deps.onBlacklisted?.(info);
@@ -488,7 +498,69 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     return info;
   }
 
+  // ─── relays ──────────────────────────────────────────────────────────
+
+  function isRelayBlocked(url: string | undefined): boolean {
+    if (!url) return false;
+
+    const until = relayBlocks.get(url);
+    return until !== undefined && until > currentSecs();
+  }
+
+  /** The relays that are blocked right now. */
+  function blockedRelays(): string[] {
+    return [...relayBlocks.keys()].filter((url) => isRelayBlocked(url));
+  }
+
+  /** Forgets the blocks that have run out and returns those relays, so the caller can connect to them again. */
+  function releaseExpiredRelays(): string[] {
+    const released: string[] = [];
+
+    for (const [url, until] of relayBlocks) {
+      if (until <= currentSecs()) {
+        relayBlocks.delete(url);
+        released.push(url);
+      }
+    }
+
+    return released;
+  }
+
+  /**
+   * Blocks a relay for RELAY_BLOCK_SECS. It takes effect at once (in memory);
+   * the database write finishes with the ingest call that caused it.
+   */
+  function faultRelay(url: string, reason: string): void {
+    if (isRelayBlocked(url)) return;
+
+    const at = currentSecs();
+    const record: RelayBlockRecord = { url, reason, at, expiresAt: at + RELAY_BLOCK_SECS };
+
+    relayBlocks.set(url, record.expiresAt);
+    deps.warn(`[relay] ${url} is blocked for ${RELAY_BLOCK_SECS / 3600} h: ${reason}`);
+    deps.onRelayBlocked?.(url, reason);
+
+    const write: Promise<void> = getDb()
+      .then((db) => db.set(STORE_RELAY_BLOCKS, record))
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        relayBlockWrites.delete(write);
+      });
+
+    relayBlockWrites.add(write);
+  }
+
+  /** For a relay fault reported from outside the pipeline (the transport saw a message that is not JSON). */
+  function reportRelayFault(url: string, reason: string): Promise<void> {
+    faultRelay(url, reason);
+    return Promise.all([...relayBlockWrites]).then(() => undefined);
+  }
+
   // ─── RECEIVE ─────────────────────────────────────────────────────────
+
 
   function receive(item: IngestItem): { event: NostrEvent } | { result: IngestResult } {
     let value = item.raw;
@@ -497,12 +569,18 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       try {
         value = JSON.parse(value);
       } catch {
+        if (item.relay) faultRelay(item.relay, 'sent a message that is not JSON');
         return { result: { status: 'rejected', stage: 'receive', reason: 'not valid JSON', malformed: true } };
       }
     }
 
     const shape = parseEventShape(value);
-    if (shape.ok === false) return { result: { status: 'rejected', stage: 'receive', reason: shape.reason, malformed: true } };
+
+    if (shape.ok === false) {
+      // An oversized event is something anybody can sign; everything else cannot come from an honest relay.
+      if (item.relay && !shape.tooLarge) faultRelay(item.relay, `sent something that is not an event: ${shape.reason}`);
+      return { result: { status: 'rejected', stage: 'receive', reason: shape.reason, malformed: true } };
+    }
 
     const event = shape.value;
 
@@ -512,13 +590,23 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     return { event };
   }
 
+  function relayDropped(url: string): IngestResult {
+    return { status: 'rejected', stage: 'receive', reason: `relay ${url} is blocked`, relayBlocked: true };
+  }
+
   // ─── ingest ──────────────────────────────────────────────────────────
 
   async function ingest(raw: unknown, meta: Omit<IngestItem, 'raw'> = {}): Promise<IngestResult> {
     return (await ingestMany([{ raw, ...meta }]))[0];
   }
 
-  /** Runs a batch of events through the pipeline; the database is asked about all of them at once. */
+  /**
+   * Runs the events of one answer (or one subscription event) through the
+   * pipeline; the database is asked about all of them at once. An item whose
+   * `relay` is set counts against that relay: the same event twice in one
+   * call is a fault, and so is anything else this file calls one. Once a
+   * relay is blocked, its remaining items in the call are dropped.
+   */
   async function ingestMany(items: IngestItem[]): Promise<IngestResult[]> {
     try {
       await init();
@@ -528,111 +616,137 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     }
 
     const results: IngestResult[] = new Array(items.length);
-    const accepted: Array<{ index: number; event: NostrEvent }> = [];
+    const accepted: Array<{ index: number; event: NostrEvent; relay?: string }> = [];
+    const delivered = new Set<string>();
 
     items.forEach((item, index) => {
+      if (item.relay && isRelayBlocked(item.relay)) {
+        results[index] = relayDropped(item.relay);
+        return;
+      }
+
       const received = receive(item);
 
-      if ('result' in received) results[index] = received.result;
-      else accepted.push({ index, event: received.event });
+      if ('result' in received) {
+        results[index] = received.result;
+        return;
+      }
+
+      if (item.relay) {
+        const key = `${item.relay}\n${received.event.id}`;
+
+        if (delivered.has(key)) {
+          faultRelay(item.relay, 'delivered the same event twice in one answer');
+          results[index] = relayDropped(item.relay);
+          return;
+        }
+
+        delivered.add(key);
+      }
+
+      accepted.push({ index, event: received.event, relay: item.relay });
     });
+
+    // A relay that was found at fault while the batch was read is not believed in the rest of it either.
+    for (const a of accepted) {
+      if (a.relay && isRelayBlocked(a.relay)) results[a.index] = relayDropped(a.relay);
+    }
+
+    const live = accepted.filter((a) => results[a.index] === undefined);
 
     let snapshot: Snapshot;
 
     try {
-      snapshot = await loadSnapshot(accepted.filter((a) => isPersistentKind(a.event.kind)).map((a) => candidateOf(a.event)));
+      snapshot = await loadSnapshot(live.filter((a) => isPersistentKind(a.event.kind)).map((a) => candidateOf(a.event)));
     } catch (err) {
-      for (const a of accepted) results[a.index] = { status: 'error', reason: `database read failed: ${errorText(err)}` };
+      for (const a of live) results[a.index] = { status: 'error', reason: `database read failed: ${errorText(err)}` };
       return results;
     }
 
     // The database snapshot was taken before this batch; an event that turns up twice in it must not be verified twice.
     const decided = new Set<string>();
 
-    for (const { index, event } of accepted) {
+    for (const { index, event, relay } of live) {
+      if (relay && isRelayBlocked(relay)) {
+        results[index] = relayDropped(relay);
+        continue;
+      }
+
       if (decided.has(event.id)) {
         results[index] = { status: 'known' };
         continue;
       }
 
       try {
-        const result = await dedupAndProcess(event, snapshot);
-        results[index] = result;
+        const outcome = await dedupAndProcess(event, snapshot);
+        results[index] = outcome.result;
 
-        // A failed verification leaves the id open: another variant of it may be the genuine one.
-        if (result.status !== 'error' && !(result.status === 'rejected' && result.stage !== 'apply')) decided.add(event.id);
+        if (outcome.relayFault && relay) faultRelay(relay, outcome.relayFault);
+
+        // A failed verification leaves the id open: a genuine copy from another relay may follow.
+        if (outcome.result.status !== 'error' && !(outcome.result.status === 'rejected' && outcome.result.stage !== 'apply')) {
+          decided.add(event.id);
+        }
       } catch (err) {
         results[index] = { status: 'error', reason: errorText(err) };
       }
     }
+
+    await Promise.all([...relayBlockWrites]);
 
     return results;
   }
 
   // ─── DEDUP ───────────────────────────────────────────────────────────
 
-  async function dedupAndProcess(event: NostrEvent, snapshot: Snapshot): Promise<IngestResult> {
+  async function dedupAndProcess(event: NostrEvent, snapshot: Snapshot): Promise<Outcome> {
     if (isPersistentKind(event.kind)) {
       const known = snapshot.known.get(event.id);
 
-      if (known) return 'kind' in known && (known.kind === 'listing' || known.kind === 'mission') ? { status: 'known', entity: known } : { status: 'known' };
+      if (known) {
+        const result: IngestResult = 'kind' in known && (known.kind === 'listing' || known.kind === 'mission') ? { status: 'known', entity: known } : { status: 'known' };
+        return { result, closes: true };
+      }
 
       const dTag = firstTag(event, 'd');
 
-      if (dTag && isOutdated(event, claimsTombstone(event), snapshot.states.get(tombstoneId(event.kind, event.pubkey, dTag)))) {
-        return { status: 'stale' };
+      if (dTag && isOutdated(event, snapshot.states.get(tombstoneId(event.kind, event.pubkey, dTag)))) {
+        return { result: { status: 'stale' }, closes: true };
       }
     } else if (sessionSeen.has(event.id)) {
-      return { status: 'known' };
+      return { result: { status: 'known' }, closes: true };
     }
 
-    return runInGroup(event);
+    return runLocked(event);
   }
 
   /**
-   * Copies and variants of one event id: an identical copy is dropped, a
-   * different variant waits for the one in progress, and once one variant is
-   * decided the rest are dropped.
+   * One copy of an event id is verified at a time. A copy that arrives while
+   * another is being verified waits: if that one settled the id, the copy is
+   * known; if it was refused as forged (wrong id or signature), the copy is
+   * looked at on its own, because the forgery may have come first.
    */
-  async function runInGroup(event: NostrEvent): Promise<IngestResult> {
-    const fingerprint = fingerprintOf(event);
-    let group = groups.get(event.id);
-
-    if (group) {
-      if (group.fingerprints.has(fingerprint)) return { status: 'known' };
-      if (group.fingerprints.size >= MAX_VARIANTS_PER_ID) return rejected('receive', 'too many variants of one event id');
-
-      group.fingerprints.add(fingerprint);
-    } else {
-      group = { tail: Promise.resolve(), fingerprints: new Set([fingerprint]), pending: 0, closed: false };
-      groups.set(event.id, group);
+  async function runLocked(event: NostrEvent): Promise<Outcome> {
+    for (;;) {
+      const running = inFlight.get(event.id);
+      if (!running) break;
+      if (await running) return { result: { status: 'known' }, closes: true };
     }
 
-    const g = group;
-    g.pending++;
+    let release!: (settled: boolean) => void;
+    inFlight.set(event.id, new Promise<boolean>((resolve) => (release = resolve)));
 
-    const run = g.tail.then(async (): Promise<IngestResult> => {
-      if (g.closed) return { status: 'known' };
-
-      try {
-        const outcome = await verifyApplyPersist(event);
-        if (outcome.closes) g.closed = true;
-        return outcome.result;
-      } catch (err) {
-        return { status: 'error', reason: errorText(err) };
-      }
-    });
-
-    g.tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
+    let settled = false;
 
     try {
-      return await run;
+      const outcome = await verifyApplyPersist(event);
+      settled = outcome.closes;
+      return outcome;
+    } catch (err) {
+      return { result: { status: 'error', reason: errorText(err) }, closes: false };
     } finally {
-      g.pending--;
-      if (g.pending === 0 && groups.get(event.id) === g) groups.delete(event.id);
+      inFlight.delete(event.id);
+      release(settled);
     }
   }
 
@@ -641,11 +755,15 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   async function verifyApplyPersist(event: NostrEvent): Promise<Outcome> {
     // VERIFY
     if (deps.computeId(event) !== event.id) {
-      return { result: rejected('verify', 'event id does not match its content'), closes: false };
+      return {
+        result: rejected('verify', 'event id does not match its content'),
+        closes: false,
+        relayFault: 'delivered an event whose id does not match its content',
+      };
     }
 
     if (!deps.verifySignature(event)) {
-      return { result: rejected('verify', 'invalid signature'), closes: false };
+      return { result: rejected('verify', 'invalid signature'), closes: false, relayFault: 'delivered an event with an invalid signature' };
     }
 
     let plaintext: string | null = null;
@@ -654,7 +772,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       plaintext = deps.decrypt ? await deps.decrypt(event) : null;
 
       if (plaintext === null) {
-        return { result: rejected('verify', 'message could not be decrypted'), closes: false };
+        return { result: rejected('verify', 'message could not be decrypted'), closes: true };
       }
     }
 
@@ -691,8 +809,6 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     switch (validated.type) {
       case 'live':
         rememberSeen(event.id);
-        noteLive(event.pubkey, validated.dTag, validated.expiresAt);
-        scheduleLimitCheck(event.pubkey);
         return { result: { status: 'live', event, claim: validated }, closes: true };
 
       case 'dm':
@@ -733,7 +849,10 @@ export function createPipeline(overrides: PipelineDeps = {}) {
         tomb: tomb ? { createdAt: tomb.createdAt, eventId: tomb.eventId } : undefined,
       };
 
-      if (isOutdated(event, false, state)) return { status: 'stale' };
+      if (isOutdated(event, state)) return { status: 'stale' };
+
+      // This version beat everything held, the tombstone too: the tombstone has no more to do.
+      if (tomb) await req(tombs.delete(key));
 
       if (expired) {
         // The newest version has run out: nothing to keep, and the older version it replaced must not come back.
@@ -786,7 +905,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
         tomb: held ? { createdAt: held.createdAt, eventId: held.eventId } : undefined,
       };
 
-      if (isOutdated(event, true, state)) return { status: 'stale' };
+      if (isOutdated(event, state)) return { status: 'stale' };
 
       await req(tombs.put(tombstone));
       if (existing) await req(entities.delete(entityId));
@@ -814,20 +933,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     }
   }
 
-  function noteLive(pubkey: string, dTag: string, expiresAt: number): void {
-    let claims = sessionLive.get(pubkey);
-
-    if (!claims) {
-      claims = new Map();
-      sessionLive.set(pubkey, claims);
-    }
-
-    claims.set(dTag, expiresAt);
-  }
-
   // ─── rate limit ──────────────────────────────────────────────────────
 
-  /** What a pubkey has active right now, from the database (listings, missions) and the session (LIVE). */
+  /** What a pubkey has active right now, from the database. */
   async function activeNow(pubkey: string): Promise<ActiveEntities> {
     const db = await getDb();
     const nowSecs = currentSecs();
@@ -837,12 +945,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       db.getAllFromIndex<MissionRecord>(STORE_MISSIONS, IDX_AUTHOR, { query: pubkey }),
     ]);
 
-    const live = [...(sessionLive.get(pubkey) ?? [])].filter(([, expiresAt]) => expiresAt > nowSecs).map(([dTag]) => dTag);
-
     return {
       listing: listings.filter((r) => r.expiresAt > nowSecs).map((r) => r.dTag),
       mission: missions.filter((r) => r.expiresAt > nowSecs).map((r) => r.dTag),
-      live,
     };
   }
 
@@ -879,23 +984,20 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     const last = lastChecked.get(pubkey);
     if (last !== undefined && startedAt - last < RECHECK_COOLDOWN_SECS) return;
 
-    let violated = limitViolation(await activeNow(pubkey));
+    const violated = limitViolation(await activeNow(pubkey));
     if (violated === null || checking.size >= MAX_CONCURRENT_RECHECKS) return;
 
     checking.add(pubkey);
     lastChecked.set(pubkey, startedAt);
 
     try {
-      // Ending one LIVE session and starting the next overlaps by up to a claim lifetime. Let that run out before counting.
-      if (violated === 'live') await deps.delay(LIVE_CONFIRM_DELAY_MS);
+      // Each relay's answer goes through this pipeline on its own, relay by relay; only then is the count made.
+      await deps.fetchAuthorEvents(pubkey);
 
-      const events = await deps.fetchAuthorEvents(pubkey);
-      await ingestMany(events.map((raw) => ({ raw, source: 'recheck' as const })));
+      const confirmed = limitViolation(await activeNow(pubkey));
 
-      violated = limitViolation(await activeNow(pubkey));
-
-      if (violated !== null) {
-        await blacklistPubkey(pubkey, `more than ${LIMITS[violated]} ${violated} entities active at the same time`);
+      if (confirmed !== null) {
+        await blacklistPubkey(pubkey, `more than ${LIMITS[confirmed]} ${confirmed} entities active at the same time`);
       }
     } finally {
       checking.delete(pubkey);
@@ -907,7 +1009,18 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     while (background.size > 0) await Promise.all([...background]);
   }
 
-  return { ingest, ingestMany, init, isBlacklisted, idle, activeEntities: activeNow };
+  return {
+    ingest,
+    ingestMany,
+    init,
+    isBlacklisted,
+    idle,
+    activeEntities: activeNow,
+    isRelayBlocked,
+    blockedRelays,
+    releaseExpiredRelays,
+    reportRelayFault,
+  };
 }
 
 function errorText(err: unknown): string {

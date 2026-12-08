@@ -76,6 +76,7 @@
     remainingSlots,
     tombstoneExpiration,
     zonedFromLocalDateTime,
+    deviceTimeZone,
     type ListingModelPolicy,
   } from './orchestrator/SharedValidationRules';
   import { timeSync } from './orchestrator/TimeSync';
@@ -95,6 +96,7 @@
     createPipeline,
     type IngestItem,
     type IngestResult,
+    type IngestSource,
     type BlacklistInfo,
   } from './orchestrator/ReceiveVerifyApply';
   import {
@@ -453,7 +455,28 @@
     },
     fetchAuthorEvents: (pubkey) => fetchAuthorEvents(pubkey),
     onBlacklisted: (info) => dropBlacklisted(info),
+    onRelayBlocked: (url) => handleRelayBlocked(url),
   });
+
+  /** A relay delivered something no honest relay delivers: stop using it (the pipeline keeps the block for 24 hours). */
+  function handleRelayBlocked(url: string) {
+    if (!client) return;
+
+    client.blockRelay(url);
+
+    if (client.getUsableRelayCount() === 0) {
+      console.warn('[Orchestrator] Every relay is blocked. Nothing can be received or published until a block runs out.');
+      setError('Every relay was blocked because it delivered invalid data. Nothing can be received or published for now.');
+    }
+  }
+
+  /** The events of a query answer, each with the relay that delivered it. */
+  function fromQuery(
+    answer: { events: unknown[]; relays: string[] },
+    source: IngestSource,
+  ): IngestItem[] {
+    return answer.events.map((raw, i) => ({ raw, relay: answer.relays[i], source }));
+  }
 
   interface IngestHooks {
     live?: (result: Extract<IngestResult, { status: 'live' }>) => void;
@@ -518,7 +541,7 @@
    * in which case it has no say in where the walk goes.
    */
   function pagedEventOf(raw: unknown, result: IngestResult): PagedEvent | null {
-    if (result.status === 'rejected' && (result.stage === 'verify' || result.malformed)) return null;
+    if (result.status === 'rejected' && (result.stage === 'verify' || result.malformed || result.relayBlocked)) return null;
     if (typeof raw !== 'object' || raw === null) return null;
 
     const { id, created_at } = raw as { id?: unknown; created_at?: unknown };
@@ -560,43 +583,23 @@
    * flood of events does not make the check endless — it is over the limit
    * long before the cap.
    */
-  async function fetchAuthorEvents(pubkey: string): Promise<unknown[]> {
-    if (!client) return [];
+  async function fetchAuthorEvents(pubkey: string): Promise<void> {
+    if (!client) return;
 
     const base = buildFilter({ kinds: [LISTING_KIND, MISSION_KIND, LIVE_KIND], authors: [pubkey] });
-    const collected = new Map<string, unknown>();
 
+    // Each relay's answer is run through the pipeline (relayPage) before the next page is asked for,
+    // so what one relay claims can never take the place of what another really delivered.
     await Promise.all(
-      client.getConnectedRelayUrls().map(async (url) => {
-        const run = await runRelayPages(
-          async (filter) => {
-            const answer = await client!.queryRelay(url, filter, { timeoutMs: LISTING_QUERY_TIMEOUT_MS });
-            const events: PagedEvent[] = [];
-
-            for (const raw of answer.events) {
-              const { id, created_at } = (raw ?? {}) as { id?: unknown; created_at?: unknown };
-
-              if (typeof id === 'string' && typeof created_at === 'number' && Number.isInteger(created_at)) {
-                events.push(raw as PagedEvent);
-              }
-            }
-
-            return { events, complete: answer.complete };
-          },
-          base,
-          {
-            since: horizonSecs(),
-            limit: AUTHOR_FETCH_PAGE_LIMIT,
-            maxPages: AUTHOR_FETCH_MAX_PAGES,
-            shouldStop: () => destroyed,
-          },
-        );
-
-        for (const event of run.events) collected.set(event.id, event);
-      }),
+      client.getConnectedRelayUrls().map((url) =>
+        runRelayPages(relayPage(url, LISTING_QUERY_TIMEOUT_MS), base, {
+          since: horizonSecs(),
+          limit: AUTHOR_FETCH_PAGE_LIMIT,
+          maxPages: AUTHOR_FETCH_MAX_PAGES,
+          shouldStop: () => destroyed,
+        }),
+      ),
     );
-
-    return [...collected.values()];
   }
 
   /** Lower bound for the `created_at` of our next event for this id: strictly newer than the newest version we know, so edit/delete in the same second stay ordered on every relay. */
@@ -646,8 +649,7 @@
   async function checkPublishLimit(entityClass: 'listing' | 'mission'): Promise<boolean> {
     if (!client) return false;
 
-    const held = await fetchAuthorEvents(client.pubkey);
-    await ingestRaw(held.map((raw) => ({ raw, source: 'echo' as const })));
+    await fetchAuthorEvents(client.pubkey);
 
     const active = await pipeline.activeEntities(client.pubkey);
 
@@ -696,7 +698,7 @@
       { timeoutMs: LISTING_QUERY_TIMEOUT_MS, retries: 1 },
     );
 
-    await ingestRaw(own.events.map((raw) => ({ raw, source: 'echo' as const })));
+    await ingestRaw(fromQuery(own, 'echo'));
   }
 
   /** Same as deleteOwnListing, for a Mission's replaceable identity/kind instead of a listing's. */
@@ -729,7 +731,7 @@
       { timeoutMs: MISSION_QUERY_TIMEOUT_MS, retries: 1 },
     );
 
-    await ingestRaw(own.events.map((raw) => ({ raw, source: 'echo' as const })));
+    await ingestRaw(fromQuery(own, 'echo'));
   }
 
   /**
@@ -755,7 +757,7 @@
       },
     );
 
-    await ingestRaw(result.events.map((raw) => ({ raw, source: 'deeplink' as const })));
+    await ingestRaw(fromQuery(result, 'deeplink'));
 
     // Someone else's listing is cached but not on the map: show it the way a
     // list row does. (The caller's own are drawn, EntityLayer's deepLink finds them.)
@@ -1563,15 +1565,26 @@
       return;
     }
 
-    // A date a model keeps its listing for is stored with its time zone, so that
-    // every receiver reads the same instant and can check the expiration exactly.
+    // A date a model keeps its listing for is the local time of the place the
+    // publisher chose, stored with that zone's offset to UTC (2027-01-15T18:00:00+01:00),
+    // so that every receiver reads the same instant and can check the expiration exactly.
     const publishedContent: Record<string, any> = { ...content };
 
     if (policy.referenceField) {
       const typed = content[policy.referenceField];
-      const zoned = typeof typed === 'string' ? zonedFromLocalDateTime(typed) : null;
 
-      if (zoned) publishedContent[policy.referenceField] = zoned;
+      if (typeof typed === 'string' && typed !== '') {
+        const timeZone = typeof content.timeZone === 'string' && content.timeZone ? content.timeZone : deviceTimeZone();
+        const zoned = zonedFromLocalDateTime(typed, timeZone);
+
+        if (!zoned) {
+          setError(`That date and time does not exist in the time zone ${timeZone}. Choose another time or time zone.`);
+          return;
+        }
+
+        publishedContent[policy.referenceField] = zoned;
+        publishedContent.timeZone = timeZone;
+      }
     }
 
     const expiration = listingExpiration(policy, publishedContent, createdAt);
@@ -1694,7 +1707,7 @@
 
     if (activeWorkflowToken !== token) return;
 
-    await ingestRaw(own.events.map((raw) => ({ raw, source: 'echo' as const })));
+    await ingestRaw(fromQuery(own, 'echo'));
 
     if (activeWorkflowToken !== token) return;
 
@@ -2234,6 +2247,8 @@
    */
   async function runSweep() {
     try {
+      for (const url of pipeline.releaseExpiredRelays()) client?.unblockRelay(url);
+
       const removed = await sweepExpired(Math.floor(Date.now() / 1000));
 
       for (const id of removed.listings) forgetListing(id);
@@ -2421,7 +2436,7 @@
 
     if (activeWorkflowToken !== token) return;
 
-    await ingestRaw(own.events.map((raw) => ({ raw, source: 'echo' as const })));
+    await ingestRaw(fromQuery(own, 'echo'));
 
     endWorkflow();
 
@@ -2653,6 +2668,18 @@
         connectedRelays = connected;
       },
     );
+
+    client.onRelayFault((url, reason) => {
+      void pipeline.reportRelayFault(url, reason);
+    });
+
+    // Relays blocked earlier stay blocked, also across a restart, until their 24 hours are over.
+    try {
+      await pipeline.init();
+      for (const url of pipeline.blockedRelays()) client.blockRelay(url);
+    } catch (err) {
+      console.warn('[Orchestrator] Blocked relays could not be loaded:', err);
+    }
 
     client.connect();
 

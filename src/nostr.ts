@@ -124,6 +124,8 @@ import {
     status: RelaySyncStatus;
     /** The events as the relays sent them, unchecked. */
     events: unknown[];
+    /** The relay that delivered each event, in the order of `events`. */
+    relays: string[];
     meta: RelayQueryMeta;
   }
   
@@ -317,6 +319,9 @@ import {
     private conversationKeys = new Map<string, Uint8Array>(); // peer pubkey -> NIP-44 key
     private reconnectAttempts = new Map<string, number>();
     private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    /** Relays that must not be used: no connection, no reconnect, nothing published to them. */
+    private blockedRelays = new Set<string>();
+    private relayFaultCallback: ((url: string, reason: string) => void) | null = null;
     private relayCountCallback: ((connected: number, total: number) => void) | null = null;
     private relayConnectCallback: ((url: string) => void) | null = null;
     private relayQueryCounter = 0;
@@ -341,6 +346,48 @@ import {
     /** Register a callback fired each time a relay (re)connects — after the stored subscriptions were replayed to it. */
     onRelayConnect(cb: (url: string) => void): void {
       this.relayConnectCallback = cb;
+    }
+
+    /** Register a callback fired when a relay sent something that cannot come from an honest relay (a message that is not JSON). The caller decides what to do about it. */
+    onRelayFault(cb: (url: string, reason: string) => void): void {
+      this.relayFaultCallback = cb;
+    }
+
+    /**
+     * Stops using a relay: closes its connection, cancels its reconnect and
+     * keeps it out of every connect and publish until `unblockRelay`.
+     */
+    blockRelay(url: string): void {
+      this.blockedRelays.add(url);
+
+      const timer = this.reconnectTimers.get(url);
+      if (timer) clearTimeout(timer);
+      this.reconnectTimers.delete(url);
+      this.reconnectAttempts.delete(url);
+
+      const ws = this.sockets.get(url);
+      this.sockets.delete(url);
+
+      if (ws) {
+        ws.onclose = null;
+        ws.onmessage = null;
+        ws.close();
+      }
+
+      this.emitRelayCount();
+      this.log('warn', `Relay blocked: ${url}`);
+    }
+
+    /** Takes a relay back into use and connects to it. */
+    unblockRelay(url: string): void {
+      if (!this.blockedRelays.delete(url)) return;
+      this.log('info', `Relay unblocked: ${url}`);
+      this.connectRelay(url);
+    }
+
+    /** The relays that are configured and not blocked. */
+    getUsableRelayCount(): number {
+      return this.relays.filter((url) => !this.blockedRelays.has(url)).length;
     }
 
     /** Register a callback fired whenever the connected-relay count changes. */
@@ -425,13 +472,13 @@ import {
     }
   
     private connectRelay(url: string): void {
-      if (this.closed) return;
+      if (this.closed || this.blockedRelays.has(url)) return;
   
       try {
         const ws = new WebSocket(url);
   
         ws.onopen = () => {
-          if (this.closed) {
+          if (this.closed || this.blockedRelays.has(url)) {
             ws.close();
             return;
           }
@@ -468,7 +515,7 @@ import {
   
     /** Exponential-backoff reconnect: 1s -> 2s -> 4s -> ... -> 30s (capped). */
     private scheduleReconnect(url: string): void {
-      if (this.closed) return;
+      if (this.closed || this.blockedRelays.has(url)) return;
   
       const attempt = this.reconnectAttempts.get(url) ?? 0;
       const delay = Math.min(RECONNECT_BASE_MS * Math.pow(2, attempt), RECONNECT_MAX_MS);
@@ -497,10 +544,23 @@ import {
     // ─── Message handling ──────────────────────────────────────────────
 
     private handleMessage(raw: string, relayUrl: string): void {
-      try {
-        const data = JSON.parse(raw);
-        if (!Array.isArray(data)) return;
+      if (this.blockedRelays.has(relayUrl)) return;
 
+      let data: unknown;
+
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        this.relayFaultCallback?.(relayUrl, 'sent a message that is not JSON');
+        return;
+      }
+
+      if (!Array.isArray(data)) {
+        this.relayFaultCallback?.(relayUrl, 'sent a message that is not a JSON array');
+        return;
+      }
+
+      try {
         if (data[0] === 'EVENT' && typeof data[1] === 'string' && data[2] !== undefined) {
           // Handed on as it came: no verification, no deduplication, no special case for our own pubkey.
           this.subscriptions.get(data[1])?.onEvent(data[2], relayUrl);
@@ -510,7 +570,7 @@ import {
           sub?.onEose?.();
         }
       } catch {
-        // Malformed relay message — ignore.
+        // A handler failed; that is not the relay's doing.
       }
     }
 
@@ -705,6 +765,7 @@ import {
           last = {
             status: 'failed',
             events: [],
+            relays: [],
             meta: { connectedAtStart: ready.connected, eoseReceived: 0, retriesUsed: attempt, timedOut: true },
           };
         } else {
@@ -721,6 +782,7 @@ import {
       const fallback: RelayQueryResult = last ?? {
         status: 'failed',
         events: [],
+        relays: [],
         meta: { connectedAtStart: 0, eoseReceived: 0, retriesUsed: retries, timedOut: true },
       };
       options.onMetrics?.({ ...fallback.meta, status: fallback.status });
@@ -735,6 +797,7 @@ import {
       onEvent?: (event: unknown) => void,
     ): Promise<RelayQueryResult> {
       const events: unknown[] = [];
+      const relays: string[] = [];
       const expected = new Set(connectedRelayUrls);
       const seenEose = new Set<string>();
       const subId = `${subIdPrefix}-${Date.now()}`;
@@ -750,6 +813,7 @@ import {
             resolve({
               status: 'failed',
               events,
+              relays,
               meta: { connectedAtStart: 0, eoseReceived: 0, retriesUsed: 0, timedOut },
             });
             return;
@@ -761,6 +825,7 @@ import {
           resolve({
             status,
             events,
+            relays,
             meta: { connectedAtStart: expected.size, eoseReceived: seenEose.size, retriesUsed: 0, timedOut },
           });
         };
@@ -770,8 +835,9 @@ import {
         this.subscribe(
           subId,
           filter,
-          (event) => {
+          (event, relayUrl) => {
             events.push(event);
+            relays.push(relayUrl);
             onEvent?.(event);
           },
           () => {},
