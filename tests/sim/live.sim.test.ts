@@ -14,7 +14,7 @@ import {
   type LiveState,
   type OutboxEntry,
   type RiderState,
-} from '../../src/orchestrator/liveMatch';
+} from '../../src/live/liveMatch';
 
 const RIDER = { location: { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } } };
 const DRIVER = { location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
@@ -697,10 +697,19 @@ test('E5. an end message from somebody else, or about another match, changes not
 
 test('E6. a driver who cancels while the match comes about: the rider ends with "the driver cancelled"', () => {
   const { rider } = matchedPair();
-  const person = { type: 'dm' as const, sender: 'driver', eventId: 'e1', createdAt: 1, expiresAt: 99999, message: { type: 'abort', requestId: 'live-requester-rider', offerId: 'live-provider-driver', kind: 'person' as const } };
+  const person = { type: 'dm' as const, sender: 'driver', eventId: 'e1', createdAt: (rider.state as any).attempt.since + 1, expiresAt: 99999, message: { type: 'abort', requestId: 'live-requester-rider', offerId: 'live-provider-driver', kind: 'person' as const } };
   const step = stepLive(rider.state!, person, 1000);
   assert.equal(step.state.status, 'ended');
   assert.equal(step.state.endReason, 'partner_aborted');
+});
+
+test('E6b. an abort that was created before the accept of this attempt belongs to an earlier attempt: the rider ignores it', () => {
+  const { rider } = matchedPair();
+  const attempt = (rider.state as any).attempt;
+  const old = { type: 'dm' as const, sender: 'driver', eventId: 'e-old', createdAt: attempt.since - 1, expiresAt: 99999, message: { type: 'abort', requestId: 'live-requester-rider', offerId: 'live-provider-driver', kind: 'person' as const } };
+  const step = stepLive(rider.state!, old, 1000);
+  assert.equal(step.state.status, 'matched');
+  assert.equal(step.state.endReason, rider.state!.endReason);
 });
 
 test('E7. the driver is told why the request he looks at is gone: withdrawn by a person, or just not available', () => {

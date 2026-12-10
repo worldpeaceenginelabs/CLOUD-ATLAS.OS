@@ -316,13 +316,15 @@ test('reload after the match: both are still matched, nothing ended', async () =
   } finally { close(); }
 });
 
-test('a running live ride has precedence: another search is refused with a notice, the ride goes on', async () => {
+test('during a live ride the status strip has no Abort button of a workflow', async () => {
   const { peers: [rider], close } = await setup(['rider']);
   try {
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
-    rider.send({ cmd: 'submitAgain', action: 'search', payload: { tags: [['domain', 'move'], ['model', 'ridehailing']], content: JSON.stringify({ ...RIDER_CONTENT, again: true }) } });
-    await rider.waitFor((p) => /live ride is running/.test(p.states.at(-1)?.lastError ?? ''), 'the notice');
+    rider.click('Abort');
+    await sleep(300);
+    // the click found no such button: the log entry says so
+    assert.ok(rider.clicks?.some((c) => c.clicked === 'Abort' && c.found === false), 'there is no Abort button during the ride');
     assert.equal(rider.live.status, 'searching');
   } finally { close(); }
 });
@@ -498,6 +500,50 @@ test('a reload during a ride: the subscriptions of the missions stay closed unti
 
     rider.click(null);
     await sleepUntil(() => openSubs(relay, 'missions-live') > 0, 'back after the ride');
+  } finally { close(); }
+});
+
+test('a ride that begins while the mission catch-up page is on its way: the page is taken in, nothing is lost', async () => {
+  // The publisher's clock is two hours behind: its mission is older than the live subscription reaches back, so only the catch-up can bring it.
+  const { relay, peers: [publisher], addPeer, close } = await setup(['publisher'], { publisher: 7200 });
+  try {
+    publisher.publishMission('Beach cleanup');
+    await sleepUntil(() => [...relay.events.values()].some((e) => e.kind === 30080), 'the mission is on the relay');
+
+    // the rider joins; its catch-up request is held back by the relay
+    let release;
+    relay.hold.promise = new Promise((r) => (release = r));
+    const rider = await addPeer('rider');
+    await sleepUntil(() => relay.hold.held > 0, 'the catch-up request is on hold');
+
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'the ride has begun');
+    assert.equal(rider.states.at(-1).missions, 0);
+
+    // the page arrives while the ride runs: it is processed, not thrown away
+    relay.hold.promise = null;
+    release();
+    await rider.waitFor((p) => p.states.at(-1).missions === 1, 'the mission of the page that was on its way');
+    assert.equal(rider.live.status, 'searching');
+  } finally { close(); }
+});
+
+test('a mission published during a ride is not taken in then; once the ride is over the catch-up brings it', async () => {
+  const { relay, peers: [rider], addPeer, close } = await setup(['rider']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'the ride has begun');
+    await sleepUntil(() => openSubs(relay, 'missions-live') === 0, 'the mission subscriptions are closed');
+
+    const publisher = await addPeer('publisher');
+    publisher.publishMission('Published during the ride');
+    await sleepUntil(() => [...relay.events.values()].some((e) => e.kind === 30080), 'the mission is on the relay');
+    await sleep(1500);
+    assert.equal(rider.states.at(-1).missions, 0, 'nothing came in during the ride');
+
+    rider.click(null);
+    await rider.waitFor((p) => p.live === null, 'the ride ended');
+    await rider.waitFor((p) => p.states.at(-1).missions === 1, 'the catch-up after the ride');
   } finally { close(); }
 });
 

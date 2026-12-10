@@ -7,7 +7,7 @@ import { join } from 'node:path';
 // Inside the project, so that packages kept external (ws) are found from the bundles.
 const dir = join('tests', '.build');
 mkdirSync(dir, { recursive: true });
-const entries = ['tests/time.test.ts', 'tests/sim/live.sim.test.ts', 'tests/liveView.test.ts', 'tests/nostr.confirm.test.ts'];
+const entries = ['tests/time.test.ts', 'tests/sim/live.sim.test.ts', 'tests/liveView.test.ts', 'tests/nostr.confirm.test.ts', 'tests/wakeLock.test.ts'];
 const outs = [];
 
 for (const entry of entries) {

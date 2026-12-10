@@ -28,8 +28,8 @@
 // searching. Every attempt has a number; the result of an older attempt is
 // thrown away.
 
-import type { LiveRecord } from './appStore';
-import { cells3x3, cells5x5, cellsInParent } from './geohash';
+import type { LiveRecord } from '../orchestrator/appStore';
+import { cells3x3, cells5x5, cellsInParent } from '../orchestrator/geohash';
 import {
   LIVE_MESSAGES,
   LIVE_PILLS,
@@ -38,7 +38,7 @@ import {
   type LiveDmMessage,
   type LiveMessageType,
   type LivePositionMessage,
-} from './SharedValidationRules';
+} from '../orchestrator/SharedValidationRules';
 
 /** The claim is renewed this long before it ends. */
 export const LIVE_HEARTBEAT_LEAD_SECS = 10;
@@ -173,6 +173,8 @@ export interface AcceptEntry {
   sender: string;
   offerId: string;
   eventId: string;
+  /** When the accept was created (the sender's time). */
+  createdAt: number;
   /** The accept message itself expires then. */
   expiresAt: number;
   /** Set while the rider waits to learn about the sender's offer: until then. */
@@ -184,6 +186,8 @@ export interface RiderAttempt {
   n: number;
   driver: string;
   offerId: string;
+  /** `created_at` of the driver's accept that started this attempt: an abort created before it belongs to an earlier attempt. */
+  since: number;
 }
 
 /** The accept a driver is waiting to have confirmed. */

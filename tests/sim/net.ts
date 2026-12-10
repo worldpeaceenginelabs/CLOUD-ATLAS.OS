@@ -19,7 +19,7 @@ import {
   type LiveAction,
   type LiveInput,
   type LiveState,
-} from '../../src/orchestrator/liveMatch';
+} from '../../src/live/liveMatch';
 import { liveExpiration, type LiveDmMessage, type LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
 
 export interface Claim {

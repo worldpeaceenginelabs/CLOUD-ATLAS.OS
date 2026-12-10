@@ -6,7 +6,7 @@
  * overtaken by an older save.
  */
 
-import { getDb, STORE_LIVE_SESSION, type LiveSessionRecord } from './appDb';
+import { getDb, STORE_LIVE_SESSION, type LiveSessionRecord } from '../orchestrator/appDb';
 import type { LiveState } from './liveMatch';
 
 const KEY = 'current';

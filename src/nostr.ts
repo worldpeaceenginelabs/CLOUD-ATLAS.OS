@@ -365,8 +365,8 @@ import {
   
     // ─── Connection ────────────────────────────────────────────────────
   
-    /** Register a callback fired each time a relay (re)connects — after the stored subscriptions were replayed to it. */
-    onRelayConnect(cb: (url: string) => void): void {
+    /** Register a callback fired each time a relay (re)connects — after the stored subscriptions were replayed to it. `null` removes it. */
+    onRelayConnect(cb: ((url: string) => void) | null): void {
       this.relayConnectCallback = cb;
     }
 

@@ -79,7 +79,7 @@
     type LiveAction,
     type ClaimPurpose,
     type OutboxEntry,
-  } from './orchestrator/liveMatch';
+  } from './live/liveMatch';
   import {
     getModelPolicy,
     ABSOLUTE_MAX_VALIDITY_DAYS,
@@ -151,8 +151,9 @@
     saveLiveSession as saveStoredLiveSession,
     clearLiveSession as clearStoredLiveSession,
     loadLiveSession as loadStoredLiveSession,
-  } from './orchestrator/liveSessionStore';
-  import { acquireLiveLock, releaseLiveLock } from './orchestrator/liveLock';
+  } from './live/liveSessionStore';
+  import { acquireLiveLock, releaseLiveLock } from './live/liveLock';
+  import { createLiveWakeLock } from './live/wakeLock';
   import LiveOverlay from './live/LiveOverlay.svelte';
   import ListingResultList from './listing/ListingResultList.svelte';
 
@@ -332,10 +333,6 @@
     return !!liveState && (liveState.status === 'searching' || liveState.status === 'confirming' || liveState.status === 'matched');
   }
 
-  function rejectWhileLive() {
-    appStore.update((s) => ({ ...s, lastError: 'A live ride is running — finish it first.' }));
-  }
-
   /**
    * Stops whatever workflow is currently running. Network requests already
    * in flight (nostr.ts exposes no cancellation — see its query()/publish
@@ -477,29 +474,11 @@
 
   /** Runs the events through the pipeline and applies every result, in order. */
   async function ingestRaw(items: IngestItem[], hooks: IngestHooks = {}): Promise<IngestResult[]> {
-    // While a LIVE ride runs only its own kinds are taken in: whatever else is still on its way (a late
-    // mission or listing answer) would only take time and memory from the ride.
-    if (liveBusy() && items.some((it) => !isLiveRaw(it.raw))) {
-      const kept = await ingestAll(items.filter((it) => isLiveRaw(it.raw)), hooks);
-      let k = 0;
-      return items.map((it): IngestResult => (isLiveRaw(it.raw) ? kept[k++] : { status: 'stale' }));
-    }
-
-    return ingestAll(items, hooks);
-  }
-
-  async function ingestAll(items: IngestItem[], hooks: IngestHooks): Promise<IngestResult[]> {
     const results = await pipeline.ingestMany(items);
 
     for (const result of results) applyResult(result, hooks);
 
     return results;
-  }
-
-  /** The kinds of a LIVE ride: claims, messages, positions. */
-  function isLiveRaw(raw: unknown): boolean {
-    const kind = (raw as { kind?: unknown } | null)?.kind;
-    return kind === LIVE_KIND || kind === ENCRYPTED_KIND || kind === POSITION_KIND;
   }
 
   /** What one pipeline result changes in memory. The database was written by the pipeline already. */
@@ -796,11 +775,6 @@
       return;
     }
 
-    if (liveBusy()) {
-      rejectWhileLive();
-      return;
-    }
-
     if (activeWorkflowToken) {
       rejectWhileBusy('submit');
       return;
@@ -877,7 +851,7 @@
   }
 
   // ═══════════════════════════════════════════════════════════════════
-  // LIVE mode (§2): the decisions live in orchestrator/liveMatch.ts.
+  // LIVE mode (§2): the decisions live in live/liveMatch.ts.
   // Here only: feed inputs in, carry actions out.
   // ═══════════════════════════════════════════════════════════════════
 
@@ -1983,7 +1957,7 @@
         since: horizonSecs(),
         limit: LISTING_PAGE_LIMIT,
         maxPages: Infinity,
-        shouldStop: () => destroyed,
+        shouldStop: () => destroyed || liveBusy(),
       },
     );
   }
@@ -2064,11 +2038,6 @@
 
     if (!client || !session) return;
 
-    if (liveBusy()) {
-      rejectWhileLive();
-      return;
-    }
-
     if (activeWorkflowToken) {
       rejectWhileBusy('load request');
       return;
@@ -2095,11 +2064,6 @@
     const session = listingSession;
 
     if (!client || !session || session.mode !== 'map' || session.scope === scope) return;
-
-    if (liveBusy()) {
-      rejectWhileLive();
-      return;
-    }
 
     if (activeWorkflowToken) {
       rejectWhileBusy('area change');
@@ -2205,7 +2169,6 @@
 
   /** Cleans up at most once per SWEEP_INTERVAL_MS, and only when an action has just obtained a validated time (no timer asks for one). */
   async function runSweepThrottled() {
-    if (liveBusy()) return;
     if (performance.now() - lastSweepPerf < SWEEP_MIN_GAP_MS) return;
 
     lastSweepPerf = performance.now();
@@ -2213,8 +2176,6 @@
   }
 
   async function runSweep() {
-    if (liveBusy()) return;
-
     try {
       if ((await requireNow()) === null) return;
 
@@ -2314,11 +2275,6 @@
   }) {
     if (!client) {
       setError('Not connected yet — try again in a moment.');
-      return;
-    }
-
-    if (liveBusy()) {
-      rejectWhileLive();
       return;
     }
 
@@ -2525,7 +2481,7 @@
    * is retried — every other relay is unaffected.
    */
   async function runMissionSyncForRelay(url: string) {
-    if (!client || destroyed || liveBusy() || missionSyncRunning.has(url)) return;
+    if (!client || destroyed || missionSyncRunning.has(url)) return;
 
     const pendingRetry = missionSyncRetryTimers.get(url);
 
@@ -2605,10 +2561,7 @@
   function startRelaySync() {
     if (!client) return;
 
-    if (!relayConnectHandlerSet) {
-      relayConnectHandlerSet = true;
-      client.onRelayConnect(handleRelayConnect);
-    }
+    client.onRelayConnect(handleRelayConnect);
 
     missionLiveSub?.close();
     missionLiveSub = client.subscribe(
@@ -2628,7 +2581,6 @@
     }
   }
 
-  let relayConnectHandlerSet = false;
   /** The startup finished: the mission subscriptions and the catch-up may run (unless a LIVE ride is running). */
   let missionWorkReady = false;
 
@@ -2641,6 +2593,8 @@
 
   /** A LIVE ride starts: the mission subscriptions and retry timers stop, so the ride has the phone's attention and the relays' bandwidth. */
   function pauseMissionBackground() {
+    // A relay that (re)connects during the ride is not synced; the catch-up of every connected relay starts again when the ride is over.
+    client?.onRelayConnect(null);
     missionLiveSub?.close();
     missionLiveSub = null;
     missionTombstoneSub?.close();
@@ -2650,12 +2604,15 @@
   }
 
   let liveWasBusy = false;
+  /** The screen stays on while a ride runs (see live/wakeLock.ts). */
+  const liveWakeLock = createLiveWakeLock();
 
   /** Called whenever the ride may have started or ended. */
   function syncBackgroundWithLive() {
     const busy = liveBusy();
     if (busy === liveWasBusy) return;
     liveWasBusy = busy;
+    liveWakeLock.hold(busy);
 
     if (busy) pauseMissionBackground();
     else startMissionBackground();
@@ -2663,7 +2620,6 @@
 
   /** What every relay gets as soon as it is connected (first connect and reconnect): the mission catch-up, and the question which of the caller's own listings were deleted meanwhile. */
   function handleRelayConnect(url: string) {
-    if (liveBusy()) return;
     runMissionSyncForRelay(url);
     checkOwnTombstonesOnRelay(url);
   }
@@ -2847,6 +2803,7 @@
     missionLiveSub?.close();
 
     destroyed = true;
+    liveWakeLock.dispose();
 
     for (const timer of missionSyncRetryTimers.values()) {
       clearTimeout(timer);
@@ -2861,6 +2818,12 @@
   // ═══════════════════════════════════════════════════════════════════
   // Workflow-status UI
   // ═══════════════════════════════════════════════════════════════════
+
+  /** A LIVE ride searches, confirms or is matched: it has its own buttons, the workflow's Abort is not shown. */
+  $: liveRunning =
+    $appStore.live?.status === 'searching' ||
+    $appStore.live?.status === 'confirming' ||
+    $appStore.live?.status === 'matched';
 
   $: statusVisible =
     connectedRelays === 0 ||
@@ -2887,12 +2850,14 @@
         Synchronizing…
       </span>
 
-      <button
-        class="abort"
-        on:click={abortActiveWorkflow}
-      >
-        Abort
-      </button>
+      {#if !liveRunning}
+        <button
+          class="abort"
+          on:click={abortActiveWorkflow}
+        >
+          Abort
+        </button>
+      {/if}
     {/if}
 
     {#if $appStore.lastError}

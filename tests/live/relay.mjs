@@ -10,6 +10,8 @@ export function startRelay() {
   // What this relay does with an incoming event: 'ok' (store, forward, answer OK), 'silent' (store, forward, no answer),
   // 'reject' (answer OK false, store nothing), 'drop' (do nothing at all). Decided per relay URL and event; tests replace it.
   const faults = { handle: (_url, _event) => 'ok' };
+  // While `hold.promise` is set, the answer to a mission catch-up request (kind 30080 with a page limit) is kept back until it resolves.
+  const hold = { promise: null, held: 0 };
 
   const matches = (f, e) => {
     if (f.ids && !f.ids.includes(e.id)) return false;
@@ -30,7 +32,7 @@ export function startRelay() {
     // The test peers reach every one of their relay URLs through this one server: the path is the URL.
     const url = decodeURIComponent((req.url ?? '/').slice(1));
 
-    ws.on('message', (data) => {
+    ws.on('message', async (data) => {
       let msg;
       try { msg = JSON.parse(String(data)); } catch { return; }
 
@@ -60,6 +62,10 @@ export function startRelay() {
         if (fault !== 'silent') ws.send(JSON.stringify(['OK', e.id, accepted, accepted ? '' : 'duplicate: replaced']));
       } else if (msg[0] === 'REQ') {
         const [, id, ...filters] = msg;
+        if (hold.promise && filters.some((f) => f.limit === 500 && f.kinds?.includes(30080))) {
+          hold.held++;
+          await hold.promise;
+        }
         const sent = new Set();
         for (const f of filters) {
           const found = [...events.values()].filter((e) => matches(f, e)).sort((a, b) => b.created_at - a.created_at).slice(0, f.limit ?? 500);
@@ -77,5 +83,5 @@ export function startRelay() {
     ws.on('close', () => { for (const s of mine) subs.delete(s); });
   });
 
-  return new Promise((resolve) => wss.on('listening', () => resolve({ port: wss.address().port, close: () => wss.close(), events, stats, faults, subs })));
+  return new Promise((resolve) => wss.on('listening', () => resolve({ port: wss.address().port, close: () => wss.close(), events, stats, faults, subs, hold })));
 }

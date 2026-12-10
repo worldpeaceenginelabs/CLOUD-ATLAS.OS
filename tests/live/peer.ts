@@ -36,7 +36,7 @@ Object.defineProperty(dom.window.navigator, 'geolocation', {
 
 // The three time services, answered with the real current time.
 g.fetch = async (url: string) => {
-  const now = Date.now();
+  const now = Date.now() - Number(process.env.TIME_OFFSET_SECS ?? 0) * 1000;
   const iso = new Date(now).toISOString().replace('Z', '');
   const body = String(url).includes('1.1.1.1')
     ? `fl=1\nts=${(now / 1000).toFixed(3)}\n`
@@ -52,13 +52,13 @@ console.warn = (...args: unknown[]) => log({ warn: args.map(String).join(' ') })
 
 const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
 const { appStore } = await import('../../src/orchestrator/appStore');
-const { setLiveTimings } = await import('../../src/orchestrator/liveCore');
+const { setLiveTimings } = await import('../../src/live/liveCore');
 
 let component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
 
 let last = '';
 appStore.subscribe((s: any) => {
-  const view = JSON.stringify({ live: s.live, inFlight: s.inFlight, lastError: s.lastError });
+  const view = JSON.stringify({ live: s.live, inFlight: s.inFlight, lastError: s.lastError, missions: Object.keys(s.missions ?? {}).length });
   if (view !== last) {
     last = view;
     log({ state: JSON.parse(view) });
@@ -77,6 +77,7 @@ rl.on('line', (line) => {
   const cmd = JSON.parse(line);
   if (cmd.cmd === 'submit') component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
   if (cmd.cmd === 'click') click(cmd.label);
+  if (cmd.cmd === 'missionSubmit') component.$set({ missionSubmit: cmd.value });
   if (cmd.cmd === 'position') devicePosition = cmd.value;
   if (cmd.cmd === 'timings') setLiveTimings(cmd.values);
   if (cmd.cmd === 'reload') {

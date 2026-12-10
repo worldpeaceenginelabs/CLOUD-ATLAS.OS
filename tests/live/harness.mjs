@@ -13,11 +13,11 @@ export async function ensureBuilt() {
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class Peer {
-  constructor(name, port) {
+  constructor(name, port, offsetSecs = 0) {
     this.name = name;
     this.states = [];
     this.warnings = [];
-    this.proc = spawn(process.execPath, [BUILD, String(port)], { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.proc = spawn(process.execPath, [BUILD, String(port)], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TIME_OFFSET_SECS: String(offsetSecs) } });
     let buffer = '';
     this.proc.stdout.on('data', (d) => {
       buffer += d;
@@ -29,6 +29,7 @@ export class Peer {
           const msg = JSON.parse(line);
           if (msg.state) this.states.push(msg.state);
           if (msg.warn) this.warnings.push(msg.warn);
+          if (msg.clicked !== undefined) (this.clicks ??= []).push(msg);
           if (msg.reloaded) this.reloads = (this.reloads ?? 0) + 1;
         } catch {}
       }
@@ -39,6 +40,10 @@ export class Peer {
   get live() { return this.states.at(-1)?.live ?? null; }
   send(cmd) { this.proc.stdin.write(JSON.stringify(cmd) + '\n'); }
   click(label) { this.send({ cmd: 'click', label }); }
+  /** Publishes a mission (a workflow, like the "new mission" form). */
+  publishMission(title) {
+    this.send({ cmd: 'missionSubmit', value: { title, description: 'test', location: { kind: 'point', latitude: 10.3, longitude: 123.9 }, lanes: { brainstorming: 'https://example.org/b', meetanddo: '', petition: '', crowdfunding: '' } } });
+  }
   /** The device position this peer reports from now on. */
   position(latitude, longitude) { this.send({ cmd: 'position', value: { latitude, longitude } }); }
   /** Shortens the handshake's waiting times for a test. */
@@ -64,12 +69,20 @@ export class Peer {
   }
 }
 
-export async function setup(names) {
+/** `offsets`: a peer whose clock (all three time services) is that many seconds behind. */
+export async function setup(names, offsets = {}) {
   await ensureBuilt();
   const relay = await startRelay();
-  const peers = names.map((n) => new Peer(n, relay.port));
+  const peers = names.map((n) => new Peer(n, relay.port, offsets[n] ?? 0));
   await sleep(1500);
-  return { relay, peers, close: () => { peers.forEach((p) => p.kill()); relay.close(); } };
+  /** Another peer joins later. */
+  const addPeer = async (n) => {
+    const peer = new Peer(n, relay.port);
+    peers.push(peer);
+    await sleep(1500);
+    return peer;
+  };
+  return { relay, peers, addPeer, close: () => { peers.forEach((p) => p.kill()); relay.close(); } };
 }
 
 export const RIDER_CONTENT = {

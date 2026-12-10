@@ -85,7 +85,7 @@ function startAttempt(state: RiderState, entry: AcceptEntry, rest: AcceptEntry[]
       ...state,
       status: 'confirming',
       peerPubkey: entry.sender,
-      attempt: { n, driver: entry.sender, offerId: entry.offerId },
+      attempt: { n, driver: entry.sender, offerId: entry.offerId, since: entry.createdAt },
       attemptSeq: n,
       acceptQueue: rest,
       notice: null,
@@ -155,7 +155,7 @@ function onAccept(state: RiderState, input: Extract<LiveInput, { type: 'dm' }>, 
   if (m.requestId !== state.dTag || m.offerId === undefined) return none(state);
   if (state.handled.includes(input.eventId)) return none(state);
 
-  const entry: AcceptEntry = { sender: input.sender, offerId: m.offerId, eventId: input.eventId, expiresAt: input.expiresAt };
+  const entry: AcceptEntry = { sender: input.sender, offerId: m.offerId, eventId: input.eventId, createdAt: input.createdAt, expiresAt: input.expiresAt };
   const queue = [...state.acceptQueue.filter((e) => e.sender !== input.sender), entry].slice(-LIVE_ACCEPT_QUEUE_MAX);
   const s: RiderState = { ...state, acceptQueue: queue, handled: [...state.handled, input.eventId].slice(-LIVE_HANDLED_MAX) };
 
@@ -168,6 +168,8 @@ function onAbort(state: RiderState, input: Extract<LiveInput, { type: 'dm' }>, n
 
   // Only an abort about the handshake that is running (or has just been shown as a match) counts.
   if (!a || input.sender !== a.driver || m.offerId !== a.offerId || m.requestId !== state.dTag) return none(state);
+  // An abort created before this attempt's accept was said about an earlier attempt (it may be handed over late).
+  if (input.createdAt < a.since) return none(state);
 
   if (state.status === 'confirming') {
     return failAttempt(state, now, { tellDriver: false, notice: m.kind === 'person' ? 'driver_withdrew' : 'handshake_failed' });

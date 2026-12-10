@@ -14,7 +14,7 @@
 // Places that later steps change on purpose are marked "heutiges Verhalten".
 
 import type { LocationValue } from '../hexmenu/domains';
-import { encode } from './geohash';
+import { encode } from '../orchestrator/geohash';
 import {
   LIVE_G6_PRECISION,
   LIVE_EXPAND_EMPTY_INTERVAL_SECS,
