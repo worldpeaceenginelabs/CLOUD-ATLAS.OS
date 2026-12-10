@@ -463,3 +463,49 @@ test('a reload during the match keeps the other side\'s last position', async ()
     await rider.waitFor((p) => p.live?.status === 'matched' && p.live?.share?.partner?.lat === 10.32, 'the position is still there');
   } finally { close(); }
 });
+
+// ─── Step 7: a live ride has the phone to itself ───
+
+const openSubs = (relay, id) => [...relay.subs].filter((s) => s.id === id).length;
+
+test('while a live ride runs the mission subscriptions are closed; when it is over they come back', async () => {
+  const { relay, peers: [rider], close } = await setup(['rider']);
+  try {
+    await sleepUntil(() => openSubs(relay, 'missions-live') > 0, 'the mission subscription is up');
+    assert.ok(openSubs(relay, 'tombstones-mission') > 0);
+
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    await sleepUntil(() => openSubs(relay, 'missions-live') === 0 && openSubs(relay, 'tombstones-mission') === 0, 'both closed during the ride');
+
+    rider.click(null);
+    await rider.waitFor((p) => p.live === null, 'ride cancelled');
+    await sleepUntil(() => openSubs(relay, 'missions-live') > 0 && openSubs(relay, 'tombstones-mission') > 0, 'both back after the ride');
+  } finally { close(); }
+});
+
+test('a reload during a ride: the subscriptions of the missions stay closed until it is over', async () => {
+  const { relay, peers: [rider], close } = await setup(['rider']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    await rider.reload();
+    await rider.waitFor((p) => p.live?.status === 'searching', 'searching again');
+    await sleep(2500);
+    assert.equal(openSubs(relay, 'missions-live'), 0);
+    assert.equal(openSubs(relay, 'tombstones-mission'), 0);
+    assert.ok([...relay.subs].some((s) => String(s.id).startsWith('live-disc-')), 'the ride\'s own subscriptions are up');
+
+    rider.click(null);
+    await sleepUntil(() => openSubs(relay, 'missions-live') > 0, 'back after the ride');
+  } finally { close(); }
+});
+
+async function sleepUntil(check, what, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (check()) return;
+    await sleep(100);
+  }
+  throw new Error('timed out waiting for ' + what);
+}

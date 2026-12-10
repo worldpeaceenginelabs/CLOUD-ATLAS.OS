@@ -87,6 +87,7 @@
     LIMITS,
     LISTING_KIND,
     LIVE_KIND,
+    ENCRYPTED_KIND,
     MISSION_KIND,
     MISSION_TTL_DAYS,
     liveExpiration,
@@ -476,11 +477,29 @@
 
   /** Runs the events through the pipeline and applies every result, in order. */
   async function ingestRaw(items: IngestItem[], hooks: IngestHooks = {}): Promise<IngestResult[]> {
+    // While a LIVE ride runs only its own kinds are taken in: whatever else is still on its way (a late
+    // mission or listing answer) would only take time and memory from the ride.
+    if (liveBusy() && items.some((it) => !isLiveRaw(it.raw))) {
+      const kept = await ingestAll(items.filter((it) => isLiveRaw(it.raw)), hooks);
+      let k = 0;
+      return items.map((it): IngestResult => (isLiveRaw(it.raw) ? kept[k++] : { status: 'stale' }));
+    }
+
+    return ingestAll(items, hooks);
+  }
+
+  async function ingestAll(items: IngestItem[], hooks: IngestHooks): Promise<IngestResult[]> {
     const results = await pipeline.ingestMany(items);
 
     for (const result of results) applyResult(result, hooks);
 
     return results;
+  }
+
+  /** The kinds of a LIVE ride: claims, messages, positions. */
+  function isLiveRaw(raw: unknown): boolean {
+    const kind = (raw as { kind?: unknown } | null)?.kind;
+    return kind === LIVE_KIND || kind === ENCRYPTED_KIND || kind === POSITION_KIND;
   }
 
   /** What one pipeline result changes in memory. The database was written by the pipeline already. */
@@ -920,6 +939,7 @@
     liveState = started.state;
     liveRuntime = {};
     void saveStoredLiveSession(liveState);
+    syncBackgroundWithLive();
     runLiveActions(started.state.dTag, started.actions);
     return true;
   }
@@ -928,6 +948,7 @@
   function onLiveLockLost() {
     stopLiveRuntime();
     liveState = null;
+    syncBackgroundWithLive();
     appStore.update((s) => ({ ...s, live: null, liveElsewhere: true }));
   }
 
@@ -954,6 +975,7 @@
     liveRuntime = {};
     appStore.update((s) => ({ ...s, liveElsewhere: false }));
     void saveStoredLiveSession(liveState);
+    syncBackgroundWithLive();
     runLiveActions(liveState.dTag, step.actions);
     armLiveTimer();
   }
@@ -1001,6 +1023,7 @@
     void saveStoredLiveSession(liveState);
     runLiveActions(dTag, step.actions);
     armLiveTimer();
+    syncBackgroundWithLive();
   }
 
   /** Wakes the machine at its nearest deadline: one timer, replaced after every step, never stacked. */
@@ -2180,6 +2203,7 @@
 
   /** Cleans up at most once per SWEEP_INTERVAL_MS, and only when an action has just obtained a validated time (no timer asks for one). */
   async function runSweepThrottled() {
+    if (liveBusy()) return;
     if (performance.now() - lastSweepPerf < SWEEP_MIN_GAP_MS) return;
 
     lastSweepPerf = performance.now();
@@ -2187,6 +2211,8 @@
   }
 
   async function runSweep() {
+    if (liveBusy()) return;
+
     try {
       if ((await requireNow()) === null) return;
 
@@ -2259,6 +2285,7 @@
     // (syncMissionTombstonesFromRelay), which walks page by page. `since`
     // stays fixed: on a relay reconnect the stored subscription is replayed
     // with it and delivers what was missed since.
+    missionTombstoneSub?.close();
     missionTombstoneSub = client.subscribe(
       'tombstones-mission',
       buildFilter({
@@ -2454,7 +2481,7 @@
         since,
         limit: MISSION_SYNC_PAGE_LIMIT,
         maxPages: Infinity,
-        shouldStop: () => destroyed,
+        shouldStop: () => destroyed || liveBusy(),
       },
     );
 
@@ -2480,7 +2507,7 @@
         since,
         limit: MISSION_SYNC_PAGE_LIMIT,
         maxPages: Infinity,
-        shouldStop: () => destroyed,
+        shouldStop: () => destroyed || liveBusy(),
       },
     );
 
@@ -2496,7 +2523,7 @@
    * is retried — every other relay is unaffected.
    */
   async function runMissionSyncForRelay(url: string) {
-    if (!client || destroyed || missionSyncRunning.has(url)) return;
+    if (!client || destroyed || liveBusy() || missionSyncRunning.has(url)) return;
 
     const pendingRetry = missionSyncRetryTimers.get(url);
 
@@ -2549,6 +2576,9 @@
     // still connected but stalled is retried with a growing delay.
     if (!client.getConnectedRelayUrls().includes(url)) return;
 
+    // A LIVE ride is running: the catch-up is started again, from the cursor, when it is over.
+    if (liveBusy()) return;
+
     const failures = missionSyncFailures.get(url) ?? 0;
 
     missionSyncFailures.set(url, failures + 1);
@@ -2573,6 +2603,12 @@
   function startRelaySync() {
     if (!client) return;
 
+    if (!relayConnectHandlerSet) {
+      relayConnectHandlerSet = true;
+      client.onRelayConnect(handleRelayConnect);
+    }
+
+    missionLiveSub?.close();
     missionLiveSub = client.subscribe(
       'missions-live',
       buildFilter({
@@ -2585,15 +2621,47 @@
       },
     );
 
-    client.onRelayConnect(handleRelayConnect);
-
     for (const url of client.getConnectedRelayUrls()) {
       handleRelayConnect(url);
     }
   }
 
+  let relayConnectHandlerSet = false;
+  /** The startup finished: the mission subscriptions and the catch-up may run (unless a LIVE ride is running). */
+  let missionWorkReady = false;
+
+  /** Starts the standing mission work, or starts it again after a LIVE ride. Does nothing while a ride runs or when it is up already. */
+  function startMissionBackground() {
+    if (!client || destroyed || !missionWorkReady || liveBusy() || missionLiveSub) return;
+    startRelaySync();
+    startTombstoneWatchers();
+  }
+
+  /** A LIVE ride starts: the mission subscriptions and retry timers stop, so the ride has the phone's attention and the relays' bandwidth. */
+  function pauseMissionBackground() {
+    missionLiveSub?.close();
+    missionLiveSub = null;
+    missionTombstoneSub?.close();
+    missionTombstoneSub = null;
+    for (const timer of missionSyncRetryTimers.values()) clearTimeout(timer);
+    missionSyncRetryTimers.clear();
+  }
+
+  let liveWasBusy = false;
+
+  /** Called whenever the ride may have started or ended. */
+  function syncBackgroundWithLive() {
+    const busy = liveBusy();
+    if (busy === liveWasBusy) return;
+    liveWasBusy = busy;
+
+    if (busy) pauseMissionBackground();
+    else startMissionBackground();
+  }
+
   /** What every relay gets as soon as it is connected (first connect and reconnect): the mission catch-up, and the question which of the caller's own listings were deleted meanwhile. */
   function handleRelayConnect(url: string) {
+    if (liveBusy()) return;
     runMissionSyncForRelay(url);
     checkOwnTombstonesOnRelay(url);
   }
@@ -2751,9 +2819,8 @@
           fetchEntityByDeepLink(openDeepLink);
         }
 
-        startRelaySync();
-
-        startTombstoneWatchers();
+        missionWorkReady = true;
+        startMissionBackground();
 
 
       } catch (err) {

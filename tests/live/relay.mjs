@@ -77,5 +77,5 @@ export function startRelay() {
     ws.on('close', () => { for (const s of mine) subs.delete(s); });
   });
 
-  return new Promise((resolve) => wss.on('listening', () => resolve({ port: wss.address().port, close: () => wss.close(), events, stats, faults })));
+  return new Promise((resolve) => wss.on('listening', () => resolve({ port: wss.address().port, close: () => wss.close(), events, stats, faults, subs })));
 }
