@@ -22,10 +22,12 @@
   import { liveView } from './liveView';
 
   export let record: LiveRecord;
+  /** The validated time in unix seconds (for "40 s ago"); 0 while it is not known. */
+  export let now = 0;
 
   const dispatch = createEventDispatcher();
 
-  $: view = liveView(record);
+  $: view = liveView(record, now);
 </script>
 
 {#if view}
@@ -73,6 +75,22 @@
           <div class="stop"><span class="label">Pickup</span><span class="coords">{view.route.pickup}</span></div>
           <div class="stop"><span class="label">Drop</span><span class="coords">{view.route.drop}</span></div>
         </div>
+      {/if}
+      {#if view.share}
+        <p class="detail">{view.share.position}</p>
+        {#if view.share.partnerPill}
+          <p class="detail">{view.share.partnerPill}</p>
+        {/if}
+        {#if view.share.pillStatus}
+          <p class="hint">{view.share.pillStatus}</p>
+        {/if}
+        {#if view.share.pills.length}
+          <div class="pills">
+            {#each view.share.pills as pill}
+              <button class="pill" on:click={() => dispatch('pill', pill.id)}>{pill.label}</button>
+            {/each}
+          </div>
+        {/if}
       {/if}
       {#if view.safety}
         <div class="safety">
@@ -130,6 +148,23 @@
   .hint {
     margin: 0 0 0.8em;
     color: rgba(255, 255, 255, 0.75);
+  }
+
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4em;
+    margin: 0.4em 0 0.8em;
+  }
+
+  .pill {
+    padding: 0.35em 0.8em;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
   }
 
   .notice {

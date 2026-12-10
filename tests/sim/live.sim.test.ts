@@ -48,8 +48,8 @@ test('happy path: the driver accepts, the rider confirms, both end matched', () 
   assert.equal(rider.state!.peerPubkey, 'driver');
   assert.equal(driver.state!.peerPubkey, 'rider');
   assert.ok(statuses(rider).includes('confirming'), 'the rider was "confirming" on the way');
-  assert.equal(rider.wakeAt(), null, 'no deadline is left once matched');
-  assert.equal(driver.wakeAt(), null);
+  assert.deepEqual(Object.keys(rider.state!.deadlines).filter((k) => (rider.state!.deadlines as any)[k] !== undefined), ['positionAt'], 'only the position is still on a timer once matched');
+  assert.deepEqual(Object.keys(driver.state!.deadlines).filter((k) => (driver.state!.deadlines as any)[k] !== undefined), ['positionAt']);
 
   const mine = JSON.parse(world.claims.get('rider/live-requester-rider')!.content);
   assert.equal(mine.status, 'matched');
@@ -625,8 +625,12 @@ test('R7. a stored session that was cancelled is discarded, not shown', () => {
 
 // ─── Step 5: how a session ends, and what is said about it ───
 
-function matchedPair() {
+function matchedPair(positions?: { rider: { lat: number; lon: number } | null; driver: { lat: number; lon: number } | null }) {
   const p = pair();
+  if (positions) {
+    p.rider.devicePos = positions.rider;
+    p.driver.devicePos = positions.driver;
+  }
   p.driver.feed({ type: 'userAccept' });
   p.world.advance(2);
   assert.equal(p.rider.status, 'matched');
@@ -730,4 +734,115 @@ test('E8. a search that finds nobody ends as "no one nearby"; a claim that canno
   driver.start('provider', DRIVER);
   assert.equal(driver.status, 'expired');
   assert.equal(driver.state!.endReason, 'connection_lost');
+});
+
+// ─── Step 6: positions and quick replies ───
+
+const sh = (p: SimPeer) => p.state!.share!;
+
+test('S1. after the match both send their position at once and then every 20 s; each sees the other\'s with its time', () => {
+  const { world, rider, driver } = matchedPair({ rider: { lat: 1, lon: 2 }, driver: { lat: 3, lon: 4 } });
+  world.advance(1);
+
+  assert.deepEqual(sh(rider).partner && [sh(rider).partner!.lat, sh(rider).partner!.lon], [3, 4]);
+  assert.deepEqual(sh(driver).partner && [sh(driver).partner!.lat, sh(driver).partner!.lon], [1, 2]);
+
+  const before = world.positionLog.filter((p) => p.from === 'rider').length;
+  world.advance(16);
+  assert.equal(world.positionLog.filter((p) => p.from === 'rider').length, before, 'nothing before the 20 s are over');
+  world.advance(2);
+  assert.equal(world.positionLog.filter((p) => p.from === 'rider').length, before + 1);
+
+  const times = world.positionLog.filter((p) => p.from === 'rider').map((p) => p.createdAt);
+  assert.deepEqual(times, [...times].sort((a, b) => a - b));
+  assert.equal(new Set(times).size, times.length, 'every event is newer than the one before');
+});
+
+test('S2. a quick reply: sending, sent once two relays confirmed, delivered once the other side\'s next position says so', () => {
+  const { world, rider, driver } = matchedPair();
+  world.advance(1);
+  world.positionDelay = 3;
+
+  rider.feed({ type: 'userPill', id: 'waiting_here' });
+  assert.equal(sh(rider).pill!.status, 'sending');
+  world.advance(1);
+  assert.equal(sh(rider).pill!.status, 'sent');
+  assert.equal(sh(driver).partnerPill, null, 'not there yet');
+
+  world.advance(3);
+  assert.equal(sh(driver).partnerPill!.id, 'waiting_here');
+  // the driver acknowledges at once, not at his next 20 s
+  world.advance(4);
+  assert.equal(sh(rider).pill!.status, 'arrived');
+});
+
+test('S3. a quick reply that cannot be confirmed is tried again soon and stays "sending"', () => {
+  const { world, rider } = matchedPair();
+  world.advance(1);
+  let ok = false;
+  rider.positionDelivered = () => ok;
+
+  rider.feed({ type: 'userPill', id: 'be_there_shortly' });
+  world.advance(4);
+  assert.equal(sh(rider).pill!.status, 'sending');
+  ok = true;
+  world.advance(2);
+  assert.notEqual(sh(rider).pill!.status, 'sending', 'sent, or even delivered already');
+});
+
+test('S4. a position from somebody else, about another match, or older than the last one changes nothing', () => {
+  const { world, rider } = matchedPair();
+  world.advance(1);
+  const at = sh(rider).partner!.at;
+  const m = (over: object) => ({ type: 'position' as const, sender: 'driver', matchId: 'live-requester-rider', createdAt: at + 5, message: { pos: { lat: 9, lon: 9 } }, ...over });
+
+  assert.equal((stepLive(rider.state!, m({ sender: 'stranger' }), world.now).state as RiderState).share!.partner!.lat, 3 === 3 ? sh(rider).partner!.lat : 0);
+  assert.equal((stepLive(rider.state!, m({ matchId: 'other' }), world.now).state as RiderState).share!.partner!.lat, sh(rider).partner!.lat);
+  assert.equal((stepLive(rider.state!, m({ createdAt: at }), world.now).state as RiderState).share!.partner!.lat, sh(rider).partner!.lat);
+  assert.equal((stepLive(rider.state!, m({}), world.now).state as RiderState).share!.partner!.lat, 9);
+});
+
+test('S5. each side can only send its own quick replies', () => {
+  const { rider, driver } = matchedPair();
+  assert.equal(sh(rider).pill, null);
+  rider.feed({ type: 'userPill', id: 'on_my_way' });
+  assert.equal(sh(rider).pill, null);
+  driver.feed({ type: 'userPill', id: 'waiting_here' });
+  assert.equal(sh(driver).pill, null);
+  driver.feed({ type: 'userPill', id: 'on_my_way' });
+  assert.equal(sh(driver).pill!.id, 'on_my_way');
+});
+
+test('S6. without a device position nothing is shown, and the quick replies still work', () => {
+  const { world, rider, driver } = matchedPair({ rider: null, driver: null });
+  world.advance(25);
+  assert.equal(sh(rider).partner, null);
+  driver.feed({ type: 'userPill', id: 'almost_there' });
+  world.advance(1);
+  assert.equal(sh(rider).partnerPill!.id, 'almost_there');
+});
+
+test('S7. a reload in the middle of the match: positions and the pending quick reply are still there, sending goes on', () => {
+  const { world, rider } = matchedPair();
+  world.advance(1);
+  rider.feed({ type: 'userPill', id: 'waiting_here' });
+  world.advance(5);
+  const partner = sh(rider).partner;
+  rider.reload();
+  assert.deepEqual(sh(rider).partner, partner);
+  assert.equal(sh(rider).pill!.id, 'waiting_here');
+  const before = world.positionLog.filter((p) => p.from === 'rider').length;
+  world.advance(1);
+  assert.equal(world.positionLog.filter((p) => p.from === 'rider').length, before + 1);
+});
+
+test('S8. when the ride ends, nothing is sent any more', () => {
+  const { world, rider } = matchedPair();
+  world.advance(1);
+  rider.feed({ type: 'userEnd', kind: 'done' });
+  world.advance(1);
+  assert.equal(rider.status, 'ended');
+  const n = world.positionLog.length;
+  world.advance(60);
+  assert.equal(world.positionLog.length, n);
 });

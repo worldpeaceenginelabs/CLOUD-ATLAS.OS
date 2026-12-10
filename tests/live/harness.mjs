@@ -39,6 +39,8 @@ export class Peer {
   get live() { return this.states.at(-1)?.live ?? null; }
   send(cmd) { this.proc.stdin.write(JSON.stringify(cmd) + '\n'); }
   click(label) { this.send({ cmd: 'click', label }); }
+  /** The device position this peer reports from now on. */
+  position(latitude, longitude) { this.send({ cmd: 'position', value: { latitude, longitude } }); }
   /** Shortens the handshake's waiting times for a test. */
   timings(values) { this.send({ cmd: 'timings', values }); }
   /** The page is reloaded; resolves once the new instance has been created. */

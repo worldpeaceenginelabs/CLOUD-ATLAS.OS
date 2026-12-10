@@ -18,6 +18,7 @@ import {
   noteSighting,
   onMatchEnd,
   queueMessage,
+  startSharing,
   stepShared,
   type DriverState,
   type LiveAction,
@@ -105,7 +106,8 @@ function onCounterpartClaim(state: DriverState, input: Extract<LiveInput, { type
     // It names us, our offer and the rider we are waiting for: the match.
     const a = s.accepting;
     if (a && a.rider === input.pubkey && a.requestId === input.requestId) {
-      return endSession({ ...s, peerPubkey: input.pubkey }, 'matched');
+      const matched = endSession({ ...s, peerPubkey: input.pubkey }, 'matched');
+      return { state: startSharing(matched.state, now), actions: matched.actions };
     }
 
     // It names us, but we are not waiting for this rider (we let go, or wait for another): he is told it does not hold.

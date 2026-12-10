@@ -30,7 +30,15 @@
 
 import type { LiveRecord } from './appStore';
 import { cells3x3, cells5x5, cellsInParent } from './geohash';
-import { LIVE_MESSAGES, type LiveAbortKind, type LiveDmMessage, type LiveMessageType } from './SharedValidationRules';
+import {
+  LIVE_MESSAGES,
+  LIVE_PILLS,
+  LIVE_POSITION_INTERVAL_SECS,
+  type LiveAbortKind,
+  type LiveDmMessage,
+  type LiveMessageType,
+  type LivePositionMessage,
+} from './SharedValidationRules';
 
 /** The claim is renewed this long before it ends. */
 export const LIVE_HEARTBEAT_LEAD_SECS = 10;
@@ -130,6 +138,27 @@ export interface Deadlines {
   matchRetryAt?: number;
   /** Driver: nobody has confirmed the accept in time. */
   acceptAt?: number;
+  /** After a match: the own position (and quick reply) is sent. */
+  positionAt?: number;
+}
+
+/** A quick reply this side has sent, and how far it got: sent (two relays confirmed) or arrived (the other side's next position says so). */
+export interface PillState {
+  id: string;
+  seq: number;
+  status: 'sending' | 'sent' | 'arrived';
+}
+
+/** What the two sides tell each other while a match stands. */
+export interface ShareState {
+  pill: PillState | null;
+  /** The highest quick-reply number seen from the other side; sent back as the acknowledgement. */
+  seenPillSeq: number;
+  partnerPill: { id: string; seq: number; at: number } | null;
+  /** The other side's last position; `at` is when he sent it (the event's created_at). */
+  partner: { lat: number; lon: number; at: number } | null;
+  /** created_at of the newest event taken from the other side; older ones are ignored. */
+  lastPartnerAt: number;
 }
 
 /** The latest claim of a driver as a rider has seen it. */
@@ -185,6 +214,8 @@ interface LiveBase {
   endReason: LiveEndReason | null;
   /** After a match: this side ended it and the message is on its way. */
   ending: { kind: 'abort' | 'done'; failed: boolean } | null;
+  /** Positions and quick replies; set from the match on. */
+  share: ShareState | null;
   /** Number of the last handshake attempt (rider: confirming a driver; driver: waiting for a rider). */
   attemptSeq: number;
   deadlines: Deadlines;
@@ -230,7 +261,13 @@ export type LiveInput =
   | { type: 'cancel' }
   | { type: 'dismiss' }
   /** After a match: the person ends the ride (cancels it, or says it is done). Also the "retry" after a failed delivery. */
-  | { type: 'userEnd'; kind: 'abort' | 'done' };
+  | { type: 'userEnd'; kind: 'abort' | 'done' }
+  /** A quick reply, by id. */
+  | { type: 'userPill'; id: string }
+  /** The other side's position event (decrypted). */
+  | { type: 'position'; sender: string; matchId: string; createdAt: number; message: LivePositionMessage }
+  /** The own position event went out (`ok`: two relays confirmed) — `pillSeq`: the quick reply it carried. */
+  | { type: 'positionResult'; ok: boolean; pillSeq?: number };
 
 export type LiveAction =
   | { type: 'syncStore' }
@@ -240,6 +277,8 @@ export type LiveAction =
   | { type: 'publishFinal'; dTag: string; t: string; g: string; body: string }
   /** A message sent for a session that is going away. */
   | { type: 'sendFinal'; to: string; requestId: string; offerId: string; kind: LiveAbortKind }
+  /** Send the own position and quick reply; the executor reads the device position and builds the message from the state, then reports back with `positionResult`. */
+  | { type: 'sendPosition' }
   | { type: 'startDiscovery' }
   | { type: 'startDmListener' }
   | { type: 'updateDiscovery'; counterTag: string; cells: string[] }
@@ -298,6 +337,13 @@ export function toLiveRecord(s: LiveState): LiveRecord {
     notice: s.notice,
     endReason: s.endReason,
     ending: s.ending,
+    share: s.share
+      ? {
+          partner: s.share.partner,
+          pill: s.share.pill ? { id: s.share.pill.id, status: s.share.pill.status } : null,
+          partnerPill: s.share.partnerPill ? { id: s.share.partnerPill.id, at: s.share.partnerPill.at } : null,
+        }
+      : null,
   };
 }
 
@@ -305,7 +351,7 @@ export function toLiveRecord(s: LiveState): LiveRecord {
 export function nextDeadline(s: LiveState): number | null {
   const d = s.deadlines;
   const times: number[] = [];
-  for (const t of [d.heartbeatAt, d.expandAt, d.graceAt, d.attemptAt, d.matchRetryAt, d.acceptAt]) {
+  for (const t of [d.heartbeatAt, d.expandAt, d.graceAt, d.attemptAt, d.matchRetryAt, d.acceptAt, d.positionAt]) {
     if (t !== undefined) times.push(t);
   }
   for (const e of s.outbox) {
@@ -331,7 +377,7 @@ export function heartbeatAt(expiresAt: number, now: number): number {
 
 /** Ends the session with a final status. */
 export function endSession(state: LiveState, finalStatus: 'matched' | 'ended' | 'expired' | 'cancelled', endReason: LiveEndReason | null = null): LiveStep {
-  const common = { status: finalStatus, deadlines: {}, outbox: [], endReason, ending: null };
+  const common = { status: finalStatus, deadlines: {}, outbox: [], endReason, ending: null, share: finalStatus === 'matched' ? state.share : null };
   const next: LiveState =
     state.role === 'provider'
       ? {
@@ -463,6 +509,12 @@ function onTick(state: LiveState, now: number, hooks: LiveHooks): LiveStep {
     }
   }
 
+  if (s.status === 'matched' && s.share && s.deadlines.positionAt !== undefined && s.deadlines.positionAt <= now) {
+    // Cleared until the send has reported back: one send at a time.
+    s = { ...s, deadlines: { ...s.deadlines, positionAt: undefined } };
+    actions.push({ type: 'sendPosition' });
+  }
+
   for (const entry of s.outbox) {
     if (entry.expiresAt <= now) {
       const gone = giveUp(withEntryGone(s, entry.id), entry, hooks);
@@ -533,6 +585,68 @@ export function onMatchEnd(state: LiveState, input: Extract<LiveInput, { type: '
   return { state: ended.state, actions: [...ended.actions, { type: 'closeSubs' }] };
 }
 
+// ─── positions and quick replies ──────────────────────────────────────
+
+const EMPTY_SHARE: ShareState = { pill: null, seenPillSeq: 0, partnerPill: null, partner: null, lastPartnerAt: 0 };
+
+/** The match stands: from now on both sides tell each other where they are. */
+export function startSharing(state: LiveState, now: number): LiveState {
+  return { ...state, share: state.share ?? { ...EMPTY_SHARE }, deadlines: { ...state.deadlines, positionAt: now } };
+}
+
+function onUserPill(state: LiveState, id: string, now: number): LiveStep {
+  if (state.status !== 'matched' || !state.share) return none(state);
+  if (!(LIVE_PILLS[state.role === 'requester' ? 'requester' : 'provider'] as readonly string[]).includes(id)) return none(state);
+
+  const seq = (state.share.pill?.seq ?? 0) + 1;
+  return {
+    state: { ...state, share: { ...state.share, pill: { id, seq, status: 'sending' } }, deadlines: { ...state.deadlines, positionAt: now } },
+    actions: [{ type: 'syncStore' }],
+  };
+}
+
+function onPosition(state: LiveState, input: Extract<LiveInput, { type: 'position' }>, now: number): LiveStep {
+  if (state.status !== 'matched' || !state.share) return none(state);
+
+  const partner = partnerOf(state);
+  if (!partner || input.sender !== partner.pubkey || input.matchId !== partner.requestId) return none(state);
+  // Only a newer event counts: relays may hand over an older one late.
+  if (input.createdAt <= state.share.lastPartnerAt) return none(state);
+
+  const m = input.message;
+  let share: ShareState = { ...state.share, lastPartnerAt: input.createdAt };
+  let deadlines = state.deadlines;
+
+  if (m.pos) share = { ...share, partner: { lat: m.pos.lat, lon: m.pos.lon, at: input.createdAt } };
+
+  // A new quick reply is acknowledged at once, in the next position, instead of up to one interval later.
+  if (m.pill && m.pill.seq > share.seenPillSeq) {
+    share = { ...share, seenPillSeq: m.pill.seq, partnerPill: { id: m.pill.id, seq: m.pill.seq, at: input.createdAt } };
+    deadlines = { ...deadlines, positionAt: now };
+  }
+
+  if (m.ack !== undefined && share.pill && share.pill.status !== 'arrived' && m.ack >= share.pill.seq) {
+    share = { ...share, pill: { ...share.pill, status: 'arrived' } };
+  }
+
+  return { state: { ...state, share, deadlines }, actions: [{ type: 'syncStore' }] };
+}
+
+function onPositionResult(state: LiveState, input: Extract<LiveInput, { type: 'positionResult' }>, now: number): LiveStep {
+  if (state.status !== 'matched' || !state.share) return none(state);
+
+  const next = now + (input.ok ? LIVE_POSITION_INTERVAL_SECS : LIVE_OUTBOX_RETRY_SECS);
+  // A send that is already due (a quick reply came in meanwhile) stays due.
+  const at = state.deadlines.positionAt === undefined ? next : Math.min(state.deadlines.positionAt, next);
+
+  let share = state.share;
+  if (input.ok && input.pillSeq !== undefined && share.pill?.seq === input.pillSeq && share.pill.status === 'sending') {
+    share = { ...share, pill: { ...share.pill, status: 'sent' } };
+  }
+
+  return { state: { ...state, share, deadlines: { ...state.deadlines, positionAt: at } }, actions: [{ type: 'syncStore' }] };
+}
+
 /** Everything the two machines handle in the same way. */
 export function stepShared(state: LiveState, input: LiveInput, now: number, hooks: LiveHooks): LiveStep {
   switch (input.type) {
@@ -589,6 +703,15 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
     case 'userEnd':
       return onUserEnd(state, input.kind, now);
 
+    case 'userPill':
+      return onUserPill(state, input.id, now);
+
+    case 'position':
+      return onPosition(state, input, now);
+
+    case 'positionResult':
+      return onPositionResult(state, input, now);
+
     case 'dismiss':
       // A match is never closed silently: only what is over can be dismissed.
       if (state.status !== 'ended' && state.status !== 'expired' && state.status !== 'cancelled') return none(state);
@@ -618,6 +741,8 @@ export function restoreLive(state: LiveState, now: number): LiveStep {
   if (s.status === 'searching') {
     s = { ...s, deadlines: { ...s.deadlines, heartbeatAt: now } };
     actions.push({ type: 'startDiscovery' });
+  } else if (s.status === 'matched') {
+    s = startSharing(s, now);
   } else if (s.status === 'confirming') {
     // The rider's attempt goes on: `matched` is published again at once.
     s = { ...s, deadlines: { ...s.deadlines, matchRetryAt: now } };

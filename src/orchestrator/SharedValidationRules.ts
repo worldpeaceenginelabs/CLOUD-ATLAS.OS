@@ -57,6 +57,23 @@ export const LISTING_KIND = 30078;
 export const MISSION_KIND = 30080;
 /** NIP-44 encrypted direct messages (the LIVE accept message). */
 export const ENCRYPTED_KIND = 14;
+/**
+ * The encrypted position of one side of a match: one replaceable event per
+ * sender and match (the d tag is `pos-` plus the rider's request id), so the
+ * relays only ever keep the latest one.
+ */
+export const POSITION_KIND = 30081;
+/** A position is shared this often while a match stands. */
+export const LIVE_POSITION_INTERVAL_SECS = 20;
+/** Lifetime of a position event: well over the interval, so one lost update does not make the partner's picture vanish. */
+export const LIVE_POSITION_TTL_SECS = 120;
+
+/** The quick replies, by id (the texts belong to the view). Each side has its own set. */
+export const LIVE_PILLS = {
+  provider: ['on_my_way', 'stuck_in_traffic', 'almost_there', 'i_am_here'],
+  requester: ['waiting_here', 'be_there_shortly', 'different_spot'],
+} as const;
+export const LIVE_PILL_IDS: readonly string[] = [...LIVE_PILLS.provider, ...LIVE_PILLS.requester];
 
 /** Tag value that marks a replaceable event as a tombstone. */
 export const DELETION_TAG_VALUE = 'DELETE';
@@ -672,6 +689,14 @@ export interface ValidatedLive {
   content: Record<string, any>;
 }
 
+export interface ValidatedPosition {
+  type: 'position';
+  recipient: string;
+  /** The rider's request id this position is about. */
+  matchId: string;
+  expiresAt: number;
+}
+
 export interface ValidatedDm {
   type: 'dm';
   recipient: string;
@@ -683,11 +708,12 @@ export type Validated =
   | ValidatedMission
   | ValidatedTombstone
   | ValidatedLive
-  | ValidatedDm;
+  | ValidatedDm
+  | ValidatedPosition;
 
 /** True for the kinds the pipeline handles. */
 export function isKnownKind(kind: number): boolean {
-  return kind === LISTING_KIND || kind === MISSION_KIND || kind === LIVE_KIND || kind === ENCRYPTED_KIND;
+  return kind === LISTING_KIND || kind === MISSION_KIND || kind === LIVE_KIND || kind === ENCRYPTED_KIND || kind === POSITION_KIND;
 }
 
 /**
@@ -708,6 +734,8 @@ export function validateEvent(event: NostrEvent, ctx: RuleContext): Verdict<Vali
       return validateLive(event, ctx);
     case ENCRYPTED_KIND:
       return validateDm(event, ctx);
+    case POSITION_KIND:
+      return validatePosition(event, ctx);
     default:
       return drop('unknown kind');
   }
@@ -854,6 +882,25 @@ function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   return pass({ type: 'live', dTag, expiresAt: expiration.value, content });
 }
 
+function validatePosition(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
+  if (!onlyTagNames(event, ['p', 'd', 'expiration'])) return violation('position carries a tag it never has');
+
+  const recipient = singleTag(event, 'p');
+  if (!recipient || !HEX_64.test(recipient)) return violation('position has no single p tag with a pubkey');
+
+  const dTag = singleTag(event, 'd');
+  if (!dTag || !dTag.startsWith('pos-') || dTag.length < 5) return violation('position d tag is not pos- plus a request id');
+
+  if (event.content === '') return violation('position content is empty');
+
+  const expiration = checkFixedExpiration(event, event.created_at + LIVE_POSITION_TTL_SECS);
+  if (expiration.ok === false) return expiration;
+
+  if (expiration.value < ctx.nowSecs) return drop('position is already expired');
+
+  return pass({ type: 'position', recipient, matchId: dTag.slice(4), expiresAt: expiration.value });
+}
+
 function validateDm(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   if (!onlyTagNames(event, ['p', 'expiration'])) return violation('message carries a tag it never has');
 
@@ -872,6 +919,46 @@ function validateDm(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
 }
 
 export type LiveAbortKind = 'person' | 'technical';
+
+/** What a position event says once decrypted. */
+export interface LivePositionMessage {
+  /** The sender's own position, if he has one. */
+  pos: { lat: number; lon: number } | null;
+  /** His latest quick reply. The event is replaceable, so it is repeated until the other side has it. */
+  pill?: { id: string; seq: number };
+  /** The highest quick-reply number he has seen from the other side. */
+  ack?: number;
+}
+
+export function validatePositionPlaintext(plaintext: string): Verdict<LivePositionMessage> {
+  const body = parseJsonObject(plaintext);
+  if (!body) return violation('position content is not a JSON object');
+
+  const out: LivePositionMessage = { pos: null };
+
+  if (body.pos !== undefined && body.pos !== null) {
+    const p = body.pos as any;
+    if (!p || typeof p.lat !== 'number' || typeof p.lon !== 'number' || !(p.lat >= -90 && p.lat <= 90) || !(p.lon >= -180 && p.lon <= 180)) {
+      return violation('position is not a coordinate');
+    }
+    out.pos = { lat: p.lat, lon: p.lon };
+  }
+
+  if (body.pill !== undefined) {
+    const q = body.pill as any;
+    if (!q || typeof q.id !== 'string' || !LIVE_PILL_IDS.includes(q.id) || !Number.isInteger(q.seq) || q.seq < 1) {
+      return violation('quick reply is not a known one');
+    }
+    out.pill = { id: q.id, seq: q.seq };
+  }
+
+  if (body.ack !== undefined) {
+    if (!Number.isInteger(body.ack) || (body.ack as number) < 0) return violation('ack is not a number');
+    out.ack = body.ack as number;
+  }
+
+  return pass(out);
+}
 
 /** What a LIVE message says once decrypted. `offerId` is the d tag of the driver's offer the message is about. */
 export interface LiveDmMessage {

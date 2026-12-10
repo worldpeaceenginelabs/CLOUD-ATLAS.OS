@@ -46,6 +46,12 @@ export interface LiveRecord {
   endReason: string | null;
   /** After a match: the person ended it and the other side is being told. `failed`: it could not be delivered (yet). */
   ending: { kind: 'abort' | 'done'; failed: boolean } | null;
+  /** While a match stands: the other side's last position and quick reply, and the state of the own last quick reply. */
+  share: {
+    partner: { lat: number; lon: number; at: number } | null;
+    pill: { id: string; status: 'sending' | 'sent' | 'arrived' } | null;
+    partnerPill: { id: string; at: number } | null;
+  } | null;
 }
 
 /** Parsed web deep link: `/<domain>/<author-pubkey-hex>/<dTag>`. `domain` is a Cloud Atlas domain id, or `mission` for a Mission. Addresses the replaceable resource (author + d-tag), not one event version. */

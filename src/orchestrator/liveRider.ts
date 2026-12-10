@@ -17,6 +17,7 @@ import {
   onMatchEnd,
   queueMessage,
   resumeSearch,
+  startSharing,
   stepShared,
   type AcceptEntry,
   type LiveAction,
@@ -192,7 +193,7 @@ function onMatchResult(state: RiderState, input: Extract<LiveInput, { type: 'cla
   }
 
   return {
-    state: { ...state, status: 'matched', expiresAt: input.expiresAt, acceptQueue: [], notice: null, deadlines: {} },
+    state: startSharing({ ...state, status: 'matched', expiresAt: input.expiresAt, acceptQueue: [], notice: null, deadlines: {} }, now),
     // The driver's offers are of no interest any more; messages still are.
     actions: [{ type: 'closeDiscovery' }, { type: 'syncStore' }],
   };

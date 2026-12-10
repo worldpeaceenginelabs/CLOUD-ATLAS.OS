@@ -8,6 +8,7 @@
 
 import { DOMAINS, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
 import type { LiveRecord } from '../orchestrator/appStore';
+import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
 
 export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'retry' | 'again';
 
@@ -34,6 +35,13 @@ export interface LiveView {
   notice: string | null;
   /** A standing reminder while the match is not yet made. */
   reminder: string | null;
+  /** While a match stands: where the other side is, what he said, and the quick replies. */
+  share: {
+    position: string;
+    partnerPill: string | null;
+    pills: { id: string; label: string }[];
+    pillStatus: string | null;
+  } | null;
   /** The safety notes shown while a match stands. */
   safety: boolean;
   buttons: LiveButton[];
@@ -75,9 +83,42 @@ const NOTICES: Record<string, string> = {
   request_unavailable: 'The request is no longer available.',
 };
 
-const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, notice: null, reminder: null, safety: false, buttons: [] };
+const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, notice: null, reminder: null, share: null, safety: false, buttons: [] };
 
 const SAFETY = true;
+
+const PILL_LABELS: Record<string, string> = {
+  on_my_way: 'On my way',
+  stuck_in_traffic: 'Stuck in traffic',
+  almost_there: 'Almost there',
+  i_am_here: "I'm here",
+  waiting_here: 'Waiting here',
+  be_there_shortly: 'Be there shortly',
+  different_spot: "I'm at a different spot",
+};
+
+const PILL_STATUS = { sending: 'Sending…', sent: '✓ Sent', arrived: '✓✓ Delivered' } as const;
+
+/** "40 s ago" from the validated time; nothing while that is not known yet. */
+function ago(now: number, at: number): string {
+  if (!(now > 0)) return '';
+  const secs = Math.max(0, now - at);
+  return secs < 60 ? ` · ${secs} s ago` : ` · ${Math.floor(secs / 60)} min ago`;
+}
+
+function shareView(record: LiveRecord, other: string, now: number): LiveView['share'] {
+  const share = record.share;
+  if (!share) return null;
+  const Other = other[0].toUpperCase() + other.slice(1);
+  const p = share.partner;
+
+  return {
+    position: p ? `${Other} position: ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}${ago(now, p.at)}` : `No position from the ${other} yet.`,
+    partnerPill: share.partnerPill ? `The ${other}: ${PILL_LABELS[share.partnerPill.id] ?? share.partnerPill.id}${ago(now, share.partnerPill.at)}` : null,
+    pills: record.ending ? [] : LIVE_PILLS[record.role === 'requester' ? 'requester' : 'provider'].map((id) => ({ id, label: PILL_LABELS[id] })),
+    pillStatus: share.pill ? `${PILL_LABELS[share.pill.id] ?? share.pill.id} — ${PILL_STATUS[share.pill.status]}` : null,
+  };
+}
 
 /** What a person can do while a match stands, and what is shown while the other side is being told. */
 function matchedControls(record: LiveRecord, other: string): Pick<LiveView, 'indicator' | 'notice' | 'buttons'> {
@@ -119,15 +160,15 @@ function expiredView(record: LiveRecord, title: string, nobody: string, again: s
 const noticeOf = (record: LiveRecord): string | null => (record.notice ? (NOTICES[record.notice] ?? null) : null);
 
 /** The screen for this record, or null if there is nothing to show. */
-export function liveView(record: LiveRecord): LiveView | null {
-  const view = viewOf(record);
+export function liveView(record: LiveRecord, now = 0): LiveView | null {
+  const view = viewOf(record, now);
   if (view && (record.status === 'searching' || record.status === 'confirming')) {
     return { ...view, reminder: 'Keep the app open until the match is made.' };
   }
   return view;
 }
 
-function viewOf(record: LiveRecord): LiveView | null {
+function viewOf(record: LiveRecord, now: number): LiveView | null {
   if (record.role === 'requester') {
     const own = asRoute(record.content?.location);
     const route = own ? { pickup: fmt(own.from), drop: fmt(own.to) } : null;
@@ -155,6 +196,7 @@ function viewOf(record: LiveRecord): LiveView | null {
           title: 'Driver Accepted!',
           message: 'A driver has accepted your ride — connected directly, peer-to-peer.',
           route,
+          share: shareView(record, 'driver', now),
           safety: SAFETY,
           ...matchedControls(record, 'driver'),
         };
@@ -214,6 +256,7 @@ function viewOf(record: LiveRecord): LiveView | null {
         message: 'Connected directly, peer-to-peer.',
         details: carrying ? [{ label: 'Carrying', value: carrying }] : [],
         route: offeredRoute,
+        share: shareView(record, 'rider', now),
         safety: SAFETY,
         ...matchedControls(record, 'rider'),
       };

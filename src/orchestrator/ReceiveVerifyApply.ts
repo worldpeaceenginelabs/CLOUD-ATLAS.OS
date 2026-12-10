@@ -80,6 +80,9 @@ import {
   parseEventShape,
   startCoordinateOf,
   validateDmPlaintext,
+  validatePositionPlaintext,
+  POSITION_KIND,
+  type LivePositionMessage,
   type LiveDmMessage,
   validateEvent,
   type ActiveEntities,
@@ -136,6 +139,8 @@ export type IngestResult =
   | { status: 'live'; event: NostrEvent; claim: ValidatedLive }
   /** A LIVE message that passed, decrypted. Not persisted. */
   | { status: 'message'; event: NostrEvent; message: LiveDmMessage }
+  /** The encrypted position (and quick reply) of the other side of a match, decrypted. Not persisted. */
+  | { status: 'position'; event: NostrEvent; matchId: string; position: LivePositionMessage }
   /** Already held. For a listing or mission: the record that is stored. */
   | { status: 'known'; entity?: ListingRecord | MissionRecord }
   /** An older version than the one held, or retired by a tombstone. */
@@ -792,7 +797,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
     let plaintext: string | null = null;
 
-    if (event.kind === ENCRYPTED_KIND) {
+    if (event.kind === ENCRYPTED_KIND || event.kind === POSITION_KIND) {
       plaintext = deps.decrypt ? await deps.decrypt(event) : null;
 
       if (plaintext === null) {
@@ -806,6 +811,14 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
     const validated = verdict.value;
     let message: LiveDmMessage | null = null;
+
+    if (validated.type === 'position') {
+      const parsed = validatePositionPlaintext(plaintext as string);
+      if (parsed.ok === false) return { result: await reject(event.pubkey, parsed), closes: true };
+
+      rememberSeen(event.id);
+      return { result: { status: 'position', event, matchId: validated.matchId, position: parsed.value }, closes: true };
+    }
 
     if (validated.type === 'dm') {
       const parsed = validateDmPlaintext(plaintext as string);
@@ -841,6 +854,10 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
       case 'tombstone':
         return persistTombstone(event, validated);
+
+      // Handled before persisting (see verifyApplyPersist).
+      case 'position':
+        return { result: { status: 'stale' }, closes: true };
 
       default:
         return persistEntity(event, validated);

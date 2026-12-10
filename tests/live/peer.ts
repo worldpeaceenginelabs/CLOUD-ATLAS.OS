@@ -22,6 +22,18 @@ g.WebSocket = class extends NativeWebSocket {
   }
 };
 
+// A device position the test can set: none until a `position` command comes.
+let devicePosition: { latitude: number; longitude: number } | null = null;
+Object.defineProperty(dom.window.navigator, 'geolocation', {
+  configurable: true,
+  value: {
+    getCurrentPosition(ok: (p: any) => void, fail: () => void) {
+      if (devicePosition) ok({ coords: { latitude: devicePosition.latitude, longitude: devicePosition.longitude } });
+      else fail();
+    },
+  },
+});
+
 // The three time services, answered with the real current time.
 g.fetch = async (url: string) => {
   const now = Date.now();
@@ -65,6 +77,7 @@ rl.on('line', (line) => {
   const cmd = JSON.parse(line);
   if (cmd.cmd === 'submit') component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
   if (cmd.cmd === 'click') click(cmd.label);
+  if (cmd.cmd === 'position') devicePosition = cmd.value;
   if (cmd.cmd === 'timings') setLiveTimings(cmd.values);
   if (cmd.cmd === 'reload') {
     // The page goes away and comes back: only what is on disk (the IndexedDB) survives.

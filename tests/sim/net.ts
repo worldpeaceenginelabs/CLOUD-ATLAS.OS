@@ -10,6 +10,7 @@ import {
   claimTags,
   counterTagOf,
   discoveryCells,
+  partnerOf,
   restoreLive,
   initLive,
   nextDeadline,
@@ -19,7 +20,7 @@ import {
   type LiveInput,
   type LiveState,
 } from '../../src/orchestrator/liveMatch';
-import { liveExpiration, type LiveDmMessage } from '../../src/orchestrator/SharedValidationRules';
+import { liveExpiration, type LiveDmMessage, type LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
 
 export interface Claim {
   author: string;
@@ -86,7 +87,8 @@ export class SimWorld {
   /** Lets time pass step by step; everything that falls due runs at its own moment. */
   advance(secs: number) {
     const end = this.now + secs;
-    for (;;) {
+    for (let guard = 0; ; guard++) {
+      if (guard > 5000) throw new Error('advance does not settle: ' + this.peers.map((q) => q.name + ':' + JSON.stringify(q.state?.deadlines) + q.state?.status).join(' | '));
       const next = this.nextMoment();
       if (next === null || next > end) break;
       this.now = Math.max(this.now, next);
@@ -111,9 +113,9 @@ export class SimWorld {
         item.run();
         continue;
       }
-      const due = this.peers.find((p) => p.wakeAt() !== null && p.wakeAt()! <= this.now && !p.tickedAt.has(this.now));
+      const due = this.peers.find((p) => p.wakeAt() !== null && p.wakeAt()! <= this.now && (p.tickedAt.get(this.now) ?? 0) < 3);
       if (!due) return;
-      due.tickedAt.add(this.now);
+      due.tickedAt.set(this.now, (due.tickedAt.get(this.now) ?? 0) + 1);
       due.feed({ type: 'tick' });
     }
     throw new Error('simulation does not settle');
@@ -130,6 +132,17 @@ export class SimWorld {
 
   liveClaims(): Claim[] {
     return [...this.claims.values()].filter((c) => c.expiresAt > this.now);
+  }
+
+  /** How long a position event is on its way. */
+  positionDelay = 0;
+  /** Every position event that was handed over, in order. */
+  positionLog: { from: string; to: string; createdAt: number; message: LivePositionMessage }[] = [];
+
+  sendPosition(p: { from: string; to: string; matchId: string; createdAt: number; message: LivePositionMessage }) {
+    this.positionLog.push({ from: p.from, to: p.to, createdAt: p.createdAt, message: p.message });
+    const target = this.peers.find((q) => q.name === p.to);
+    if (target) this.after(this.positionDelay, () => target.onPosition(p));
   }
 
   /** Hands a message to the relay; false = no relay confirmed it. */
@@ -151,7 +164,8 @@ export class SimPeer {
   state: LiveState | null = null;
   history: LiveState[] = [];
   claimsPublished = 0;
-  tickedAt = new Set<number>();
+  /** How often this peer was ticked at a given moment: a deadline that is due right now may need a second look after the first one changed the state, but never an endless one. */
+  tickedAt = new Map<number, number>();
   /** No validated time: nothing can be stamped or sent. */
   noClock = false;
   /** What happens to the claims this peer publishes, by purpose. */
@@ -160,6 +174,12 @@ export class SimPeer {
   deaf = false;
   /** Actions that were carried out, in order. */
   actions: LiveAction[] = [];
+
+  /** The device position the peer reports; null = none (no permission, no signal). */
+  devicePos: { lat: number; lon: number } | null = { lat: 10.31, lon: 123.88 };
+  /** Whether two relays confirm the position events this peer sends. */
+  positionDelivered: () => boolean = () => true;
+  private positionCreated = 0;
 
   private discovery: { counterTag: string; cells: string[] } | null = null;
   private dmListener = false;
@@ -185,6 +205,11 @@ export class SimPeer {
     this.state = step.state;
     this.history.push(step.state);
     this.run(step.actions);
+  }
+
+  onPosition(p: { from: string; matchId: string; createdAt: number; message: LivePositionMessage }) {
+    if (this.deaf || !this.state || !this.dmListener) return;
+    this.feed({ type: 'position', sender: p.from, matchId: p.matchId, createdAt: p.createdAt, message: p.message });
   }
 
   get listening() {
@@ -237,6 +262,26 @@ export class SimPeer {
         case 'startDmListener':
           this.dmListener = true;
           break;
+        case 'sendPosition': {
+          const s = this.state!;
+          const partner = partnerOf(s);
+          if (this.noClock || !partner || !s.share) {
+            this.feed({ type: 'positionResult', ok: false });
+            break;
+          }
+          const createdAt = Math.max(this.world.now, this.positionCreated + 1);
+          this.positionCreated = createdAt;
+          const pill = s.share.pill;
+          const message: LivePositionMessage = {
+            pos: this.devicePos,
+            ...(pill ? { pill: { id: pill.id, seq: pill.seq } } : {}),
+            ...(s.share.seenPillSeq > 0 ? { ack: s.share.seenPillSeq } : {}),
+          };
+          const ok = this.positionDelivered();
+          if (ok) this.world.sendPosition({ from: this.name, to: partner.pubkey, matchId: partner.requestId, createdAt, message });
+          this.feed({ type: 'positionResult', ok, pillSeq: pill?.seq });
+          break;
+        }
         case 'closeDiscovery':
           this.discovery = null;
           break;

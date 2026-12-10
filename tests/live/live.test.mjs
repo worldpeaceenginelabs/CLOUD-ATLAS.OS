@@ -409,3 +409,57 @@ test('reload after the end message was lost: the ending is still pending afterwa
     await driver.waitFor((p) => p.live?.endReason === 'partner_aborted', 'driver told');
   } finally { close(); }
 });
+
+// ─── Step 6: positions and quick replies ───
+
+test('after the match both see the other\'s position, with a time', async () => {
+  const { relay, peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    rider.position(10.3157, 123.8854);
+    driver.position(10.32, 123.89);
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+    driver.click('Accept');
+
+    await rider.waitFor((p) => p.live?.share?.partner, 'the rider sees the driver');
+    await driver.waitFor((p) => p.live?.share?.partner, 'the driver sees the rider');
+    assert.deepEqual([rider.live.share.partner.lat, rider.live.share.partner.lon], [10.32, 123.89]);
+    assert.deepEqual([driver.live.share.partner.lat, driver.live.share.partner.lon], [10.3157, 123.8854]);
+
+    // Only the content is encrypted; relays hold one replaceable event per sender and match.
+    const events = [...relay.events.values()].filter((e) => e.kind === 30081);
+    assert.equal(events.length, 2);
+    assert.ok(events.every((e) => !e.content.includes('10.3')), 'the position is not readable on the relay');
+  } finally { close(); }
+});
+
+test('a quick reply: sent, seen by the other side, and acknowledged', async () => {
+  const { peers: [rider, driver], close } = await matchedPeers();
+  try {
+    await rider.waitFor((p) => p.live?.share, 'share');
+    rider.click('Waiting here');
+    await driver.waitFor((p) => p.live?.share?.partnerPill?.id === 'waiting_here', 'the driver sees the reply', 8000);
+    await rider.waitFor((p) => p.live?.share?.pill?.status === 'arrived', 'the rider sees "delivered"', 8000);
+
+    driver.click('On my way');
+    await rider.waitFor((p) => p.live?.share?.partnerPill?.id === 'on_my_way', 'the rider sees the driver\'s reply', 8000);
+  } finally { close(); }
+});
+
+test('a reload during the match keeps the other side\'s last position', async () => {
+  const { peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    driver.position(10.32, 123.89);
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+    driver.click('Accept');
+    await rider.waitFor((p) => p.live?.share?.partner, 'the rider sees the driver');
+
+    await rider.reload();
+    await rider.waitFor((p) => p.live?.status === 'matched' && p.live?.share?.partner?.lat === 10.32, 'the position is still there');
+  } finally { close(); }
+});

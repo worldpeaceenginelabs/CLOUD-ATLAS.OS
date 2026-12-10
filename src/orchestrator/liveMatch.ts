@@ -75,6 +75,7 @@ export function initLive(args: {
     notice: null,
     endReason: null,
     ending: null,
+    share: null,
     attemptSeq: 0,
     deadlines: {},
     outbox: [],

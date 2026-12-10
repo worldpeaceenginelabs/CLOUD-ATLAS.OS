@@ -73,6 +73,7 @@
     LIVE_HEARTBEAT_RETRY_SECS,
     discoveryCells,
     restoreLive,
+    partnerOf,
     type LiveState,
     type LiveInput,
     type LiveAction,
@@ -91,6 +92,8 @@
     liveExpiration,
     liveMessageExpiration,
     LIVE_END_TTL_SECS,
+    LIVE_POSITION_TTL_SECS,
+    POSITION_KIND,
     listingExpiration,
     missionExpiration,
     remainingSlots,
@@ -468,6 +471,7 @@
   interface IngestHooks {
     live?: (result: Extract<IngestResult, { status: 'live' }>) => void;
     message?: (result: Extract<IngestResult, { status: 'message' }>) => void;
+    position?: (result: Extract<IngestResult, { status: 'position' }>) => void;
   }
 
   /** Runs the events through the pipeline and applies every result, in order. */
@@ -509,6 +513,10 @@
 
       case 'message':
         hooks.message?.(result);
+        return;
+
+      case 'position':
+        hooks.position?.(result);
         return;
 
       default:
@@ -865,6 +873,16 @@
     dmSub?: SubscriptionHandle;
   }
 
+  /** The validated time for the overlay's "40 s ago": refreshed every few seconds, never read from the device clock. */
+  let liveNow = 0;
+  const liveClock = setInterval(() => {
+    try {
+      liveNow = nowSecs();
+    } catch {
+      // No validated time yet.
+    }
+  }, 5000);
+
   let liveState: LiveState | null = null;
   let liveRuntime: LiveRuntime = {};
 
@@ -1071,7 +1089,7 @@
         if (!client) return;
         // Two minutes back from the validated time: absorbs clock skew between the two phones.
         const filter = buildFilter({
-          kinds: [DEFAULT_ENCRYPTED_KIND],
+          kinds: [DEFAULT_ENCRYPTED_KIND, POSITION_KIND],
           tags: { p: [client.pubkey] },
           since: nowSecs() - LIVE_END_TTL_SECS,
         });
@@ -1086,10 +1104,16 @@
                 expiresAt: Number(event.tags.find((t) => t[0] === 'expiration')?.[1]),
                 message,
               }),
+            position: ({ event, matchId, position }) =>
+              feedLive(dTag, { type: 'position', sender: event.pubkey, matchId, createdAt: event.created_at, message: position }),
           });
         });
         return;
       }
+
+      case 'sendPosition':
+        void publishLivePosition(dTag);
+        return;
 
       case 'updateDiscovery':
         liveRuntime.discoverySub?.update(
@@ -1119,6 +1143,7 @@
         // The last claim must not be handed to a relay that connects after the session is gone.
         client?.forgetReplaceable(dTag, LIVE_KIND);
         liveLastCreatedAt.delete(dTag);
+        livePositionCreatedAt.delete(dTag);
         clearTimeout(liveRuntime.timer);
         liveState = null;
         void clearStoredLiveSession();
@@ -1237,6 +1262,69 @@
     );
 
     feedLive(dTag, { type: 'sendResult', id: entry.id, ok: sent.delivered });
+  }
+
+  /** `created_at` of the last position event per match: every one is newer than the one before, or the relays would keep the old one. */
+  const livePositionCreatedAt = new Map<string, number>();
+
+  /** The device position, once; null when there is none or it is not allowed. */
+  function devicePosition(): Promise<{ lat: number; lon: number } | null> {
+    return new Promise((resolve) => {
+      const geo = typeof navigator !== 'undefined' ? navigator.geolocation : undefined;
+      if (!geo) return resolve(null);
+
+      const timer = setTimeout(() => resolve(null), 5000);
+      geo.getCurrentPosition(
+        (p) => {
+          clearTimeout(timer);
+          resolve({ lat: p.coords.latitude, lon: p.coords.longitude });
+        },
+        () => {
+          clearTimeout(timer);
+          resolve(null);
+        },
+        { maximumAge: 10_000, timeout: 4000, enableHighAccuracy: true },
+      );
+    });
+  }
+
+  /** Tells the other side of the match where we are (and the latest quick reply), encrypted. */
+  async function publishLivePosition(dTag: string) {
+    const pos = await devicePosition();
+    const now = await requireNow();
+
+    if (!client || !liveState || liveState.dTag !== dTag) return;
+    const s = liveState;
+    const partner = partnerOf(s);
+
+    if (now === null || !partner || s.status !== 'matched' || !s.share) {
+      feedLive(dTag, { type: 'positionResult', ok: false });
+      return;
+    }
+
+    const createdAt = Math.max(now, (livePositionCreatedAt.get(dTag) ?? 0) + 1);
+    livePositionCreatedAt.set(dTag, createdAt);
+
+    const pill = s.share.pill;
+    const body = JSON.stringify({
+      pos,
+      ...(pill ? { pill: { id: pill.id, seq: pill.seq } } : {}),
+      ...(s.share.seenPillSeq > 0 ? { ack: s.share.seenPillSeq } : {}),
+    });
+
+    const sent = await client.sendEncryptedConfirmed(
+      partner.pubkey,
+      body,
+      createdAt,
+      [['d', `pos-${partner.requestId}`], ['expiration', String(createdAt + LIVE_POSITION_TTL_SECS)]],
+      POSITION_KIND,
+    );
+
+    feedLive(dTag, { type: 'positionResult', ok: sent.delivered, pillSeq: pill?.seq });
+  }
+
+  function sendLivePill(id: string) {
+    if (liveState) feedLive(liveState.dTag, { type: 'userPill', id });
   }
 
   function acceptLiveOffer() {
@@ -2683,6 +2771,7 @@
     // A running LIVE session is not ended by the page going away: it is stored and picked up again.
     stopLiveRuntime();
     releaseLiveLock();
+    clearInterval(liveClock);
 
     missionTombstoneSub?.close();
 
@@ -2778,6 +2867,8 @@
 {#if $appStore.live}
   <LiveOverlay
     record={$appStore.live}
+    now={liveNow}
+    on:pill={(e) => sendLivePill(e.detail)}
     on:accept={acceptLiveOffer}
     on:reject={rejectLiveOffer}
     on:cancel={cancelActiveLiveSession}
