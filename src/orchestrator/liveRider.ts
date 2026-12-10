@@ -48,10 +48,12 @@ function proceedQueue(state: RiderState, now: number): LiveStep {
       continue;
     }
 
-    const offer = s.offers[entry.sender];
+    // An offer we saw but whose last sighting has run out may have been renewed since: it is asked for again.
+    const seen = s.offers[entry.sender];
+    const offer = seen && seen.expiresAt > now ? seen : undefined;
 
     if (offer) {
-      const valid = offer.offerId === entry.offerId && offer.status === 'searching' && offer.expiresAt > now;
+      const valid = offer.offerId === entry.offerId && offer.status === 'searching';
       if (!valid) {
         s = { ...s, acceptQueue: rest };
         continue;

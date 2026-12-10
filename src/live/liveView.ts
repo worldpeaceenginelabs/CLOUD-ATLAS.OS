@@ -32,6 +32,8 @@ export interface LiveView {
   card: { title: string } | null;
   /** Why the session is where it is, when that is worth telling. */
   notice: string | null;
+  /** A standing reminder while the match is not yet made. */
+  reminder: string | null;
   /** The safety notes shown while a match stands. */
   safety: boolean;
   buttons: LiveButton[];
@@ -70,7 +72,7 @@ const NOTICES: Record<string, string> = {
   driver_withdrew: 'The driver withdrew. We keep searching.',
 };
 
-const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, notice: null, safety: false, buttons: [] };
+const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, notice: null, reminder: null, safety: false, buttons: [] };
 
 const SAFETY = true;
 
@@ -78,6 +80,14 @@ const noticeOf = (record: LiveRecord): string | null => (record.notice ? (NOTICE
 
 /** The screen for this record, or null if there is nothing to show. */
 export function liveView(record: LiveRecord): LiveView | null {
+  const view = viewOf(record);
+  if (view && (record.status === 'searching' || record.status === 'confirming')) {
+    return { ...view, reminder: 'Keep the app open until the match is made.' };
+  }
+  return view;
+}
+
+function viewOf(record: LiveRecord): LiveView | null {
   if (record.role === 'requester') {
     const own = asRoute(record.content?.location);
     const route = own ? { pickup: fmt(own.from), drop: fmt(own.to) } : null;

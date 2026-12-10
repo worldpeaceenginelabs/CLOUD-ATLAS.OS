@@ -70,6 +70,7 @@
     counterTagOf,
     nextDeadline,
     LIVE_G6_PRECISION,
+    LIVE_HEARTBEAT_RETRY_SECS,
     type LiveState,
     type LiveInput,
     type LiveAction,
@@ -900,8 +901,12 @@
     const now = await requireNow();
     if (!liveState || liveState.dTag !== dTag) return;
 
-    if (now === null) feedLive(dTag, { type: 'clockLost' });
-    else feedLive(dTag, { type: 'tick' }, now);
+    if (now === null) {
+      feedLive(dTag, { type: 'clockLost' });
+      // The deadline is overdue but cannot be judged: ask again in a moment instead of spinning.
+      clearTimeout(liveRuntime.timer);
+      liveRuntime.timer = setTimeout(() => void liveTick(dTag), LIVE_HEARTBEAT_RETRY_SECS * 1000);
+    } else feedLive(dTag, { type: 'tick' }, now);
   }
 
   function runLiveActions(dTag: string, actions: LiveAction[]) {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTimeSync, validateOffsets, TIME_SYNC_CACHE_MS, type TimeSource } from '../src/orchestrator/TimeSync';
-import { validateEvent, liveExpiration, EXPIRED_LIVE_GRACE_SECS } from '../src/orchestrator/SharedValidationRules';
+import { validateEvent, liveExpiration } from '../src/orchestrator/SharedValidationRules';
 
 const MIN = 60_000;
 
@@ -120,11 +120,11 @@ test('an expired LIVE claim is dropped, without a blacklist', () => {
   const fresh = validateEvent(event, { nowSecs: created + 10 });
   assert.equal(fresh.ok, true);
 
-  const late = validateEvent(event, { nowSecs: expires + EXPIRED_LIVE_GRACE_SECS + 1 });
+  const late = validateEvent(event, { nowSecs: expires + 1 });
   assert.equal(late.ok, false);
   assert.equal((late as any).blacklist, false);
 
-  const justInside = validateEvent(event, { nowSecs: expires + EXPIRED_LIVE_GRACE_SECS });
+  const justInside = validateEvent(event, { nowSecs: expires });
   assert.equal(justInside.ok, true);
 });
 

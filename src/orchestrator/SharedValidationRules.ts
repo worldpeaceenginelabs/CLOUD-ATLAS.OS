@@ -65,8 +65,10 @@ export const DELETION_TAG_VALUE = 'DELETE';
 export const ABSOLUTE_MAX_VALIDITY_DAYS = 14;
 /** A mission stays visible this long after its last publish. */
 export const MISSION_TTL_DAYS = 30;
-/** Short LIVE claim lifetime — renewed by heartbeat well before it elapses. */
-export const LIVE_TTL_SECS = 75;
+/** LIVE claim lifetime. The heartbeat renews it 10 s before it ends; a failed renewal is tried again within that margin. */
+export const LIVE_TTL_SECS = 30;
+/** Lifetime of an accept message. */
+export const LIVE_DM_TTL_SECS = 60;
 
 /** An event more than this far ahead of the (trusted) current time is rejected. */
 export const EVENT_MAX_FUTURE_SECS = 900;
@@ -405,9 +407,9 @@ export function liveExpiration(createdAt: number): number {
  */
 export const LIVE_MESSAGES = {
   /** A driver says yes to a rider's request. */
-  accept: { lifetimeSecs: LIVE_TTL_SECS, from: 'provider' },
+  accept: { lifetimeSecs: LIVE_DM_TTL_SECS, from: 'provider' },
   /** One side withdraws from a handshake or a match; `kind` says whether a person did it or the technique failed. */
-  abort: { lifetimeSecs: LIVE_TTL_SECS, from: 'either' },
+  abort: { lifetimeSecs: LIVE_DM_TTL_SECS, from: 'either' },
 } as const;
 
 export type LiveMessageType = keyof typeof LIVE_MESSAGES;
@@ -633,9 +635,6 @@ export interface RuleContext {
   nowSecs: number;
 }
 
-/** A LIVE claim or message this long past its expiration is dropped on arrival. */
-export const EXPIRED_LIVE_GRACE_SECS = 10;
-
 export interface ValidatedListing {
   type: 'listing';
   dTag: string;
@@ -844,7 +843,7 @@ function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   const expiration = checkFixedExpiration(event, liveExpiration(event.created_at));
   if (expiration.ok === false) return expiration;
 
-  if (expiration.value + EXPIRED_LIVE_GRACE_SECS < ctx.nowSecs) return drop('LIVE claim is already expired');
+  if (expiration.value < ctx.nowSecs) return drop('LIVE claim is already expired');
 
   return pass({ type: 'live', dTag, expiresAt: expiration.value, content });
 }
@@ -861,7 +860,7 @@ function validateDm(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   const expiration = checkDmExpiration(event);
   if (expiration.ok === false) return expiration;
 
-  if (expiration.value + EXPIRED_LIVE_GRACE_SECS < ctx.nowSecs) return drop('message is already expired');
+  if (expiration.value < ctx.nowSecs) return drop('message is already expired');
 
   return pass({ type: 'dm', recipient, expiresAt: expiration.value });
 }

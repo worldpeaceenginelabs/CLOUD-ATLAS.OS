@@ -32,7 +32,10 @@ import type { LiveRecord } from './appStore';
 import { cells3x3, cells5x5, cellsInParent } from './geohash';
 import { LIVE_MESSAGES, type LiveAbortKind, type LiveDmMessage, type LiveMessageType } from './SharedValidationRules';
 
-export const LIVE_HEARTBEAT_LEAD_SECS = 20;
+/** The claim is renewed this long before it ends. */
+export const LIVE_HEARTBEAT_LEAD_SECS = 10;
+/** A failed renewal is tried again after this pause. */
+export const LIVE_HEARTBEAT_RETRY_SECS = 2;
 export const LIVE_EXPAND_EMPTY_INTERVAL_SECS = 15;
 export const LIVE_EXPAND_NOMATCH_INTERVAL_SECS = 20;
 export const LIVE_MAX_EXPAND_LEVEL = 3;
@@ -454,8 +457,15 @@ function onTick(state: LiveState, now: number, hooks: LiveHooks): LiveStep {
 export function stepShared(state: LiveState, input: LiveInput, now: number, hooks: LiveHooks): LiveStep {
   switch (input.type) {
     case 'claimResult': {
-      // heutiges Verhalten, wird in Schritt 2 geändert: a failed claim ends the session as expired.
-      if (!input.ok) return endSession(state, 'expired');
+      if (!input.ok) {
+        // No claim at all: the search never started.
+        if (input.purpose === 'start') return endSession(state, 'expired');
+        // A renewal that failed is tried again; the search itself ends at its own deadline.
+        if (state.status === 'searching') {
+          return { state: { ...state, deadlines: { ...state.deadlines, heartbeatAt: now + LIVE_HEARTBEAT_RETRY_SECS } }, actions: [] };
+        }
+        return none(state);
+      }
 
       const deadlines: Deadlines = { ...state.deadlines };
       if (state.status === 'searching') deadlines.heartbeatAt = heartbeatAt(input.expiresAt, now);
@@ -474,8 +484,8 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
       return onTick(state, now, hooks);
 
     case 'clockLost':
-      // heutiges Verhalten, wird in Schritt 2 geändert: without time the next heartbeat fails and the search ends.
-      return state.status === 'searching' ? endSession(state, 'expired') : none(state);
+      // Without a validated time nothing can be published or judged; the Orchestrator asks again shortly.
+      return none(state);
 
     case 'sendResult': {
       const entry = state.outbox.find((e) => e.id === input.id);

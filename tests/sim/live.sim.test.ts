@@ -7,6 +7,7 @@ import {
   initLive,
   stepLive,
   liveTimings,
+  setLiveTimings,
   LIVE_OUTBOX_RETRY_SECS,
   type DriverState,
   type LiveState,
@@ -70,12 +71,13 @@ test('searching alone: the area grows at 15, 30 and 45 s, the search ends at 65 
   assert.equal(level(), 2);
   world.advance(15);
   assert.equal(level(), 3);
-  world.advance(9);
   assert.equal(rider.status, 'searching');
-  assert.equal(rider.claimsPublished, 1);
+  assert.equal(rider.claimsPublished, 3, 'renewed at 20 s and 40 s: the lifetime is 30 s, the renewal comes 10 s before its end');
+  world.advance(14);
+  assert.equal(rider.claimsPublished, 3);
   world.advance(1);
-  assert.equal(rider.claimsPublished, 2, 'renewed at 55 s, before the 75 s lifetime is over');
-  world.advance(9);
+  assert.equal(rider.claimsPublished, 4, 'renewed at 60 s');
+  world.advance(4);
   assert.equal(rider.status, 'searching');
   world.advance(1);
   assert.equal(rider.status, 'expired');
@@ -242,23 +244,26 @@ test('2c. `matched` cannot be confirmed within 30 s: the rider is back to search
 });
 
 test('2d. `matched` arrives late, after the driver let go: the driver sends a neutral abort, the rider is back to searching', () => {
+  // The claim lives 30 s: for it to arrive after the driver let go, the driver waits less than that.
+  setLiveTimings({ acceptWaitSecs: 10 });
   const { world, rider, driver } = pair();
-  world.claimDelay = (c) => (c.author === 'rider' && JSON.parse(c.content).status === 'matched' ? 40 : 0);
+  world.claimDelay = (c) => (c.author === 'rider' && JSON.parse(c.content).status === 'matched' ? 15 : 0);
 
   driver.feed({ type: 'userAccept' });
   world.advance(1);
   assert.equal(rider.status, 'matched', 'the relays confirmed, so the rider shows the match');
 
-  world.advance(29);
-  assert.equal(d(driver).awaitingConfirmation, false, 'the driver let go after 30 s');
+  world.advance(9);
+  assert.equal(d(driver).awaitingConfirmation, false, 'the driver let go after 10 s');
 
-  world.advance(12);
+  world.advance(6);
   const abort = world.dms('abort').find((m) => m.from === 'driver');
   assert.ok(abort, 'the driver answered the late claim with an abort');
   assert.equal(abort!.body.kind, 'technical');
   assert.equal(rider.status, 'searching', 'the rider is told it did not hold');
   assert.equal(r(rider).notice, 'handshake_failed');
   assert.equal(driver.status, 'searching');
+  setLiveTimings({ acceptWaitSecs: 30 });
 });
 
 test('3. two drivers accept at the same moment: one after the other, the first wins, the second drops back', () => {
@@ -490,4 +495,38 @@ test('9. an abort of an earlier handshake that arrives after a new accept does n
 
   assert.equal(rider.status, 'matched');
   assert.equal(driver.status, 'matched');
+});
+
+test('10. a renewal that fails is tried again within the margin; the session goes on', () => {
+  const world = new SimWorld();
+  const rider = world.peer('rider');
+  rider.start('requester', RIDER);
+  let failures = 2;
+  rider.claimFate = (purpose) => (purpose === 'heartbeat' && failures-- > 0 ? 'lost' : 'ok');
+
+  world.advance(20); // first renewal fails
+  assert.equal(rider.claimsPublished, 2);
+  world.advance(2); // second try fails
+  assert.equal(rider.claimsPublished, 3);
+  world.advance(2); // third try goes through, 24 s into a 30 s lifetime
+  assert.equal(rider.claimsPublished, 4);
+  assert.equal(rider.status, 'searching');
+  const claim = world.claims.get('rider/live-requester-rider')!;
+  assert.ok(claim.expiresAt >= world.now + 25, 'a fresh claim is out');
+});
+
+test('11. no validated time for a while: the session does not end, the next renewal goes out when the time is back', () => {
+  const world = new SimWorld();
+  const rider = world.peer('rider');
+  rider.start('requester', RIDER);
+
+  world.advance(19);
+  rider.noClock = true;
+  world.advance(10);
+  assert.equal(rider.status, 'searching');
+  rider.noClock = false;
+  const before = rider.claimsPublished;
+  world.advance(3);
+  assert.ok(rider.claimsPublished > before);
+  assert.equal(rider.status, 'searching');
 });

@@ -72,7 +72,8 @@ import WebSocket from 'ws';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import * as nip44 from 'nostr-tools/nip44';
 
-export const LIVE_TTL = 75;
+export const LIVE_TTL = 30;
+export const LIVE_DM_TTL = 60;
 
 /** A stranger with a fresh key that publishes straight to the relay, like any other client could. */
 export function stranger(port) {
@@ -97,7 +98,7 @@ export function stranger(port) {
     dm: ({ to, body }) => {
       const created_at = now();
       const content = nip44.encrypt(JSON.stringify(body), nip44.getConversationKey(sk, to));
-      return publish({ kind: 14, created_at, content, tags: [['p', to], ['expiration', String(created_at + LIVE_TTL)]] });
+      return publish({ kind: 14, created_at, content, tags: [['p', to], ['expiration', String(created_at + LIVE_DM_TTL)]] });
     },
   };
 }

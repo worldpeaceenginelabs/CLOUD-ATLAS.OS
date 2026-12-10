@@ -47,6 +47,9 @@
     {#if view.notice}
       <p class="notice">{view.notice}</p>
     {/if}
+    {#if view.reminder}
+      <p class="hint">{view.reminder}</p>
+    {/if}
 
     {#if view.card}
       <div class="match-card">

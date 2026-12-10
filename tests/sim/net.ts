@@ -286,7 +286,7 @@ export class SimPeer {
 
   onDm(dm: Dm) {
     if (this.deaf || !this.state || !this.dmListener) return;
-    this.feed({ type: 'dm', sender: dm.from, eventId: this.world.nextEventId(), createdAt: dm.createdAt ?? this.world.now, expiresAt: this.world.now + 75, message: dm.body });
+    this.feed({ type: 'dm', sender: dm.from, eventId: this.world.nextEventId(), createdAt: dm.createdAt ?? this.world.now, expiresAt: this.world.now + 60, message: dm.body });
   }
 
   get status() {
