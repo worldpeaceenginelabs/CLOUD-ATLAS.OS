@@ -1,7 +1,7 @@
 import { getActiveViewer } from './viewer';
 import { flyTo, setView, zoomIn, zoomOut, getCameraState, flyToRectangle } from './camera';
 import type { FlyToTarget, CameraState } from './camera';
-import { getCurrentLocation, isGeolocationSupported } from './location';
+import { getCurrentLocation, isGeolocationSupported, watchLocation, clearWatch } from './location';
 import { createLocationPicker } from './pickLocation';
 import type { LocationPicker, PickedLocation } from './pickLocation';
 import { createEntityPicker } from './pickEntity';
@@ -10,8 +10,8 @@ import { createAreaPicker } from './pickArea';
 import type { AreaPicker, BoundingBox } from './pickArea';
 import { previewRoute } from './route';
 import type { RouteHandle } from './route';
-import { createPartnerMarker } from './partnerMarker';
-import type { PartnerMarkerHandle, PartnerMarkerState } from './partnerMarker';
+import { createLiveMarker } from './liveMarker';
+import type { LiveMarkerHandle, LiveMarkerState } from './liveMarker';
 import { addEntity, removeEntity } from './entity';
 import type { EntityOptions } from './entity';
 
@@ -97,6 +97,15 @@ export const location = {
   async getCurrentPosition(): Promise<{ longitude: number; latitude: number }> {
     const position = await getCurrentLocation();
     return { longitude: position.longitude, latitude: position.latitude };
+  },
+  /** Follow the device's position. Calls `onUpdate` with every new fix; returns a function that stops watching. Does nothing (and returns a no-op) when geolocation is unsupported. */
+  watch(onUpdate: (position: { longitude: number; latitude: number }) => void): () => void {
+    if (!isGeolocationSupported()) return () => {};
+    const id = watchLocation(
+      (p) => onUpdate({ longitude: p.longitude, latitude: p.latitude }),
+      (e) => console.warn('Location watch:', e.message)
+    );
+    return () => clearWatch(id);
   }
 };
 
@@ -219,17 +228,17 @@ export const route = {
 };
 
 /* -------------------------------------------------------------------------- */
-/* Partner marker                                                             */
+/* Live markers (yourself and the other side of a ride)                        */
 /* -------------------------------------------------------------------------- */
 
-/** Public names for the partner marker's state and handle; same shapes as partnerMarker.ts's own. */
-export type PartnerMarker = PartnerMarkerHandle;
-export type PartnerMarkerOptions = PartnerMarkerState;
+/** Public names for a live marker's state and handle; same shapes as liveMarker.ts's own. */
+export type LiveMarker = LiveMarkerHandle;
+export type LiveMarkerOptions = LiveMarkerState;
 
-export const partnerMarker = {
-  /** Draw the marker of the other side of a match; move it later with the returned handle's update(). */
-  show(state: PartnerMarkerOptions): PartnerMarker {
-    return createPartnerMarker(requireViewer(), state);
+export const liveMarker = {
+  /** Draw a live marker (car for the driver, person for the rider); move it later with the returned handle's update(). */
+  show(state: LiveMarkerOptions): LiveMarker {
+    return createLiveMarker(requireViewer(), state);
   }
 };
 
@@ -261,4 +270,4 @@ export const entity = {
 /* -------------------------------------------------------------------------- */
 
 /** Same capabilities, grouped for call sites that prefer `globe.camera...`, `globe.pick...` etc. */
-export const globe = { camera, location, pick, route, partnerMarker, entity };
+export const globe = { camera, location, pick, route, liveMarker, entity };

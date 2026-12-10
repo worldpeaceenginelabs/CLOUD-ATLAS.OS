@@ -47,8 +47,8 @@
 
   import * as Cesium from 'cesium';
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-  import { camera, entity, pick, location, route, partnerMarker as partnerMarkerApi } from './api';
-  import type { EntityOptions, RoutePreview, PartnerMarker } from './api';
+  import { camera, entity, pick, location, route, liveMarker as liveMarkerApi } from './api';
+  import type { EntityOptions, RoutePreview, LiveMarker, LiveMarkerOptions } from './api';
   import { appStore, type AppState, type EntityRecord, type LiveRecord, type ListingRecord, type MissionRecord, type DeepLink } from '../orchestrator/appStore';
   import EntityDetails from './EntityDetails.svelte';
   import ProfilePanel from '../profile/ProfilePanel.svelte';
@@ -424,13 +424,18 @@
 
   $: if (globeReady) syncDriverRoutePreview($appStore.live);
 
-  // ─── The other side of a match: one marker that follows his position ───
+  // ─── Markers of a LIVE ride: yourself and the other side ───
   //
-  // Shown from the match until a person ends the ride (the record is gone or no longer "matched" then), so both can
-  // find each other at the meeting point. Position is shared every 20 s; older than PARTNER_STALE_SECS the marker is
-  // drawn faded. All drawing lives in cesium/partnerMarker.ts, reached through api.ts.
+  // Both are shown from the match until a person ends the ride (the record is gone or no longer "matched" then), so
+  // both can find each other at the meeting point. The driver is drawn as a car, the rider as a person. Your own
+  // marker follows this device's position (watched only while matched), independent of the "Your Location!" marker;
+  // the other side's position arrives every 20 s and is drawn faded once it is older than PARTNER_STALE_SECS.
+  // All drawing lives in cesium/liveMarker.ts, reached through api.ts.
   const PARTNER_STALE_SECS = 60;
-  let partnerMarker: PartnerMarker | null = null;
+  let ownMarker: LiveMarker | null = null;
+  let partnerMarker: LiveMarker | null = null;
+  let ownPosition: { longitude: number; latitude: number } | null = null;
+  let stopWatching: (() => void) | null = null;
 
   function ageLabel(now: number, at: number): string {
     if (!(now > 0)) return '';
@@ -439,31 +444,71 @@
     return step < 60 ? ` · ${step} s ago` : ` · ${Math.floor(step / 60)} min ago`;
   }
 
-  function syncPartnerMarker(live: LiveRecord | null, now: number) {
-    const partner = live?.status === 'matched' ? live.share?.partner ?? null : null;
-
-    if (!partner) {
-      partnerMarker?.remove();
-      partnerMarker = null;
-      return;
+  /** Creates, moves or removes one marker so that it shows `state` (null: nothing to show). */
+  function syncLiveMarker(current: LiveMarker | null, state: LiveMarkerOptions | null): LiveMarker | null {
+    if (!state) {
+      current?.remove();
+      return null;
     }
 
-    const state = {
-      longitude: partner.lon,
-      latitude: partner.lat,
-      label: `${live?.role === 'requester' ? 'Driver' : 'Rider'}${ageLabel(now, partner.at)}`,
-      stale: now > 0 && now - partner.at > PARTNER_STALE_SECS,
-    };
-
     try {
-      if (partnerMarker) partnerMarker.update(state);
-      else partnerMarker = partnerMarkerApi.show(state);
-    } catch {
+      if (current) {
+        current.update(state);
+        return current;
+      }
+      return liveMarkerApi.show(state);
+    } catch (error) {
       // Cesium viewer not mounted yet — retried on the next store change.
+      console.warn('Live marker:', error);
+      return current;
     }
   }
 
-  $: if (globeReady) syncPartnerMarker($appStore.live, $appStore.liveNow);
+  const isMatched = (live: LiveRecord | null) => live?.status === 'matched';
+
+  // Own position: watched only while the ride is matched.
+  $: if (globeReady) {
+    if (isMatched($appStore.live) && !stopWatching) {
+      stopWatching = location.watch((position) => (ownPosition = position));
+    } else if (!isMatched($appStore.live) && stopWatching) {
+      stopWatching();
+      stopWatching = null;
+      ownPosition = null;
+    }
+  }
+
+  $: if (globeReady) {
+    const live = $appStore.live;
+    const ownIsDriver = live?.role === 'provider';
+
+    ownMarker = syncLiveMarker(
+      ownMarker,
+      isMatched(live) && ownPosition
+        ? { kind: ownIsDriver ? 'car' : 'person', own: true, ...ownPosition, label: 'You', stale: false }
+        : null
+    );
+  }
+
+  $: if (globeReady) {
+    const live = $appStore.live;
+    const now = $appStore.liveNow;
+    const partner = isMatched(live) ? live?.share?.partner ?? null : null;
+    const ownIsDriver = live?.role === 'provider';
+
+    partnerMarker = syncLiveMarker(
+      partnerMarker,
+      partner
+        ? {
+            kind: ownIsDriver ? 'person' : 'car',
+            own: false,
+            longitude: partner.lon,
+            latitude: partner.lat,
+            label: `${ownIsDriver ? 'Rider' : 'Driver'}${ageLabel(now, partner.at)}`,
+            stale: now > 0 && now - partner.at > PARTNER_STALE_SECS,
+          }
+        : null
+    );
+  }
 
   function enableEntityPicking() {
     try {
@@ -576,8 +621,12 @@
     driverRoutePreview?.remove();
     driverRoutePreview = null;
 
+    ownMarker?.remove();
+    ownMarker = null;
     partnerMarker?.remove();
     partnerMarker = null;
+    stopWatching?.();
+    stopWatching = null;
   });
 </script>
 
