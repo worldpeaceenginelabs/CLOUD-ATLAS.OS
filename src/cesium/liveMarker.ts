@@ -19,14 +19,14 @@ export interface LiveMarkerState {
   own: boolean;
   longitude: number;
   latitude: number;
-  /** Text under the symbol, e.g. "Driver · 45 s ago". */
+  /** Text under the symbol, e.g. "Driver". Read once, when the marker is created: it is never redrawn afterwards. */
   label: string;
   /** True when the position is old: the marker is drawn faded. */
   stale: boolean;
 }
 
 export interface LiveMarkerHandle {
-  /** Move the marker / change its label or fade. */
+  /** Move the marker / change its fade. The label stays as it was created. */
   update(state: LiveMarkerState): void;
   /** Remove the marker from the globe. */
   remove(): void;
@@ -98,7 +98,6 @@ export function createLiveMarker(viewer: Cesium.Viewer, initial: LiveMarkerState
         Cesium.Cartesian3.fromDegrees(state.longitude, state.latitude)
       );
       marker.billboard!.color = new Cesium.ConstantProperty(Cesium.Color.WHITE.withAlpha(alpha(state.stale)));
-      marker.label!.text = new Cesium.ConstantProperty(state.label);
       marker.label!.fillColor = new Cesium.ConstantProperty(Cesium.Color.WHITE.withAlpha(alpha(state.stale)));
     },
     remove() {

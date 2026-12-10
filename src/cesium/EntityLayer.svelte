@@ -429,20 +429,13 @@
   // Both are shown from the match until a person ends the ride (the record is gone or no longer "matched" then), so
   // both can find each other at the meeting point. The driver is drawn as a car, the rider as a person. Your own
   // marker follows this device's position (watched only while matched), independent of the "Your Location!" marker;
-  // the other side's position arrives every 20 s and is drawn faded once it is older than PARTNER_STALE_SECS.
+  // the other side's position arrives every 20 s and is drawn faded once it is older than PARTNER_STALE_SECS. The labels never change text (the age is shown in the live overlay).
   // All drawing lives in cesium/liveMarker.ts, reached through api.ts.
   const PARTNER_STALE_SECS = 60;
   let ownMarker: LiveMarker | null = null;
   let partnerMarker: LiveMarker | null = null;
   let ownPosition: { longitude: number; latitude: number } | null = null;
   let stopWatching: (() => void) | null = null;
-
-  function ageLabel(now: number, at: number): string {
-    if (!(now > 0)) return '';
-    // Whole 5-second steps, so the label changes only every 5 s.
-    const step = Math.floor(Math.max(0, now - at) / 5) * 5;
-    return step < 60 ? ` · ${step} s ago` : ` · ${Math.floor(step / 60)} min ago`;
-  }
 
   /** Creates, moves or removes one marker so that it shows `state` (null: nothing to show). */
   function syncLiveMarker(current: LiveMarker | null, state: LiveMarkerOptions | null): LiveMarker | null {
@@ -503,7 +496,7 @@
             own: false,
             longitude: partner.lon,
             latitude: partner.lat,
-            label: `${ownIsDriver ? 'Rider' : 'Driver'}${ageLabel(now, partner.at)}`,
+            label: ownIsDriver ? 'Rider' : 'Driver',
             stale: now > 0 && now - partner.at > PARTNER_STALE_SECS,
           }
         : null
