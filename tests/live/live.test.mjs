@@ -338,3 +338,74 @@ test('the session is not ended by a reload even when nobody comes: the rider sti
     assert.equal(rider.states.at(-1).inFlight, false);
   } finally { close(); }
 });
+
+// ─── Step 5: ending a ride ───
+
+async function matchedPeers(count = ['rider', 'driver']) {
+  const env = await setup(count);
+  const [rider, driver] = env.peers;
+  rider.submit('search', RIDER_CONTENT);
+  await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+  driver.submit('offer', DRIVER_CONTENT);
+  await driver.waitFor((p) => p.live?.offer, 'offer');
+  driver.click('Accept');
+  await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched');
+  await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched');
+  return env;
+}
+
+test('the rider cancels the ride: both end, each with its own reason, and "Search Again" starts a new search', async () => {
+  const { peers: [rider, driver], close } = await matchedPeers();
+  try {
+    rider.click('Cancel Ride');
+    await rider.waitFor((p) => p.live?.status === 'ended' && p.live?.endReason === 'self_aborted', 'rider ended');
+    await driver.waitFor((p) => p.live?.status === 'ended' && p.live?.endReason === 'partner_aborted', 'driver told');
+
+    const before = driver.live.id;
+    driver.click('Offer Again');
+    await driver.waitFor((p) => p.live?.status === 'searching' && p.live?.id !== before, 'driver offers again with a new session');
+
+    rider.click('Close');
+    await rider.waitFor((p) => p.live === null, 'rider closed');
+  } finally { close(); }
+});
+
+test('the driver says the ride is complete: the rider sees it', async () => {
+  const { peers: [rider, driver], close } = await matchedPeers();
+  try {
+    driver.click('Ride Complete');
+    await driver.waitFor((p) => p.live?.endReason === 'self_done', 'driver done');
+    await rider.waitFor((p) => p.live?.endReason === 'partner_done', 'rider told');
+  } finally { close(); }
+});
+
+test('an ending that cannot be delivered ends nothing; "Try Again" brings it through', async () => {
+  const { relay, peers: [rider, driver], close } = await matchedPeers();
+  try {
+    relay.faults.handle = (_url, e) => (e.kind === 14 ? 'drop' : 'ok');
+    rider.click('Cancel Ride');
+    await rider.waitFor((p) => p.live?.ending?.failed === true, 'delivery failed', 45000);
+    assert.equal(rider.live.status, 'matched');
+    assert.equal(driver.live.status, 'matched');
+
+    relay.faults.handle = () => 'ok';
+    rider.click('Try Again');
+    await rider.waitFor((p) => p.live?.status === 'ended', 'rider ended after the retry');
+    await driver.waitFor((p) => p.live?.endReason === 'partner_aborted', 'driver told');
+  } finally { close(); }
+});
+
+test('reload after the end message was lost: the ending is still pending afterwards and still goes out', async () => {
+  const { relay, peers: [rider, driver], close } = await matchedPeers();
+  try {
+    relay.faults.handle = (_url, e) => (e.kind === 14 ? 'drop' : 'ok');
+    rider.click('Cancel Ride');
+    await rider.waitFor((p) => p.live?.ending?.failed === true, 'delivery failed', 45000);
+
+    await rider.reload();
+    relay.faults.handle = () => 'ok';
+    await rider.waitFor((p) => p.live?.status === 'matched' && p.live?.ending, 'still matched with the pending ending');
+    rider.click('Try Again');
+    await driver.waitFor((p) => p.live?.endReason === 'partner_aborted', 'driver told');
+  } finally { close(); }
+});

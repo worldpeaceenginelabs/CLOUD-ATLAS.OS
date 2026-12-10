@@ -13,7 +13,8 @@
   // 'accept' / 'reject' (driver decision on the current offer), 'cancel'
   // (stop a still-running session), 'done' (dismiss a session that has
   // already reached a terminal status). Orchestrator wires these to
-  // acceptLiveOffer/rejectLiveOffer/abortActiveWorkflow/clearLiveSession.
+  // acceptLiveOffer/rejectLiveOffer/cancelActiveLiveSession/clearLiveSession, and
+  // 'abort' / 'finish' / 'retry' (end a match, tell the other side).
 
   import { slide } from 'svelte/transition';
   import { createEventDispatcher } from 'svelte';

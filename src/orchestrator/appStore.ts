@@ -24,7 +24,7 @@ export interface LiveRecord {
   role: 'requester' | 'provider';
   model: string;
   /** 'confirming': the handshake with one driver is running. */
-  status: 'searching' | 'confirming' | 'matched' | 'expired' | 'cancelled';
+  status: 'searching' | 'confirming' | 'matched' | 'ended' | 'expired' | 'cancelled';
   /** Present once matched. */
   peerPubkey?: string;
   location: { latitude: number; longitude: number } | null;
@@ -42,6 +42,10 @@ export interface LiveRecord {
   awaitingConfirmation: boolean;
   /** Why the session is where it is when that is worth telling (a handshake that did not work out); a code the view turns into a text. */
   notice: string | null;
+  /** Why a session that is over is over (a code the view turns into a text). */
+  endReason: string | null;
+  /** After a match: the person ended it and the other side is being told. `failed`: it could not be delivered (yet). */
+  ending: { kind: 'abort' | 'done'; failed: boolean } | null;
 }
 
 /** Parsed web deep link: `/<domain>/<author-pubkey-hex>/<dTag>`. `domain` is a Cloud Atlas domain id, or `mission` for a Mission. Addresses the replaceable resource (author + d-tag), not one event version. */

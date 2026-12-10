@@ -9,7 +9,7 @@
 import { DOMAINS, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
 import type { LiveRecord } from '../orchestrator/appStore';
 
-export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done';
+export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'retry' | 'again';
 
 export interface LiveButton {
   id: LiveButtonId;
@@ -40,7 +40,8 @@ export interface LiveView {
 }
 
 const CANCEL = (label: string): LiveButton => ({ id: 'cancel', label, style: 'danger' });
-const DONE: LiveButton = { id: 'done', label: 'Done', style: 'primary' };
+const AGAIN = (label: string): LiveButton => ({ id: 'again', label, style: 'primary' });
+const DONE: LiveButton = { id: 'done', label: 'Close', style: 'primary' };
 
 function findModel(modelId: string): ModelConfig | null {
   for (const domain of DOMAINS) {
@@ -70,11 +71,50 @@ function categoryLabel(record: LiveRecord, categoryId: unknown): string | null {
 const NOTICES: Record<string, string> = {
   handshake_failed: 'The match did not work out. We keep searching.',
   driver_withdrew: 'The driver withdrew. We keep searching.',
+  request_withdrawn: 'The rider withdrew the request.',
+  request_unavailable: 'The request is no longer available.',
 };
 
 const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, notice: null, reminder: null, safety: false, buttons: [] };
 
 const SAFETY = true;
+
+/** What a person can do while a match stands, and what is shown while the other side is being told. */
+function matchedControls(record: LiveRecord, other: string): Pick<LiveView, 'indicator' | 'notice' | 'buttons'> {
+  const ending = record.ending;
+  if (!ending) {
+    return { indicator: null, notice: null, buttons: [{ id: 'abort', label: 'Cancel Ride', style: 'danger' }, { id: 'finish', label: 'Ride Complete', style: 'primary' }] };
+  }
+  if (!ending.failed) {
+    return { indicator: { tone: 'busy', text: `Telling the ${other}…` }, notice: null, buttons: [] };
+  }
+  return {
+    indicator: null,
+    notice: `The ${other} could not be reached. The ride is not ended yet.`,
+    buttons: [{ id: 'retry', label: 'Try Again', style: 'primary' }],
+  };
+}
+
+function endedView(record: LiveRecord, other: string, again: string): LiveView {
+  switch (record.endReason) {
+    case 'partner_aborted':
+      return { ...EMPTY, title: 'Ride Cancelled', message: `The ${other} cancelled the ride.`, buttons: [AGAIN(again), DONE] };
+    case 'partner_done':
+    case 'self_done':
+      return { ...EMPTY, title: 'Ride Complete', message: 'The ride is complete.', buttons: [DONE] };
+    case 'self_aborted':
+      return { ...EMPTY, title: 'Ride Cancelled', message: 'You cancelled the ride.', buttons: [DONE] };
+    default:
+      return { ...EMPTY, title: 'Ride Ended', buttons: [DONE] };
+  }
+}
+
+function expiredView(record: LiveRecord, title: string, nobody: string, again: string): LiveView {
+  if (record.endReason === 'connection_lost') {
+    return { ...EMPTY, title: 'Connection Lost', message: 'The search ended because the connection was lost.', buttons: [AGAIN(again), DONE] };
+  }
+  return { ...EMPTY, title, message: nobody, buttons: [AGAIN(again), DONE] };
+}
 
 const noticeOf = (record: LiveRecord): string | null => (record.notice ? (NOTICES[record.notice] ?? null) : null);
 
@@ -116,10 +156,12 @@ function viewOf(record: LiveRecord): LiveView | null {
           message: 'A driver has accepted your ride — connected directly, peer-to-peer.',
           route,
           safety: SAFETY,
-          buttons: [DONE],
+          ...matchedControls(record, 'driver'),
         };
+      case 'ended':
+        return endedView(record, 'driver', 'Search Again');
       case 'expired':
-        return { ...EMPTY, title: 'No Driver Found', message: 'Nobody accepted your ride in time.', buttons: [DONE] };
+        return expiredView(record, 'No Driver Found', 'No one nearby accepted your ride.', 'Search Again');
       default:
         return null;
     }
@@ -136,6 +178,7 @@ function viewOf(record: LiveRecord): LiveView | null {
           ...EMPTY,
           title: 'Offering Rides',
           indicator: { tone: 'driver', text: 'Listening for riders in your area…' },
+          notice: noticeOf(record),
           buttons: [CANCEL('Stop Offering')],
         };
       }
@@ -155,6 +198,7 @@ function viewOf(record: LiveRecord): LiveView | null {
       return {
         ...EMPTY,
         card: { title: 'New Ride Request' },
+        notice: noticeOf(record),
         details,
         buttons: [
           { id: 'reject', label: 'Decline', style: 'danger' },
@@ -171,11 +215,14 @@ function viewOf(record: LiveRecord): LiveView | null {
         details: carrying ? [{ label: 'Carrying', value: carrying }] : [],
         route: offeredRoute,
         safety: SAFETY,
-        buttons: [DONE],
+        ...matchedControls(record, 'rider'),
       };
 
+    case 'ended':
+      return endedView(record, 'rider', 'Offer Again');
+
     case 'expired':
-      return { ...EMPTY, title: 'No Riders Found', buttons: [DONE] };
+      return expiredView(record, 'No Riders Found', 'No riders nearby right now.', 'Offer Again');
 
     default:
       return null;

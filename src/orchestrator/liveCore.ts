@@ -70,10 +70,28 @@ export function setLiveTimings(values: Partial<typeof liveTimings>): void {
   Object.assign(liveTimings, values);
 }
 
-export type LiveStatus = 'searching' | 'confirming' | 'matched' | 'expired' | 'cancelled';
+export type LiveStatus = 'searching' | 'confirming' | 'matched' | 'ended' | 'expired' | 'cancelled';
 
 /** Why a session is where it is, when that is worth telling. The view turns the code into a text. */
-export type LiveNoticeCode = 'handshake_failed' | 'driver_withdrew';
+export type LiveNoticeCode =
+  | 'handshake_failed'
+  | 'driver_withdrew'
+  /** Driver: the rider (a person) withdrew his request. */
+  | 'request_withdrawn'
+  /** Driver: the request is gone without a person's doing (taken by another driver, or the handshake did not hold). */
+  | 'request_unavailable';
+
+/**
+ * Why a session is over. A reason that names the other person ("partner_*")
+ * is only used when that person acted; everything else is technical.
+ */
+export type LiveEndReason =
+  | 'no_one_nearby'
+  | 'connection_lost'
+  | 'partner_aborted'
+  | 'partner_done'
+  | 'self_aborted'
+  | 'self_done';
 
 export interface LiveCandidate {
   pubkey: string;
@@ -164,6 +182,9 @@ interface LiveBase {
   /** Authors of counterpart claims seen so far (only grows). */
   seen: string[];
   notice: LiveNoticeCode | null;
+  endReason: LiveEndReason | null;
+  /** After a match: this side ended it and the message is on its way. */
+  ending: { kind: 'abort' | 'done'; failed: boolean } | null;
   /** Number of the last handshake attempt (rider: confirming a driver; driver: waiting for a rider). */
   attemptSeq: number;
   deadlines: Deadlines;
@@ -207,7 +228,9 @@ export type LiveInput =
   | { type: 'userReject' }
   | { type: 'sendResult'; id: string; ok: boolean }
   | { type: 'cancel' }
-  | { type: 'dismiss' };
+  | { type: 'dismiss' }
+  /** After a match: the person ends the ride (cancels it, or says it is done). Also the "retry" after a failed delivery. */
+  | { type: 'userEnd'; kind: 'abort' | 'done' };
 
 export type LiveAction =
   | { type: 'syncStore' }
@@ -273,6 +296,8 @@ export function toLiveRecord(s: LiveState): LiveRecord {
     offer: s.role === 'provider' && s.currentOffer ? { requestId: s.currentOffer.requestId, content: s.currentOffer.content } : null,
     awaitingConfirmation: s.role === 'provider' ? s.awaitingConfirmation : false,
     notice: s.notice,
+    endReason: s.endReason,
+    ending: s.ending,
   };
 }
 
@@ -305,8 +330,8 @@ export function heartbeatAt(expiresAt: number, now: number): number {
 }
 
 /** Ends the session with a final status. */
-export function endSession(state: LiveState, finalStatus: 'matched' | 'expired' | 'cancelled'): LiveStep {
-  const common = { status: finalStatus, deadlines: {}, outbox: [] };
+export function endSession(state: LiveState, finalStatus: 'matched' | 'ended' | 'expired' | 'cancelled', endReason: LiveEndReason | null = null): LiveStep {
+  const common = { status: finalStatus, deadlines: {}, outbox: [], endReason, ending: null };
   const next: LiveState =
     state.role === 'provider'
       ? {
@@ -346,7 +371,7 @@ export function queueMessage(
     id: `m${state.outboxSeq}`,
     ...message,
     attempts: 1,
-    maxAttempts: message.type === 'abort' ? LIVE_ABORT_MAX_ATTEMPTS : LIVE_OUTBOX_MAX_ATTEMPTS,
+    maxAttempts: message.type === 'accept' ? LIVE_OUTBOX_MAX_ATTEMPTS : LIVE_ABORT_MAX_ATTEMPTS,
     nextAt: null,
     expiresAt: now + LIVE_MESSAGES[message.type].lifetimeSecs,
   };
@@ -423,7 +448,7 @@ function onTick(state: LiveState, now: number, hooks: LiveHooks): LiveStep {
   if (s.status === 'searching') {
     const d = s.deadlines;
 
-    if (d.graceAt !== undefined && d.graceAt <= now) return endSession(s, 'expired');
+    if (d.graceAt !== undefined && d.graceAt <= now) return endSession(s, 'expired', 'no_one_nearby');
 
     if (d.heartbeatAt !== undefined && d.heartbeatAt <= now) {
       // Cleared until the claim has been answered: a slow publish must not trigger a second one.
@@ -440,7 +465,7 @@ function onTick(state: LiveState, now: number, hooks: LiveHooks): LiveStep {
 
   for (const entry of s.outbox) {
     if (entry.expiresAt <= now) {
-      const gone = hooks.gaveUp(withEntryGone(s, entry.id), entry);
+      const gone = giveUp(withEntryGone(s, entry.id), entry, hooks);
       s = gone.state;
       actions.push(...gone.actions);
     } else if (entry.nextAt !== null && entry.nextAt <= now) {
@@ -454,13 +479,67 @@ function onTick(state: LiveState, now: number, hooks: LiveHooks): LiveStep {
   return { state: own.state, actions: [...actions, ...own.actions] };
 }
 
+// ─── after the match ───────────────────────────────────────────────────
+
+/** The other side of the match: who, and what the messages about this match name. */
+export function partnerOf(state: LiveState): { pubkey: string; requestId: string; offerId: string } | null {
+  if (state.role === 'requester') {
+    return state.attempt ? { pubkey: state.attempt.driver, requestId: state.dTag, offerId: state.attempt.offerId } : null;
+  }
+  return state.currentOffer ? { pubkey: state.currentOffer.pubkey, requestId: state.currentOffer.requestId, offerId: state.dTag } : null;
+}
+
+/** A message that could not be delivered after all. The one that ends a match stays visible as failed, with a retry. */
+function giveUp(state: LiveState, entry: OutboxEntry, hooks: LiveHooks): LiveStep {
+  if (entry.type === 'aborted' || entry.type === 'done') {
+    return { state: { ...state, ending: { kind: entry.type === 'done' ? 'done' : 'abort', failed: true } }, actions: [{ type: 'syncStore' }] };
+  }
+  return hooks.gaveUp(state, entry);
+}
+
+/** The person ends the ride: the other side is told, and only when that is delivered the ride is over here. */
+function onUserEnd(state: LiveState, kind: 'abort' | 'done', now: number): LiveStep {
+  if (state.status !== 'matched') return none(state);
+  if (state.ending && !state.ending.failed) return none(state);
+
+  const partner = partnerOf(state);
+  if (!partner) return none(state);
+
+  const queued = queueMessage(
+    { ...state, ending: { kind, failed: false } },
+    { type: kind === 'done' ? 'done' : 'aborted', to: partner.pubkey, requestId: partner.requestId, offerId: partner.offerId },
+    now,
+  );
+  return { state: queued.state, actions: [{ type: 'syncStore' }, queued.action] };
+}
+
+/**
+ * The other side ends the match: a person cancelled it, or the ride is done.
+ * Only a message that names this match and comes from the partner counts.
+ */
+export function onMatchEnd(state: LiveState, input: Extract<LiveInput, { type: 'dm' }>): LiveStep {
+  const m = input.message;
+  if (state.status !== 'matched') return none(state);
+
+  const partner = partnerOf(state);
+  if (!partner || input.sender !== partner.pubkey || m.requestId !== partner.requestId || m.offerId !== partner.offerId) return none(state);
+
+  // A person's abort of the handshake that arrives after the match counts as a cancellation too.
+  if (m.type === 'abort' && m.kind !== 'person') return none(state);
+  if (m.type !== 'abort' && m.type !== 'aborted' && m.type !== 'done') return none(state);
+
+  const reason: LiveEndReason = m.type === 'done' ? 'partner_done' : 'partner_aborted';
+  const ended = endSession(state, 'ended', reason);
+  return { state: ended.state, actions: [...ended.actions, { type: 'closeSubs' }] };
+}
+
 /** Everything the two machines handle in the same way. */
 export function stepShared(state: LiveState, input: LiveInput, now: number, hooks: LiveHooks): LiveStep {
   switch (input.type) {
     case 'claimResult': {
       if (!input.ok) {
         // No claim at all: the search never started.
-        if (input.purpose === 'start') return endSession(state, 'expired');
+        if (input.purpose === 'start') return endSession(state, 'expired', 'connection_lost');
         // A renewal that failed is tried again; the search itself ends at its own deadline.
         if (state.status === 'searching') {
           return { state: { ...state, deadlines: { ...state.deadlines, heartbeatAt: now + LIVE_HEARTBEAT_RETRY_SECS } }, actions: [] };
@@ -492,16 +571,27 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
       const entry = state.outbox.find((e) => e.id === input.id);
       if (!entry) return none(state);
 
-      if (input.ok) return { state: withEntryGone(state, entry.id), actions: [] };
+      if (input.ok) {
+        const gone = withEntryGone(state, entry.id);
+        // The message that ends a match is out: now the match is over on this side too.
+        if (entry.type === 'aborted' || entry.type === 'done') {
+          return endSession(gone, 'ended', entry.type === 'done' ? 'self_done' : 'self_aborted');
+        }
+        return { state: gone, actions: [] };
+      }
 
-      if (entry.attempts >= entry.maxAttempts) return hooks.gaveUp(withEntryGone(state, entry.id), entry);
+      if (entry.attempts >= entry.maxAttempts) return giveUp(withEntryGone(state, entry.id), entry, hooks);
 
       const waiting: OutboxEntry = { ...entry, nextAt: now + LIVE_OUTBOX_RETRY_SECS };
       return { state: { ...state, outbox: state.outbox.map((e) => (e.id === entry.id ? waiting : e)) }, actions: [] };
     }
 
+    case 'userEnd':
+      return onUserEnd(state, input.kind, now);
+
     case 'dismiss':
-      if (state.status === 'searching' || state.status === 'confirming') return none(state);
+      // A match is never closed silently: only what is over can be dismissed.
+      if (state.status !== 'ended' && state.status !== 'expired' && state.status !== 'cancelled') return none(state);
       return { state, actions: [{ type: 'discard' }] };
 
     default:
@@ -518,7 +608,7 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
  */
 export function restoreLive(state: LiveState, now: number): LiveStep {
   if (state.status === 'cancelled') return { state, actions: [{ type: 'discard' }] };
-  if (state.status === 'expired') return { state, actions: [{ type: 'syncStore' }] };
+  if (state.status === 'expired' || state.status === 'ended') return { state, actions: [{ type: 'syncStore' }] };
 
   // A message that was on its way when the page went away is sent again.
   const outbox = state.outbox.map((e) => (e.nextAt === null ? { ...e, nextAt: now } : e));

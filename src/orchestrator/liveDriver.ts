@@ -16,6 +16,7 @@ import {
   liveTimings,
   none,
   noteSighting,
+  onMatchEnd,
   queueMessage,
   stepShared,
   type DriverState,
@@ -44,10 +45,11 @@ function advanceQueue(state: DriverState): LiveStep {
 }
 
 /** The rider is no longer a candidate: he withdrew, was taken by another driver, or has gone. */
-function dropCandidate(state: DriverState, pubkey: string): LiveStep {
+function dropCandidate(state: DriverState, pubkey: string, notice: 'request_withdrawn' | 'request_unavailable' = 'request_unavailable'): LiveStep {
   const filtered: DriverState = { ...state, candidateQueue: state.candidateQueue.filter((c) => c.pubkey !== pubkey) };
   if (state.currentOffer?.pubkey !== pubkey) return { state: filtered, actions: [] };
-  return advanceQueue({ ...release(filtered), currentOffer: null });
+  // The driver was looking at this request: he is told why it is gone.
+  return advanceQueue({ ...release(filtered), currentOffer: null, notice });
 }
 
 const hooks: LiveHooks = {
@@ -114,7 +116,7 @@ function onCounterpartClaim(state: DriverState, input: Extract<LiveInput, { type
   }
 
   // A request that was withdrawn goes away at once.
-  if (body?.status === 'cancelled') return dropCandidate(s, input.pubkey);
+  if (body?.status === 'cancelled') return dropCandidate(s, input.pubkey, 'request_withdrawn');
 
   if (body?.status && body.status !== 'searching') return { state: s, actions: [] };
 
@@ -142,12 +144,13 @@ function onDm(state: DriverState, input: Extract<LiveInput, { type: 'dm' }>): Li
   const a = state.accepting;
 
   // The only message a driver acts on: the rider he is waiting for withdraws from the handshake.
+  if (state.status === 'matched') return onMatchEnd(state, input);
   if (m.type !== 'abort' || !a || state.status !== 'searching') return none(state);
   if (input.sender !== a.rider || m.requestId !== a.requestId || m.offerId !== state.dTag) return none(state);
   if (input.createdAt <= a.since) return none(state);
 
   // A person withdrew: the request is gone. Otherwise the rider searches on and stays offered.
-  if (m.kind === 'person') return dropCandidate(state, a.rider);
+  if (m.kind === 'person') return dropCandidate(state, a.rider, 'request_withdrawn');
   return { state: release(state), actions: [{ type: 'syncStore' }] };
 }
 
@@ -179,6 +182,7 @@ export function stepDriver(state: DriverState, input: LiveInput, now: number): L
         {
           ...state,
           awaitingConfirmation: true,
+          notice: null,
           attemptSeq: n,
           accepting: { n, rider: state.currentOffer.pubkey, requestId: state.currentOffer.requestId, since: now },
           deadlines: { ...state.deadlines, acceptAt: now + liveTimings.acceptWaitSecs },

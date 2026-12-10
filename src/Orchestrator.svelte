@@ -90,6 +90,7 @@
     MISSION_TTL_DAYS,
     liveExpiration,
     liveMessageExpiration,
+    LIVE_END_TTL_SECS,
     listingExpiration,
     missionExpiration,
     remainingSlots,
@@ -1072,7 +1073,7 @@
         const filter = buildFilter({
           kinds: [DEFAULT_ENCRYPTED_KIND],
           tags: { p: [client.pubkey] },
-          since: nowSecs() - 120,
+          since: nowSecs() - LIVE_END_TTL_SECS,
         });
         liveRuntime.dmSub = client.subscribe(`live-dm-${dTag}`, filter, (raw, relay) => {
           void ingestRaw([{ raw, relay, source: 'subscription' }], {
@@ -1248,6 +1249,25 @@
 
   function cancelActiveLiveSession() {
     if (liveState) feedLive(liveState.dTag, { type: 'cancel' });
+  }
+
+  /** After a match: the ride is over (cancelled or done). The other side is told; only when that is delivered the ride ends here. */
+  function endLiveMatch(kind: 'abort' | 'done') {
+    if (liveState) feedLive(liveState.dTag, { type: 'userEnd', kind });
+  }
+
+  /** "Search again" / "Offer again": a plain new session with the inputs of the last one. */
+  async function liveAgain() {
+    const s = liveState;
+    if (!s || (s.status !== 'expired' && s.status !== 'ended')) return;
+    const { role, model, content } = s;
+
+    feedLive(s.dTag, { type: 'dismiss' });
+    if ((await requireNow()) === null) {
+      setError(TIME_UNAVAILABLE);
+      return;
+    }
+    await startLiveSession(role, model, content);
   }
 
   function clearLiveSession() {
@@ -2762,6 +2782,10 @@
     on:reject={rejectLiveOffer}
     on:cancel={cancelActiveLiveSession}
     on:done={clearLiveSession}
+    on:again={liveAgain}
+    on:abort={() => endLiveMatch('abort')}
+    on:finish={() => endLiveMatch('done')}
+    on:retry={() => endLiveMatch($appStore.live?.ending?.kind ?? 'abort')}
   />
 {/if}
 

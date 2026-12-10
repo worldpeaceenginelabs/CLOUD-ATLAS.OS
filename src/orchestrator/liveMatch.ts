@@ -73,6 +73,8 @@ export function initLive(args: {
     status: 'searching' as const,
     seen: [],
     notice: null,
+    endReason: null,
+    ending: null,
     attemptSeq: 0,
     deadlines: {},
     outbox: [],

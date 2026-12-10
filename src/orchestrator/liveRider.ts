@@ -14,6 +14,7 @@ import {
   liveTimings,
   none,
   noteSighting,
+  onMatchEnd,
   queueMessage,
   resumeSearch,
   stepShared,
@@ -171,9 +172,11 @@ function onAbort(state: RiderState, input: Extract<LiveInput, { type: 'dm' }>, n
     return failAttempt(state, now, { tellDriver: false, notice: m.kind === 'person' ? 'driver_withdrew' : 'handshake_failed' });
   }
 
-  // The driver says the match never stood on his side. What a person's abort after a match means is for a later step.
-  if (state.status === 'matched' && m.kind === 'technical') {
-    return failAttempt(state, now, { tellDriver: false, notice: 'handshake_failed', fromMatch: true });
+  if (state.status === 'matched') {
+    // The driver says the match never stood on his side.
+    if (m.kind === 'technical') return failAttempt(state, now, { tellDriver: false, notice: 'handshake_failed', fromMatch: true });
+    // A person withdrew right when the match came about.
+    return onMatchEnd(state, input);
   }
 
   return none(state);
@@ -250,6 +253,7 @@ export function stepRider(state: RiderState, input: LiveInput, now: number): Liv
 
     case 'dm':
       if (input.message.type === 'accept') return onAccept(state, input, now);
+      if (input.message.type === 'aborted' || input.message.type === 'done') return onMatchEnd(state, input);
       if (input.message.type === 'abort') return onAbort(state, input, now);
       return none(state);
 

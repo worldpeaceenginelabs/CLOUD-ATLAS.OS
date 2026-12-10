@@ -622,3 +622,112 @@ test('R7. a stored session that was cancelled is discarded, not shown', () => {
   const stored = JSON.parse(JSON.stringify({ ...rider.state, status: 'cancelled' }));
   assert.deepEqual(restoreLive(stored, 1000).actions, [{ type: 'discard' }]);
 });
+
+// ─── Step 5: how a session ends, and what is said about it ───
+
+function matchedPair() {
+  const p = pair();
+  p.driver.feed({ type: 'userAccept' });
+  p.world.advance(2);
+  assert.equal(p.rider.status, 'matched');
+  assert.equal(p.driver.status, 'matched');
+  return p;
+}
+
+test('E1. the rider cancels the ride: the driver is told by a person, both end, nothing before the delivery', () => {
+  const { world, rider, driver } = matchedPair();
+  rider.feed({ type: 'userEnd', kind: 'abort' });
+  // The message goes out at once and is confirmed in the same step of the simulation.
+  world.advance(1);
+
+  assert.equal(rider.status, 'ended');
+  assert.equal(rider.state!.endReason, 'self_aborted');
+  assert.equal(driver.status, 'ended');
+  assert.equal(driver.state!.endReason, 'partner_aborted');
+  const msg = world.dms('aborted')[0];
+  assert.deepEqual([msg.from, msg.to, msg.body.requestId, msg.body.offerId], ['rider', 'driver', 'live-requester-rider', 'live-provider-driver']);
+});
+
+test('E2. the driver says the ride is done: the rider sees "done"', () => {
+  const { world, rider, driver } = matchedPair();
+  driver.feed({ type: 'userEnd', kind: 'done' });
+  world.advance(1);
+  assert.equal(driver.state!.endReason, 'self_done');
+  assert.equal(rider.state!.endReason, 'partner_done');
+});
+
+test('E3. the ending is not delivered: the ride stays matched, shows "failed", and a retry brings it through', () => {
+  const { world, rider, driver } = matchedPair();
+  world.dropDm = () => true;
+  rider.feed({ type: 'userEnd', kind: 'abort' });
+  world.advance(30);
+
+  assert.equal(rider.status, 'matched', 'nothing ended without the other side being told');
+  assert.deepEqual(rider.state!.ending, { kind: 'abort', failed: true });
+  assert.equal(driver.status, 'matched');
+
+  world.dropDm = () => false;
+  rider.feed({ type: 'userEnd', kind: 'abort' });
+  world.advance(1);
+  assert.equal(rider.status, 'ended');
+  assert.equal(driver.state!.endReason, 'partner_aborted');
+});
+
+test('E4. a match is never dismissed silently; what is over can be', () => {
+  const { rider } = matchedPair();
+  assert.deepEqual(stepLive(rider.state!, { type: 'dismiss' }, 1000).actions, []);
+  const ended = { ...rider.state!, status: 'ended' as const };
+  assert.deepEqual(stepLive(ended, { type: 'dismiss' }, 1000).actions, [{ type: 'discard' }]);
+});
+
+test('E5. an end message from somebody else, or about another match, changes nothing', () => {
+  const { rider, driver } = matchedPair();
+  const m = (over: object) => ({ type: 'dm' as const, sender: 'driver', eventId: 'e' + Math.random(), createdAt: 1, expiresAt: 99999, message: { type: 'aborted', requestId: 'live-requester-rider', offerId: 'live-provider-driver', ...over } });
+  const strangerMsg = { ...m({}), sender: 'stranger' };
+  assert.equal(stepLive(rider.state!, strangerMsg, 1000).state.status, 'matched');
+  assert.equal(stepLive(rider.state!, m({ requestId: 'live-requester-other' }), 1000).state.status, 'matched');
+  assert.equal(stepLive(rider.state!, m({ offerId: 'live-provider-other' }), 1000).state.status, 'matched');
+  assert.equal(stepLive(rider.state!, m({}), 1000).state.status, 'ended');
+  assert.equal(driver.status, 'matched');
+});
+
+test('E6. a driver who cancels while the match comes about: the rider ends with "the driver cancelled"', () => {
+  const { rider } = matchedPair();
+  const person = { type: 'dm' as const, sender: 'driver', eventId: 'e1', createdAt: 1, expiresAt: 99999, message: { type: 'abort', requestId: 'live-requester-rider', offerId: 'live-provider-driver', kind: 'person' as const } };
+  const step = stepLive(rider.state!, person, 1000);
+  assert.equal(step.state.status, 'ended');
+  assert.equal(step.state.endReason, 'partner_aborted');
+});
+
+test('E7. the driver is told why the request he looks at is gone: withdrawn by a person, or just not available', () => {
+  const { world, rider, driver } = pair();
+  assert.ok(d(driver).currentOffer);
+  rider.feed({ type: 'cancel' });
+  world.advance(1);
+  assert.equal(d(driver).currentOffer, null);
+  assert.equal(driver.state!.notice, 'request_withdrawn');
+
+  const second = pair();
+  second.driver.feed({ type: 'userAccept' });
+  // another driver wins the rider: the claim names him, so this request is not available any more
+  const taken = { type: 'counterpartClaim' as const, pubkey: 'rider', requestId: 'live-requester-rider', expiresAt: 9999999999, content: JSON.stringify({ status: 'matched', winnerPubkey: 'someone-else', winnerOfferId: 'live-provider-x' }) };
+  const step = stepLive({ ...second.driver.state!, awaitingConfirmation: false, accepting: null } as LiveState, taken, 1000);
+  assert.equal((step.state as DriverState).currentOffer, null);
+  assert.equal(step.state.notice, 'request_unavailable');
+});
+
+test('E8. a search that finds nobody ends as "no one nearby"; a claim that cannot start as "connection lost"', () => {
+  const world = new SimWorld();
+  const rider = world.peer('rider');
+  rider.start('requester', RIDER);
+  world.advance(70);
+  assert.equal(rider.status, 'expired');
+  assert.equal(rider.state!.endReason, 'no_one_nearby');
+
+  const lost = new SimWorld();
+  const driver = lost.peer('driver');
+  driver.claimFate = () => 'lost';
+  driver.start('provider', DRIVER);
+  assert.equal(driver.status, 'expired');
+  assert.equal(driver.state!.endReason, 'connection_lost');
+});

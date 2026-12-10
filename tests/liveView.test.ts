@@ -16,6 +16,9 @@ const record = (over: Partial<LiveRecord>): LiveRecord => ({
   content: { location: route },
   offer: null,
   awaitingConfirmation: false,
+  notice: null,
+  endReason: null,
+  ending: null,
   ...over,
 });
 
@@ -34,11 +37,11 @@ test('rider matched, expired; a cancelled session shows nothing', () => {
   assert.equal(matched.title, 'Driver Accepted!');
   assert.equal(matched.safety, true);
   assert.deepEqual(matched.route, { pickup: '10.31570, 123.88540', drop: '10.33000, 123.90000' });
-  assert.deepEqual(labels(matched), ['done:Done']);
+  assert.deepEqual(labels(matched), ['abort:Cancel Ride', 'finish:Ride Complete']);
 
   const expired = liveView(record({ status: 'expired' }))!;
   assert.equal(expired.title, 'No Driver Found');
-  assert.deepEqual(labels(expired), ['done:Done']);
+  assert.deepEqual(labels(expired), ['again:Search Again', 'done:Close']);
 
   assert.equal(liveView(record({ status: 'cancelled' })), null);
 });
@@ -72,4 +75,36 @@ test('driver matched keeps the ride in view; no riders found', () => {
   assert.equal(matched.safety, true);
 
   assert.equal(liveView(record({ role: 'provider', status: 'expired' }))!.title, 'No Riders Found');
+});
+
+test('after the match: ending shows who is being told; a failed delivery offers a retry and ends nothing', () => {
+  const telling = liveView(record({ status: 'matched', ending: { kind: 'abort', failed: false } }))!;
+  assert.equal(telling.indicator?.text, 'Telling the driver…');
+  assert.deepEqual(labels(telling), []);
+
+  const failed = liveView(record({ role: 'provider', status: 'matched', ending: { kind: 'done', failed: true } }))!;
+  assert.match(failed.notice!, /rider could not be reached/);
+  assert.deepEqual(labels(failed), ['retry:Try Again']);
+});
+
+test('ended and expired: the reason decides the text, a person is named only if he acted', () => {
+  const byPartner = liveView(record({ status: 'ended', endReason: 'partner_aborted' }))!;
+  assert.equal(byPartner.message, 'The driver cancelled the ride.');
+  assert.deepEqual(labels(byPartner), ['again:Search Again', 'done:Close']);
+
+  assert.equal(liveView(record({ role: 'provider', status: 'ended', endReason: 'partner_aborted' }))!.message, 'The rider cancelled the ride.');
+  assert.equal(liveView(record({ status: 'ended', endReason: 'partner_done' }))!.message, 'The ride is complete.');
+  assert.equal(liveView(record({ status: 'ended', endReason: 'self_aborted' }))!.message, 'You cancelled the ride.');
+  assert.deepEqual(labels(liveView(record({ status: 'ended', endReason: 'self_done' }))!), ['done:Close']);
+
+  assert.equal(liveView(record({ status: 'expired', endReason: 'no_one_nearby' }))!.message, 'No one nearby accepted your ride.');
+  assert.equal(liveView(record({ status: 'expired', endReason: 'connection_lost' }))!.title, 'Connection Lost');
+  const driver = liveView(record({ role: 'provider', status: 'expired', endReason: 'no_one_nearby' }))!;
+  assert.deepEqual(labels(driver), ['again:Offer Again', 'done:Close']);
+});
+
+test('the driver is told why a request is gone', () => {
+  const offer = { requestId: 'live-requester-1', content: { location: route } };
+  assert.equal(liveView(record({ role: 'provider', offer, notice: 'request_withdrawn' }))!.notice, 'The rider withdrew the request.');
+  assert.equal(liveView(record({ role: 'provider', notice: 'request_unavailable' }))!.notice, 'The request is no longer available.');
 });

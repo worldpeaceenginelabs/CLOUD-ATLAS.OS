@@ -69,6 +69,8 @@ export const MISSION_TTL_DAYS = 30;
 export const LIVE_TTL_SECS = 30;
 /** Lifetime of an accept message. */
 export const LIVE_DM_TTL_SECS = 60;
+/** Lifetime of the message that ends a match: it must reach the other side even after a long time offline. */
+export const LIVE_END_TTL_SECS = 6 * 3600;
 
 /** An event more than this far ahead of the (trusted) current time is rejected. */
 export const EVENT_MAX_FUTURE_SECS = 900;
@@ -410,6 +412,10 @@ export const LIVE_MESSAGES = {
   accept: { lifetimeSecs: LIVE_DM_TTL_SECS, from: 'provider' },
   /** One side withdraws from a handshake or a match; `kind` says whether a person did it or the technique failed. */
   abort: { lifetimeSecs: LIVE_DM_TTL_SECS, from: 'either' },
+  /** A person ended the ride after the match. */
+  aborted: { lifetimeSecs: LIVE_END_TTL_SECS, from: 'either' },
+  /** The ride is done. */
+  done: { lifetimeSecs: LIVE_END_TTL_SECS, from: 'either' },
 } as const;
 
 export type LiveMessageType = keyof typeof LIVE_MESSAGES;
@@ -890,7 +896,7 @@ export function validateDmPlaintext(plaintext: string): Verdict<LiveDmMessage> {
 
   const message: LiveDmMessage = { type: body.type, requestId: body.requestId };
 
-  if (body.type === 'accept' || body.type === 'abort') {
+  if (body.type === 'accept' || body.type === 'abort' || body.type === 'aborted' || body.type === 'done') {
     if (typeof body.offerId !== 'string') return violation(`${body.type} message does not name the offer`);
     message.offerId = body.offerId;
   }
