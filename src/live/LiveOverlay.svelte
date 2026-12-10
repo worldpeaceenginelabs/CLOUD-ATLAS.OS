@@ -2,174 +2,85 @@
   // src/live/LiveOverlay.svelte
   //
   // Presentational-only Rider/Driver UI for the currently active LIVE
-  // session (today: ridehailing — the app's only LIVE model). Reads
-  // Orchestrator's own public projection of the session (`record`,
-  // i.e. $appStore.live passed straight through) and renders one of the
-  // Rider or Driver states from it — it never touches the Store itself
-  // and knows nothing about Nostr, workflows, or matching. Same "dumb
-  // component, Store flows down, events flow up" contract as
-  // cesium/EntityLayer.svelte.
-  //
-  // Rider and Driver never share a rendered branch here by construction,
-  // not by convention: record.role picks one of the two top-level
-  // branches below, and the driver-only fields it reads inside that
-  // branch (record.offer, record.awaitingConfirmation) are — per
-  // Orchestrator's toLiveRecord() — always null/false on a rider's own
-  // record. There is no path by which another rider's or driver's
-  // candidate/offer info could render under the wrong branch.
+  // session. It draws what liveView() (liveView.ts) returns for the record
+  // the Orchestrator publishes ($appStore.live, passed straight through) and
+  // decides nothing itself: no texts per state, no logic about who sees what.
+  // It never touches the Store and knows nothing about Nostr, workflows or
+  // matching. Same "dumb component, Store flows down, events flow up"
+  // contract as cesium/EntityLayer.svelte.
   //
   // All state changes are dispatched as events, never called directly:
   // 'accept' / 'reject' (driver decision on the current offer), 'cancel'
-  // (stop a still-running session — Rider's "Cancel Request" / Driver's
-  // "Stop Offering", both just a clearer label on the same abort
-  // Orchestrator already exposes), 'done' (dismiss a session that has
+  // (stop a still-running session), 'done' (dismiss a session that has
   // already reached a terminal status). Orchestrator wires these to
-  // acceptLiveOffer/rejectLiveOffer/abortActiveWorkflow/
-  // clearLiveSession — this file owns none of that logic.
+  // acceptLiveOffer/rejectLiveOffer/abortActiveWorkflow/clearLiveSession.
 
   import { slide } from 'svelte/transition';
   import { createEventDispatcher } from 'svelte';
-  import { DOMAINS, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
   import type { LiveRecord } from '../orchestrator/appStore';
+  import { liveView } from './liveView';
 
   export let record: LiveRecord;
 
   const dispatch = createEventDispatcher();
 
-  function findModel(modelId: string): ModelConfig | null {
-    for (const domain of DOMAINS) {
-      const found = domain.models.find((m) => m.id === modelId);
-      if (found) return found;
-    }
-    return null;
-  }
-
-  $: model = findModel(record.model);
-
-  // A rider's request always follows the 'search' Details schema — used
-  // to interpret both the rider's own content (rider branch) and an
-  // offered/matched candidate's content (driver branch: it's the same
-  // rider-authored payload either way, just read from a different place
-  // on the record).
-  $: requestSchema = model ? detailsFor(model, 'search') : null;
-
-  function categoryLabel(categoryId: unknown): string | null {
-    if (typeof categoryId !== 'string' || !requestSchema?.category) return null;
-    return requestSchema.category.options.find((o) => o.id === categoryId)?.name ?? categoryId;
-  }
-
-  function asRoute(location: unknown) {
-    const loc = location as LocationValue | null | undefined;
-    return loc && loc.geometry === 'route' ? loc : null;
-  }
-
-  function fmt(coord: { latitude: number; longitude: number }): string {
-    return `${coord.latitude.toFixed(5)}, ${coord.longitude.toFixed(5)}`;
-  }
-
-  // Rider: its own request's route. Driver: the offered/matched
-  // candidate's route (record.offer is only ever the rider's own
-  // published content, read out for display — see toLiveRecord).
-  $: ownRoute = asRoute(record.content?.location);
-  $: offerRoute = asRoute(record.offer?.content?.location);
+  $: view = liveView(record);
 </script>
 
-<div class="live-overlay" transition:slide={{ duration: 250 }}>
-  {#if record.role === 'requester'}
-    <!-- ═══ RIDER ═══════════════════════════════════════════════════ -->
-    {#if record.status === 'searching'}
-      <h3 class="title">Waiting for Driver</h3>
-      <div class="status-indicator">
-        <div class="pulse-dot" />
-        <span>Looking for a driver nearby…</span>
-      </div>
-      {#if ownRoute}
-        <p class="hint">{fmt(ownRoute.from)} → {fmt(ownRoute.to)}</p>
-      {/if}
-      <button class="btn danger" on:click={() => dispatch('cancel')}>
-        Cancel Request
-      </button>
-    {:else if record.status === 'matched'}
-      <h3 class="title">Driver Accepted!</h3>
-      <p class="message">A driver has accepted your ride — connected directly, peer-to-peer.</p>
-      {#if ownRoute}
-        <div class="route">
-          <div class="stop"><span class="label">Pickup</span><span class="coords">{fmt(ownRoute.from)}</span></div>
-          <div class="stop"><span class="label">Drop</span><span class="coords">{fmt(ownRoute.to)}</span></div>
-        </div>
-      {/if}
-      <div class="safety">
-        <p class="warning">
-          ⚠️ For your safety, keep a Dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
-        </p>
-        <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
-      </div>
-      <button class="btn primary" on:click={() => dispatch('done')}>Done</button>
-    {:else if record.status === 'expired'}
-      <h3 class="title">No Driver Found</h3>
-      <p class="message">Nobody accepted your ride in time.</p>
-      <button class="btn primary" on:click={() => dispatch('done')}>Done</button>
+{#if view}
+  <div class="live-overlay" transition:slide={{ duration: 250 }}>
+    {#if view.title}
+      <h3 class="title">{view.title}</h3>
     {/if}
-  {:else}
-    <!-- ═══ DRIVER ══════════════════════════════════════════════════ -->
-    {#if record.status === 'searching' && !record.offer}
-      <h3 class="title">Offering Rides</h3>
+    {#if view.message}
+      <p class="message">{view.message}</p>
+    {/if}
+    {#if view.indicator}
       <div class="status-indicator">
-        <div class="pulse-dot provider" />
-        <span>Listening for riders in your area…</span>
+        <div class="pulse-dot" class:provider={view.indicator.tone === 'driver'} />
+        <span>{view.indicator.text}</span>
       </div>
-      <button class="btn danger" on:click={() => dispatch('cancel')}>
-        Stop Offering
-      </button>
-    {:else if record.status === 'searching' && record.offer && record.awaitingConfirmation}
-      <h3 class="title">Offering Rides</h3>
-      <div class="status-indicator">
-        <div class="pulse-dot" />
-        <span>Confirming with rider…</span>
-      </div>
-    {:else if record.status === 'searching' && record.offer}
+    {/if}
+    {#if view.hint}
+      <p class="hint">{view.hint}</p>
+    {/if}
+
+    {#if view.card}
       <div class="match-card">
-        <h4>New Ride Request</h4>
-        {#if categoryLabel(record.offer.content?.categoryId)}
-          <p class="detail"><span class="label">Carrying</span> {categoryLabel(record.offer.content?.categoryId)}</p>
-        {/if}
-        {#if typeof record.offer.content?.description === 'string' && record.offer.content.description}
-          <p class="detail"><span class="label">Note</span> {record.offer.content.description}</p>
-        {/if}
-        {#if offerRoute}
-          <p class="detail"><span class="label">Pickup</span> {fmt(offerRoute.from)}</p>
-          <p class="detail"><span class="label">Drop</span> {fmt(offerRoute.to)}</p>
-        {/if}
+        <h4>{view.card.title}</h4>
+        {#each view.details as detail}
+          <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
+        {/each}
         <div class="actions">
-          <button class="btn danger" on:click={() => dispatch('reject')}>Decline</button>
-          <button class="btn primary" on:click={() => dispatch('accept')}>Accept</button>
+          {#each view.buttons as button}
+            <button class="btn {button.style}" on:click={() => dispatch(button.id)}>{button.label}</button>
+          {/each}
         </div>
       </div>
-    {:else if record.status === 'matched'}
-      <h3 class="title">Rider Matched!</h3>
-      <p class="message">Connected directly, peer-to-peer.</p>
-      {#if categoryLabel(record.offer?.content?.categoryId)}
-        <p class="detail"><span class="label">Carrying</span> {categoryLabel(record.offer?.content?.categoryId)}</p>
-      {/if}
-      {#if offerRoute}
+    {:else}
+      {#each view.details as detail}
+        <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
+      {/each}
+      {#if view.route}
         <div class="route">
-          <div class="stop"><span class="label">Pickup</span><span class="coords">{fmt(offerRoute.from)}</span></div>
-          <div class="stop"><span class="label">Drop</span><span class="coords">{fmt(offerRoute.to)}</span></div>
+          <div class="stop"><span class="label">Pickup</span><span class="coords">{view.route.pickup}</span></div>
+          <div class="stop"><span class="label">Drop</span><span class="coords">{view.route.drop}</span></div>
         </div>
       {/if}
-      <div class="safety">
-        <p class="warning">
-          ⚠️ For your safety, keep a Dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
-        </p>
-        <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
-      </div>
-      <button class="btn primary" on:click={() => dispatch('done')}>Done</button>
-    {:else if record.status === 'expired'}
-      <h3 class="title">No Riders Found</h3>
-      <button class="btn primary" on:click={() => dispatch('done')}>Done</button>
+      {#if view.safety}
+        <div class="safety">
+          <p class="warning">
+            ⚠️ For your safety, keep a Dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
+          </p>
+          <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
+        </div>
+      {/if}
+      {#each view.buttons as button}
+        <button class="btn {button.style}" on:click={() => dispatch(button.id)}>{button.label}</button>
+      {/each}
     {/if}
-  {/if}
-</div>
+  </div>
+{/if}
 
 <style>
   .live-overlay {

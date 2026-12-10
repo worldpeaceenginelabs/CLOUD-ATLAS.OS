@@ -1,0 +1,156 @@
+// What the LIVE overlay shows, decided in one pure function.
+//
+// liveView(record) → the texts, details and buttons of the current screen.
+//
+// LiveOverlay.svelte only draws what this returns; it decides nothing. So
+// every screen can be tested without an interface, and a new state of the
+// session is a new branch here and nowhere else.
+
+import { DOMAINS, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
+import type { LiveRecord } from '../orchestrator/appStore';
+
+export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done';
+
+export interface LiveButton {
+  id: LiveButtonId;
+  label: string;
+  style: 'primary' | 'danger';
+}
+
+export interface LiveView {
+  title: string | null;
+  message: string | null;
+  /** A pulsing dot with a line of text. */
+  indicator: { tone: 'rider' | 'driver' | 'busy'; text: string } | null;
+  /** One grey line, for example the route while searching. */
+  hint: string | null;
+  /** Pickup and drop as two rows. */
+  route: { pickup: string; drop: string } | null;
+  /** Labelled lines ("Carrying: …"). */
+  details: { label: string; value: string }[];
+  /** The ride request a driver decides on; its buttons sit inside the card. */
+  card: { title: string } | null;
+  /** The safety notes shown while a match stands. */
+  safety: boolean;
+  buttons: LiveButton[];
+}
+
+const CANCEL = (label: string): LiveButton => ({ id: 'cancel', label, style: 'danger' });
+const DONE: LiveButton = { id: 'done', label: 'Done', style: 'primary' };
+
+function findModel(modelId: string): ModelConfig | null {
+  for (const domain of DOMAINS) {
+    const found = domain.models.find((m) => m.id === modelId);
+    if (found) return found;
+  }
+  return null;
+}
+
+function asRoute(location: unknown) {
+  const loc = location as LocationValue | null | undefined;
+  return loc && loc.geometry === 'route' ? loc : null;
+}
+
+function fmt(coord: { latitude: number; longitude: number }): string {
+  return `${coord.latitude.toFixed(5)}, ${coord.longitude.toFixed(5)}`;
+}
+
+function categoryLabel(record: LiveRecord, categoryId: unknown): string | null {
+  const model = findModel(record.model);
+  // A rider's request always follows the 'search' schema, also when a driver reads it as an offer.
+  const schema = model ? detailsFor(model, 'search') : null;
+  if (typeof categoryId !== 'string' || !schema?.category) return null;
+  return schema.category.options.find((o) => o.id === categoryId)?.name ?? categoryId;
+}
+
+const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, safety: false, buttons: [] };
+
+const SAFETY = true;
+
+/** The screen for this record, or null if there is nothing to show. */
+export function liveView(record: LiveRecord): LiveView | null {
+  if (record.role === 'requester') {
+    const own = asRoute(record.content?.location);
+    const route = own ? { pickup: fmt(own.from), drop: fmt(own.to) } : null;
+
+    switch (record.status) {
+      case 'searching':
+        return {
+          ...EMPTY,
+          title: 'Waiting for Driver',
+          indicator: { tone: 'rider', text: 'Looking for a driver nearby…' },
+          hint: route ? `${route.pickup} → ${route.drop}` : null,
+          buttons: [CANCEL('Cancel Request')],
+        };
+      case 'matched':
+        return {
+          ...EMPTY,
+          title: 'Driver Accepted!',
+          message: 'A driver has accepted your ride — connected directly, peer-to-peer.',
+          route,
+          safety: SAFETY,
+          buttons: [DONE],
+        };
+      case 'expired':
+        return { ...EMPTY, title: 'No Driver Found', message: 'Nobody accepted your ride in time.', buttons: [DONE] };
+      default:
+        return null;
+    }
+  }
+
+  const offered = asRoute(record.offer?.content?.location);
+  const offeredRoute = offered ? { pickup: fmt(offered.from), drop: fmt(offered.to) } : null;
+  const carrying = categoryLabel(record, record.offer?.content?.categoryId);
+
+  switch (record.status) {
+    case 'searching': {
+      if (!record.offer) {
+        return {
+          ...EMPTY,
+          title: 'Offering Rides',
+          indicator: { tone: 'driver', text: 'Listening for riders in your area…' },
+          buttons: [CANCEL('Stop Offering')],
+        };
+      }
+
+      if (record.awaitingConfirmation) {
+        return { ...EMPTY, title: 'Offering Rides', indicator: { tone: 'busy', text: 'Confirming with rider…' } };
+      }
+
+      const details: LiveView['details'] = [];
+      if (carrying) details.push({ label: 'Carrying', value: carrying });
+      const note = record.offer.content?.description;
+      if (typeof note === 'string' && note) details.push({ label: 'Note', value: note });
+      if (offeredRoute) {
+        details.push({ label: 'Pickup', value: offeredRoute.pickup }, { label: 'Drop', value: offeredRoute.drop });
+      }
+
+      return {
+        ...EMPTY,
+        card: { title: 'New Ride Request' },
+        details,
+        buttons: [
+          { id: 'reject', label: 'Decline', style: 'danger' },
+          { id: 'accept', label: 'Accept', style: 'primary' },
+        ],
+      };
+    }
+
+    case 'matched':
+      return {
+        ...EMPTY,
+        title: 'Rider Matched!',
+        message: 'Connected directly, peer-to-peer.',
+        details: carrying ? [{ label: 'Carrying', value: carrying }] : [],
+        route: offeredRoute,
+        safety: SAFETY,
+        buttons: [DONE],
+      };
+
+    case 'expired':
+      return { ...EMPTY, title: 'No Riders Found', buttons: [DONE] };
+
+    default:
+      return null;
+  }
+}

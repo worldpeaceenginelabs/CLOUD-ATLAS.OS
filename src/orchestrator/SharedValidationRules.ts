@@ -393,9 +393,25 @@ export function tombstoneExpiration(entityKind: number, createdAt: number): numb
   return createdAt + days * 86400;
 }
 
-/** Exact expiration of a LIVE claim or a LIVE message. */
+/** Exact expiration of a LIVE claim. */
 export function liveExpiration(createdAt: number): number {
   return createdAt + LIVE_TTL_SECS;
+}
+
+/**
+ * All LIVE messages in one table: the sender and the pipeline both read the
+ * lifetime from here, so the two can never disagree. A new message type is
+ * one more row.
+ */
+export const LIVE_MESSAGES = {
+  accept: { lifetimeSecs: LIVE_TTL_SECS, from: 'provider' },
+} as const;
+
+export type LiveMessageType = keyof typeof LIVE_MESSAGES;
+
+/** Exact expiration of a LIVE message of this type. */
+export function liveMessageExpiration(type: LiveMessageType, createdAt: number): number {
+  return createdAt + LIVE_MESSAGES[type].lifetimeSecs;
 }
 
 export interface ReferenceTimestamp {
@@ -577,6 +593,17 @@ function checkFixedExpiration(event: NostrEvent, expected: number): Verdict<numb
 
   if (expiresAt === null) return violation('expiration tag is missing or malformed');
   if (expiresAt !== expected) return violation('expiration is not created_at plus the lifetime of this kind');
+
+  return pass(expiresAt);
+}
+
+function checkDmExpiration(event: NostrEvent): Verdict<number> {
+  const expiresAt = expirationOf(event);
+
+  if (expiresAt === null) return violation('expiration tag is missing or malformed');
+
+  const known = Object.values(LIVE_MESSAGES).some((m) => event.created_at + m.lifetimeSecs === expiresAt);
+  if (!known) return violation('expiration is not created_at plus the lifetime of any LIVE message');
 
   return pass(expiresAt);
 }
@@ -827,7 +854,8 @@ function validateDm(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
 
   if (event.content === '') return violation('message content is empty');
 
-  const expiration = checkFixedExpiration(event, liveExpiration(event.created_at));
+  // The type is inside the encrypted content, so the lifetime can only be checked against the ones the table knows.
+  const expiration = checkDmExpiration(event);
   if (expiration.ok === false) return expiration;
 
   if (expiration.value + EXPIRED_LIVE_GRACE_SECS < ctx.nowSecs) return drop('message is already expired');

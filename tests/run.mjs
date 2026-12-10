@@ -5,17 +5,23 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const out = join(mkdtempSync(join(tmpdir(), 'caos-tests-')), 'time.test.mjs');
+const dir = mkdtempSync(join(tmpdir(), 'caos-tests-'));
+const entries = ['tests/time.test.ts', 'tests/sim/live.sim.test.ts', 'tests/liveView.test.ts'];
+const outs = [];
 
-await build({
-  entryPoints: ['tests/time.test.ts'],
-  outfile: out,
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  external: ['node:*'],
-  define: { 'import.meta.dirname': JSON.stringify(new URL('.', import.meta.url).pathname) },
-  logLevel: 'error',
-});
+for (const entry of entries) {
+  const outfile = join(dir, entry.split('/').pop().replace(/\.ts$/, '.mjs'));
+  await build({
+    entryPoints: [entry],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    external: ['node:*'],
+    define: { 'import.meta.dirname': JSON.stringify(new URL('.', import.meta.url).pathname) },
+    logLevel: 'error',
+  });
+  outs.push(outfile);
+}
 
-process.exit(spawnSync(process.execPath, ['--test', out], { stdio: 'inherit' }).status ?? 1);
+process.exit(spawnSync(process.execPath, ['--test', ...outs], { stdio: 'inherit' }).status ?? 1);

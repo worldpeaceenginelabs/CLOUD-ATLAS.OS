@@ -60,7 +60,22 @@
     type NostrFilter,
     type SubscriptionHandle,
   } from './nostr';
-  import { encode, cells3x3, cells5x5, cellsInParent } from './orchestrator/geohash';
+  import { encode } from './orchestrator/geohash';
+  import {
+    initLive,
+    stepLive,
+    toLiveRecord,
+    claimBody,
+    claimTags,
+    counterTagOf,
+    nextDeadline,
+    LIVE_G6_PRECISION,
+    type LiveState,
+    type LiveInput,
+    type LiveAction,
+    type ClaimPurpose,
+    type OutboxEntry,
+  } from './orchestrator/liveMatch';
   import {
     getModelPolicy,
     ABSOLUTE_MAX_VALIDITY_DAYS,
@@ -71,6 +86,7 @@
     MISSION_KIND,
     MISSION_TTL_DAYS,
     liveExpiration,
+    liveMessageExpiration,
     listingExpiration,
     missionExpiration,
     remainingSlots,
@@ -127,14 +143,6 @@
   import ListingResultList from './listing/ListingResultList.svelte';
 
   // ─── Tuning constants (orchestrator's own policy, not infrastructure) ──
-
-  const LIVE_G6_PRECISION = 6;
-  /** Heartbeat fires this many seconds before the current claim would expire. */
-  const LIVE_HEARTBEAT_LEAD_SECS = 20;
-  const LIVE_EXPAND_EMPTY_INTERVAL_MS = 15_000;
-  const LIVE_EXPAND_NOMATCH_INTERVAL_MS = 20_000;
-  /** 0=start cell, 1=3×3, 2=4×4, 3=parent-prefix block — see orchestrator-prompt.md §2.4. */
-  const LIVE_MAX_EXPAND_LEVEL = 3;
 
   const LISTING_SEARCH_PRECISION_INITIAL = 5;
   const LISTING_QUERY_TIMEOUT_MS = 15_000;
@@ -314,9 +322,7 @@
 
     activeWorkflowToken = null;
 
-    if (liveSession) {
-      cancelActiveLiveSession();
-    }
+    cancelActiveLiveSession();
 
     // A listing search keeps whatever it has loaded so far: its list stays
     // open and shows the partial result, the person can retry from there.
@@ -336,44 +342,6 @@
 
   // ─── LIVE session state — at most one active at a time (§11) ───────
 
-  interface LiveSessionInternal {
-    role: 'requester' | 'provider';
-    model: string;
-    dTag: string;
-    content: Record<string, any>;
-    location: { latitude: number; longitude: number };
-    geohash: string;
-    expandLevel: 0 | 1 | 2 | 3;
-    expiresAt: number;
-    status: 'searching' | 'matched' | 'expired' | 'cancelled';
-    peerPubkey?: string;
-    discoverySub?: SubscriptionHandle;
-    dmSub?: SubscriptionHandle;
-    /** Logical dedup of discovered counterpart claims, keyed by author pubkey. */
-    seenCounterpartAuthors: Set<string>;
-    /**
-     * Driver (provider) side only — Rider (requester) sessions never
-     * populate these, so a requester's own toLiveRecord() always exposes
-     * offer: null and can never leak driver-only candidate/offer state
-     * into the rider's UI.
-     *
-     * Discovered riders are presented one at a time for an explicit
-     * Accept/Reject decision (see acceptLiveOffer/rejectLiveOffer) —
-     * never auto-accepted. `candidateQueue` holds riders discovered while
-     * another one is already being decided on or already accepted-and-
-     * awaiting-confirmation; `currentOffer` is the one currently up for
-     * decision.
-     */
-    candidateQueue: { pubkey: string; requestId: string; content: any }[];
-    currentOffer: { pubkey: string; requestId: string; content: any } | null;
-    /** True right after Accept is clicked, until we learn whether we won the race against any other driver who also accepted the same rider. */
-    awaitingConfirmation: boolean;
-    heartbeatTimer?: ReturnType<typeof setTimeout>;
-    expandTimer?: ReturnType<typeof setInterval>;
-    finalGraceTimer?: ReturnType<typeof setTimeout>;
-  }
-
-  let liveSession: LiveSessionInternal | null = null;
 
   // ─── LISTING: local cache + the active search ──────────────────────
   //
@@ -854,19 +822,28 @@
     return null;
   }
 
-  function isCoordinate(
-    value: unknown,
-  ): value is { latitude: number; longitude: number } {
-    return (
-      !!value &&
-      typeof (value as any).latitude === 'number' &&
-      typeof (value as any).longitude === 'number'
-    );
+  // ═══════════════════════════════════════════════════════════════════
+  // LIVE mode (§2): the decisions live in orchestrator/liveMatch.ts.
+  // Here only: feed inputs in, carry actions out.
+  // ═══════════════════════════════════════════════════════════════════
+
+  /**
+   * The one timer and the subscriptions of the running LIVE session. The timer
+   * only wakes the machine up for its nearest deadline; the deadlines
+   * themselves live in the machine's state.
+   */
+  interface LiveRuntime {
+    timer?: ReturnType<typeof setTimeout>;
+    discoverySub?: SubscriptionHandle;
+    dmSub?: SubscriptionHandle;
   }
 
-  // ═══════════════════════════════════════════════════════════════════
-  // LIVE mode (§2)
-  // ═══════════════════════════════════════════════════════════════════
+  let liveState: LiveState | null = null;
+  let liveRuntime: LiveRuntime = {};
+
+  function dTagOf(event: NostrEvent): string | undefined {
+    return event.tags.find((t) => t[0] === 'd')?.[1];
+  }
 
   async function startLiveSession(
     role: 'requester' | 'provider',
@@ -875,595 +852,207 @@
   ) {
     if (!client) return;
 
-    const rawLocation = content.location as LocationValue | undefined;
-
-    // A route (pickup + drop-off) is a single unit — the geohash below
-    // is derived from `from` alone (discovery only needs a starting
-    // point to bucket by), but that must never stand in for `to`: the
-    // full route is what gets published (publishLiveClaim spreads
-    // `session.content`, `location` included, into the event body
-    // verbatim) and what the driver's UI/globe rendering needs later.
-    // Fail here rather than silently publishing (or letting a driver
-    // accept) a ride with a missing drop-off.
-    if (
-      rawLocation?.geometry === 'route' &&
-      (!isCoordinate(rawLocation.from) || !isCoordinate(rawLocation.to))
-    ) {
-      setError('LIVE ride requests require a complete pickup and drop-off.');
-      return;
-    }
-
-    const location = extractStartCoordinate(rawLocation);
-
-    if (!location) {
-      setError('LIVE requires a location.');
-      return;
-    }
-
-    const geohash = encode(
-      location.latitude,
-      location.longitude,
-      LIVE_G6_PRECISION,
-    );
-
-    const dTag = `live-${role}-${crypto.randomUUID()}`;
-
-    const session: LiveSessionInternal = {
+    const started = initLive({
       role,
       model,
-      dTag,
       content,
-      location,
-      geohash,
-      expandLevel: 0,
-      expiresAt: 0,
-      status: 'searching',
-      seenCounterpartAuthors: new Set(),
-      candidateQueue: [],
-      currentOffer: null,
-      awaitingConfirmation: false,
-    };
+      ownPubkey: client.pubkey,
+      dTag: `live-${role}-${crypto.randomUUID()}`,
+    });
 
-    liveSession = session;
-
-    appStore.update((s) => ({
-      ...s,
-      live: toLiveRecord(session),
-    }));
-
-    const published = await publishLiveClaim(session);
-
-    if (liveSession !== session) return;
-
-    if (!published) {
-      endLiveSession(session, 'expired');
+    if ('error' in started) {
+      setError(started.error);
       return;
     }
 
-    scheduleLiveHeartbeat(session);
-    startLiveDiscovery(session);
-    startLiveExpansionTimer(session);
-
-    if (role === 'requester') {
-      startLiveDmListener(session);
-    }
+    clearTimeout(liveRuntime.timer);
+    liveState = started.state;
+    liveRuntime = {};
+    runLiveActions(started.state.dTag, started.actions);
   }
 
-  async function publishLiveClaim(
-    session: LiveSessionInternal,
-  ): Promise<boolean> {
-    if (!client) return false;
-
-    const now = await publishTime();
-    if (now === null) return false;
-
-    const createdAt = Math.max(now, (liveLastCreatedAt.get(session.dTag) ?? 0) + 1);
-    liveLastCreatedAt.set(session.dTag, createdAt);
-
-    const expiresAt = liveExpiration(createdAt);
-
-    const counterKind =
-      session.role === 'requester' ? 'need' : 'offer';
-
-    const body = JSON.stringify({
-      ...session.content,
-      status: session.status,
-      winnerPubkey: session.peerPubkey ?? null,
-    });
-
-    const result = await client.publishReplaceableWithVerify({
-      dTag: session.dTag,
-      kind: LIVE_KIND,
-      tags: [
-        ['t', `${counterKind}-${session.model}`],
-        ['g', session.geohash],
-        ['expiration', String(expiresAt)],
-      ],
-      content: body,
-      createdAt,
-      verifyFilter: {
-        kinds: [LIVE_KIND],
-        authors: [client.pubkey],
-        '#d': [session.dTag],
-      },
-      query: {
-        timeoutMs: 8000,
-        retries: 1,
-      },
-    });
-
-    if (result.status === 'failed') return false;
-
-    session.expiresAt = expiresAt;
-    return true;
+  /** Feeds one input to the machine. Inputs of a session that is gone or replaced are dropped. */
+  function feedLive(dTag: string, input: LiveInput, now?: number) {
+    if (!liveState || liveState.dTag !== dTag) return;
+    const step = stepLive(liveState, input, now ?? nowSecs());
+    liveState = step.state;
+    runLiveActions(dTag, step.actions);
+    armLiveTimer();
   }
 
-  function scheduleLiveHeartbeat(session: LiveSessionInternal) {
-    const now = nowSecs();
+  /** Wakes the machine at its nearest deadline: one timer, replaced after every step, never stacked. */
+  function armLiveTimer() {
+    clearTimeout(liveRuntime.timer);
+    liveRuntime.timer = undefined;
+    if (!liveState) return;
 
-    const delayMs = Math.max(
-      1000,
-      (session.expiresAt - LIVE_HEARTBEAT_LEAD_SECS - now) * 1000,
-    );
+    const next = nextDeadline(liveState);
+    if (next === null) return;
 
-    session.heartbeatTimer = setTimeout(async () => {
-      if (
-        liveSession !== session ||
-        session.status !== 'searching'
-      ) {
+    const dTag = liveState.dTag;
+    // Never sooner than 250 ms: a timer that fires a hair early must not spin.
+    const delayMs = Math.max(250, (next - nowSecs()) * 1000);
+    liveRuntime.timer = setTimeout(() => void liveTick(dTag), delayMs);
+  }
+
+  /** The timer fired: the time is asked for afresh (never taken from a stopwatch that may have stood still) and the machine looks at its deadlines. */
+  async function liveTick(dTag: string) {
+    const now = await requireNow();
+    if (!liveState || liveState.dTag !== dTag) return;
+
+    if (now === null) feedLive(dTag, { type: 'clockLost' });
+    else feedLive(dTag, { type: 'tick' }, now);
+  }
+
+  function runLiveActions(dTag: string, actions: LiveAction[]) {
+    for (const action of actions) runLiveAction(dTag, action);
+  }
+
+  function syncLiveStore() {
+    if (!liveState) return;
+    const record = toLiveRecord(liveState);
+    appStore.update((s) => ({ ...s, live: record }));
+  }
+
+  function runLiveAction(dTag: string, action: LiveAction) {
+    switch (action.type) {
+      case 'syncStore':
+        syncLiveStore();
         return;
-      }
 
-      const ok = await publishLiveClaim(session);
-
-      if (liveSession !== session) return;
-
-      if (!ok) {
-        endLiveSession(session, 'expired');
+      case 'publishClaim':
+        void publishLiveClaim(dTag, action.purpose);
         return;
-      }
 
-      scheduleLiveHeartbeat(session);
-    }, delayMs);
-  }
-
-  function startLiveDiscovery(session: LiveSessionInternal) {
-    if (!client) return;
-
-    const counterTag =
-      `${session.role === 'requester' ? 'offer' : 'need'}-${session.model}`;
-
-    const filter = buildFilter({
-      kinds: [LIVE_KIND],
-      tags: {
-        t: [counterTag],
-        g: [session.geohash],
-      },
-    });
-
-    session.discoverySub = client.subscribe(
-      `live-disc-${session.dTag}`,
-      filter,
-      (raw, relay) => {
-        void ingestRaw([{ raw, relay, source: 'subscription' }], {
-          live: ({ event }) => handleLiveCandidate(session, event),
+      case 'startDiscovery': {
+        if (!client || !liveState) return;
+        const filter = buildFilter({
+          kinds: [LIVE_KIND],
+          tags: { t: [counterTagOf(liveState)], g: [liveState.geohash] },
         });
-      },
-    );
-  }
-
-  function dTagOf(event: NostrEvent): string | undefined {
-    return event.tags.find((t) => t[0] === 'd')?.[1];
-  }
-
-  function handleLiveCandidate(
-    session: LiveSessionInternal,
-    event: NostrEvent,
-  ) {
-    if (
-      liveSession !== session ||
-      session.status !== 'searching'
-    ) {
-      return;
-    }
-
-    let body: any;
-
-    try {
-      body = JSON.parse(event.content);
-    } catch {
-      return;
-    }
-
-    // The one moment this matters: the very first counterpart either
-    // side ever sees. From here on seenCounterpartAuthors only grows, so
-    // this can only be true once per session — restarting the timer here
-    // (not just branching inside a timer that's been running since
-    // session start) is what makes "wait the full no-match cadence"
-    // actually count from the moment there's something to wait on.
-    const isFirstSighting = session.seenCounterpartAuthors.size === 0;
-    session.seenCounterpartAuthors.add(event.pubkey);
-    if (isFirstSighting) {
-      restartLiveExpansionTimer(session, LIVE_EXPAND_NOMATCH_INTERVAL_MS);
-    }
-
-    // Rider side: this function DOES get called for driver claims too —
-    // the rider's own discoverySub is subscribed to offer-<model> events
-    // (see startLiveDiscovery's counterTag), that's exactly how
-    // seenCounterpartAuthors (above) gets populated for a rider: raw
-    // "how many drivers are out there" presence, used only by the
-    // expansion timers. It never goes further than that — never inspects
-    // an individual driver claim's identity/content, never learns who
-    // specifically has (or hasn't) looked at its request. A rider only
-    // ever finds out about an actual match via startLiveDmListener's
-    // "accept" DM, handled separately.
-    if (session.role === 'requester') {
-      return;
-    }
-
-    // ── Driver (provider) side ──────────────────────────────────────
-    if (body?.status === 'matched') {
-      // A rider we'd discovered (queued, currently offered, or already
-      // accepted-and-awaiting-confirmation) has republished as matched.
-      if (body?.winnerPubkey === client?.pubkey) {
-        // We won the race for this rider.
-        session.peerPubkey = event.pubkey;
-        endLiveSession(session, 'matched');
-      } else {
-        // Some other driver won it first — an internal matching outcome,
-        // never surfaced to the rider. Drop it from our queue/offer (if
-        // present) and move on to the next candidate, if any.
-        dropLiveCandidate(session, event.pubkey);
-      }
-      return;
-    }
-
-    // A rider's active request always carries status:'searching' (see
-    // publishLiveClaim — it publishes session.status verbatim, and
-    // 'searching' is the only non-terminal value LiveSessionInternal.status
-    // has). Anything else here is a terminal republish we don't otherwise
-    // recognize — ignore it rather than treat it as a fresh candidate.
-    if (body?.status && body.status !== 'searching') return;
-
-    // Ignore duplicate re-announcements of a rider we already know about
-    // (e.g. their own heartbeat republish) — not a new candidate.
-    if (session.currentOffer?.pubkey === event.pubkey) return;
-    if (session.candidateQueue.some((c) => c.pubkey === event.pubkey)) return;
-
-    const requestId = dTagOf(event);
-    if (!requestId) return;
-
-    const candidateLocation = body?.location as LocationValue | undefined;
-    if (
-      candidateLocation?.geometry === 'route' &&
-      (!isCoordinate(candidateLocation.from) || !isCoordinate(candidateLocation.to))
-    ) {
-      // Malformed/incomplete route — never present this as an offer.
-      return;
-    }
-
-    const candidate = { pubkey: event.pubkey, requestId, content: body };
-
-    if (session.currentOffer || session.awaitingConfirmation) {
-      // Already deciding on (or awaiting confirmation for) another
-      // rider — this one waits its turn, FCFS.
-      session.candidateQueue.push(candidate);
-      return;
-    }
-
-    session.currentOffer = candidate;
-    syncLiveStore(session);
-  }
-
-  /** Removes a rider from the driver's queue/current offer once it's known to be no longer viable (either because another driver won it, or — future-proofing — any other reason a candidate stops being valid). If it was the one currently up for decision, the next queued candidate (if any) takes its place. Purely local bookkeeping — never sends anything to the rider. */
-  function dropLiveCandidate(session: LiveSessionInternal, pubkey: string) {
-    session.candidateQueue = session.candidateQueue.filter((c) => c.pubkey !== pubkey);
-
-    if (session.currentOffer?.pubkey === pubkey) {
-      session.currentOffer = null;
-      session.awaitingConfirmation = false;
-      advanceLiveQueue(session);
-    }
-  }
-
-  /** Driver clicks Accept on the currently offered rider — sends the same "accept" DM the old auto-accept path used to send to everyone, but now only for the one candidate a human actually chose. */
-  function acceptLiveOffer() {
-    const session = liveSession;
-
-    if (
-      !session ||
-      session.role !== 'provider' ||
-      !session.currentOffer ||
-      session.awaitingConfirmation
-    ) {
-      return;
-    }
-
-    const offer = session.currentOffer;
-    session.awaitingConfirmation = true;
-    syncLiveStore(session);
-
-    void (async () => {
-      const createdAt = await publishTime();
-
-      if (createdAt === null || !client) {
-        // Without a checked time nothing is sent; the driver can accept again.
-        session.awaitingConfirmation = false;
-        syncLiveStore(session);
+        liveRuntime.discoverySub = client.subscribe(`live-disc-${dTag}`, filter, (raw, relay) => {
+          void ingestRaw([{ raw, relay, source: 'subscription' }], {
+            live: ({ event }) =>
+              feedLive(dTag, {
+                type: 'counterpartClaim',
+                pubkey: event.pubkey,
+                requestId: dTagOf(event),
+                content: event.content,
+              }),
+          });
+        });
         return;
       }
 
-      client.sendEncrypted(
-        offer.pubkey,
-        JSON.stringify({
-          type: 'accept',
-          requestId: offer.requestId,
-        }),
+      case 'startDmListener': {
+        if (!client) return;
+        // Two minutes back from the validated time: absorbs clock skew between the two phones.
+        const filter = buildFilter({
+          kinds: [DEFAULT_ENCRYPTED_KIND],
+          tags: { p: [client.pubkey] },
+          since: nowSecs() - 120,
+        });
+        liveRuntime.dmSub = client.subscribe(`live-dm-${dTag}`, filter, (raw, relay) => {
+          void ingestRaw([{ raw, relay, source: 'subscription' }], {
+            message: ({ event, message }) =>
+              feedLive(dTag, {
+                type: 'dmAccept',
+                sender: event.pubkey,
+                messageType: message.type,
+                requestId: message.requestId,
+              }),
+          });
+        });
+        return;
+      }
+
+      case 'updateDiscovery':
+        liveRuntime.discoverySub?.update(
+          buildFilter({ kinds: [LIVE_KIND], tags: { t: [action.counterTag], g: action.cells } }),
+        );
+        return;
+
+      case 'closeSubs':
+        liveRuntime.discoverySub?.close();
+        liveRuntime.dmSub?.close();
+        return;
+
+      case 'send':
+        void sendLiveMessage(dTag, action.entry);
+        return;
+
+      case 'finishWorkflow':
+        if (liveState) endWorkflow({ live: toLiveRecord(liveState) });
+        return;
+
+      case 'discard':
+        liveState = null;
+        appStore.update((s) => ({ ...s, live: null }));
+        return;
+    }
+  }
+
+  /** Publishes the session's claim. Body and tags are built from the state as it is AFTER the time check. */
+  async function publishLiveClaim(dTag: string, purpose: ClaimPurpose) {
+    const result = await (async (): Promise<{ ok: boolean; expiresAt: number }> => {
+      if (!client) return { ok: false, expiresAt: 0 };
+
+      const now = await publishTime();
+      if (now === null) return { ok: false, expiresAt: 0 };
+      if (!liveState || liveState.dTag !== dTag) return { ok: false, expiresAt: 0 };
+
+      const createdAt = Math.max(now, (liveLastCreatedAt.get(dTag) ?? 0) + 1);
+      liveLastCreatedAt.set(dTag, createdAt);
+      const expiresAt = liveExpiration(createdAt);
+
+      const published = await client.publishReplaceableWithVerify({
+        dTag,
+        kind: LIVE_KIND,
+        tags: claimTags(liveState, expiresAt),
+        content: claimBody(liveState),
         createdAt,
-        [['expiration', String(liveExpiration(createdAt))]],
-      );
+        verifyFilter: { kinds: [LIVE_KIND], authors: [client.pubkey], '#d': [dTag] },
+        query: { timeoutMs: 8000, retries: 1 },
+      });
+
+      return { ok: published.status !== 'failed', expiresAt };
     })();
+
+    feedLive(dTag, { type: 'claimResult', purpose, ok: result.ok, expiresAt: result.expiresAt });
   }
 
-  /** Driver clicks Decline on the currently offered rider — a purely local matching step (§ spec: never an event shown to the rider). Immediately presents the next queued rider, if any. */
-  function rejectLiveOffer() {
-    const session = liveSession;
+  /** Sends one entry of the machine's outbox and reports back. */
+  async function sendLiveMessage(dTag: string, entry: OutboxEntry) {
+    const createdAt = await publishTime();
 
-    if (
-      !session ||
-      session.role !== 'provider' ||
-      !session.currentOffer ||
-      session.awaitingConfirmation
-    ) {
+    if (createdAt === null || !client) {
+      // Without a checked time nothing is sent.
+      feedLive(dTag, { type: 'sendResult', id: entry.id, ok: false });
       return;
     }
 
-    session.currentOffer = null;
-    advanceLiveQueue(session);
+    client.sendEncrypted(entry.to, JSON.stringify({ type: entry.type, requestId: entry.requestId }), createdAt, [
+      ['expiration', String(liveMessageExpiration(entry.type, createdAt))],
+    ]);
+
+    // heutiges Verhalten, wird in Schritt 1 geändert: sending is fire and forget, so "sent" counts as delivered.
+    feedLive(dTag, { type: 'sendResult', id: entry.id, ok: true });
   }
 
-  function advanceLiveQueue(session: LiveSessionInternal) {
-    session.currentOffer = session.candidateQueue.shift() ?? null;
-    syncLiveStore(session);
+  function acceptLiveOffer() {
+    if (liveState) feedLive(liveState.dTag, { type: 'userAccept' });
   }
 
-  /** Pushes the current session state into the Store — the one place toLiveRecord() is actually applied, so every driver/rider-facing update (new offer, queue advance, confirmation flag) goes through the same projection. */
-  function syncLiveStore(session: LiveSessionInternal) {
-    if (liveSession !== session) return;
-
-    appStore.update((s) => ({
-      ...s,
-      live: toLiveRecord(session),
-    }));
-  }
-
-  function startLiveDmListener(session: LiveSessionInternal) {
-    if (!client) return;
-
-    // Two minutes back from the validated time: absorbs clock skew between the two phones.
-    const since = nowSecs() - 120;
-
-    const filter = buildFilter({
-      kinds: [DEFAULT_ENCRYPTED_KIND],
-      tags: { p: [client.pubkey] },
-      since,
-    });
-
-    session.dmSub = client.subscribe(
-      `live-dm-${session.dTag}`,
-      filter,
-      (raw, relay) => {
-        void ingestRaw([{ raw, relay, source: 'subscription' }], {
-          message: ({ event, message }) => {
-            if (liveSession !== session || session.status !== 'searching') return;
-            if (message.type !== 'accept' || message.requestId !== session.dTag) return;
-
-            session.peerPubkey = event.pubkey;
-            confirmLiveMatch(session);
-          },
-        });
-      },
-    );
-  }
-
-  async function confirmLiveMatch(session: LiveSessionInternal) {
-    session.status = 'matched';
-
-    clearLiveTimers(session);
-    session.discoverySub?.close();
-    session.dmSub?.close();
-
-    await publishLiveClaim(session);
-
-    if (liveSession === session) {
-      endWorkflow({
-        live: toLiveRecord(session),
-      });
-    }
-  }
-
-  /**
-   * Starts (or restarts) the expansion timer at the given cadence,
-   * replacing whatever was ticking before. This — not just branching on
-   * seenCounterpartAuthors.size inside a fixed-period timer — is what
-   * makes the "how long to wait before widening" period actually start
-   * counting from the moment that matters, rather than from session
-   * start. Called once at session start (empty cadence) and exactly once
-   * more, from handleLiveCandidate, the instant the first counterpart is
-   * seen (no-match cadence) — see the isFirstSighting check there.
-   */
-  function restartLiveExpansionTimer(
-    session: LiveSessionInternal,
-    intervalMs: number,
-  ) {
-    if (session.expandTimer) {
-      clearInterval(session.expandTimer);
-    }
-
-    session.expandTimer = setInterval(() => {
-      if (liveSession !== session || session.status !== 'searching') return;
-      tickExpansion(session);
-    }, intervalMs);
-  }
-
-  function startLiveExpansionTimer(session: LiveSessionInternal) {
-    restartLiveExpansionTimer(session, LIVE_EXPAND_EMPTY_INTERVAL_MS);
-  }
-
-  function tickExpansion(session: LiveSessionInternal) {
-    if (session.expandLevel >= LIVE_MAX_EXPAND_LEVEL) return;
-    expandLiveScope(session);
-  }
-
-  function expandLiveScope(session: LiveSessionInternal) {
-    session.expandLevel =
-      (session.expandLevel + 1) as 1 | 2 | 3;
-
-    const cells =
-      session.expandLevel === 1
-        ? cells3x3(session.geohash)
-        : session.expandLevel === 2
-          ? cells5x5(session.geohash)
-          : cellsInParent(session.geohash);
-
-    const counterTag =
-      `${session.role === 'requester' ? 'offer' : 'need'}-${session.model}`;
-
-    session.discoverySub?.update(
-      buildFilter({
-        kinds: [LIVE_KIND],
-        tags: {
-          t: [counterTag],
-          g: cells,
-        },
-      }),
-    );
-
-    if (session.expandLevel >= LIVE_MAX_EXPAND_LEVEL) {
-      if (session.expandTimer) {
-        clearInterval(session.expandTimer);
-      }
-
-      session.expandTimer = undefined;
-
-      session.finalGraceTimer = setTimeout(() => {
-        if (
-          liveSession === session &&
-          session.status === 'searching'
-        ) {
-          endLiveSession(session, 'expired');
-        }
-      }, LIVE_EXPAND_NOMATCH_INTERVAL_MS);
-    }
-  }
-
-  function clearLiveTimers(session: LiveSessionInternal) {
-    if (session.heartbeatTimer) {
-      clearTimeout(session.heartbeatTimer);
-    }
-
-    if (session.expandTimer) {
-      clearInterval(session.expandTimer);
-    }
-
-    if (session.finalGraceTimer) {
-      clearTimeout(session.finalGraceTimer);
-    }
-  }
-
-  function endLiveSession(
-    session: LiveSessionInternal,
-    finalStatus: 'matched' | 'expired' | 'cancelled',
-  ) {
-    if (liveSession !== session) return;
-
-    session.status = finalStatus;
-
-    // The queue and the "awaiting a decision" flag stop mattering once
-    // the session is over either way. currentOffer is different: on a
-    // won match, it *is* the matched ride (pickup/drop, category,
-    // description) — the driver's matched UI reads it from there, so it
-    // must survive past this point. Only expired/cancelled sessions
-    // clear it too (there's no ride to show).
-    session.candidateQueue = [];
-    session.awaitingConfirmation = false;
-    if (finalStatus !== 'matched') {
-      session.currentOffer = null;
-    }
-
-    clearLiveTimers(session);
-    session.discoverySub?.close();
-    session.dmSub?.close();
-
-    endWorkflow({
-      live: toLiveRecord(session),
-    });
+  function rejectLiveOffer() {
+    if (liveState) feedLive(liveState.dTag, { type: 'userReject' });
   }
 
   function cancelActiveLiveSession() {
-    if (!liveSession) return;
-
-    const session = liveSession;
-
-    clearLiveTimers(session);
-    session.discoverySub?.close();
-    session.dmSub?.close();
-
-    liveSession = null;
-
-    appStore.update((s) => ({
-      ...s,
-      live: null,
-    }));
+    if (liveState) feedLive(liveState.dTag, { type: 'cancel' });
   }
 
-  /**
-   * Dismisses a session that has already reached a terminal status
-   * (matched or expired) — the "Done" button on the matched/expired UI.
-   * Different from cancelActiveLiveSession: that one stops a session
-   * that's still running (searching); this one just clears one that's
-   * already finished, since endLiveSession() itself never nulls out
-   * `liveSession`/`live` — a finished session stays visible until the
-   * person dismisses it. No-op while a session is still 'searching', so
-   * it can never be used to cut a running one short.
-   */
   function clearLiveSession() {
-    if (!liveSession || liveSession.status === 'searching') return;
-
-    liveSession = null;
-
-    appStore.update((s) => ({
-      ...s,
-      live: null,
-    }));
-  }
-
-  function toLiveRecord(
-    session: LiveSessionInternal,
-  ): LiveRecord {
-    return {
-      kind: 'live',
-      id: session.dTag,
-      role: session.role,
-      model: session.model,
-      status: session.status,
-      peerPubkey: session.peerPubkey,
-      location: session.location,
-      content: session.content,
-      // Driver-only, and only ever non-null on a provider session (a
-      // requester's session never touches currentOffer) — this can never
-      // surface as rider-facing UI state, by construction rather than by
-      // convention at the call site.
-      offer:
-        session.role === 'provider' && session.currentOffer
-          ? {
-              requestId: session.currentOffer.requestId,
-              content: session.currentOffer.content,
-            }
-          : null,
-      awaitingConfirmation:
-        session.role === 'provider' ? session.awaitingConfirmation : false,
-    };
+    if (liveState) feedLive(liveState.dTag, { type: 'dismiss' });
   }
 
   // ═══════════════════════════════════════════════════════════════════

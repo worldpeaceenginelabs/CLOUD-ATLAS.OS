@@ -1,0 +1,90 @@
+// LIVE matching: the entry point of the two pure machines.
+//
+// stepLive(state, input, now) → { state, actions }
+//
+// A rider and a driver follow different rules, so each has a machine of its
+// own (liveRider.ts, liveDriver.ts); what they share is in liveCore.ts. This
+// file starts a session and hands every input to the machine of the role.
+//
+// No timers, no relay, no clock, no randomness in here: the Orchestrator
+// feeds every happening in (with the current time `now`, unix seconds) and
+// carries out the returned actions in order.
+//
+// What is written down here is TODAY's behaviour, flaws included.
+// Places that later steps change on purpose are marked "heutiges Verhalten".
+
+import type { LocationValue } from '../hexmenu/domains';
+import { encode } from './geohash';
+import {
+  LIVE_G6_PRECISION,
+  LIVE_EXPAND_EMPTY_INTERVAL_SECS,
+  type DriverState,
+  type LiveInput,
+  type LiveState,
+  type LiveStep,
+  type RiderState,
+} from './liveCore';
+import { stepRider } from './liveRider';
+import { stepDriver } from './liveDriver';
+
+export * from './liveCore';
+
+function isCoordinate(v: unknown): v is { latitude: number; longitude: number } {
+  return !!v && typeof (v as any).latitude === 'number' && typeof (v as any).longitude === 'number';
+}
+
+function startCoordinate(
+  location: LocationValue | null | undefined,
+): { latitude: number; longitude: number } | null {
+  if (!location) return null;
+  if (location.geometry === 'point') return location.point;
+  if (location.geometry === 'route') return location.from;
+  return null;
+}
+
+export function initLive(args: {
+  role: 'requester' | 'provider';
+  model: string;
+  content: Record<string, any>;
+  ownPubkey: string;
+  dTag: string;
+}): { error: string } | LiveStep {
+  const raw = args.content.location as LocationValue | undefined;
+
+  // A route is one unit: the geohash comes from `from` alone, but a
+  // missing drop-off must never be published or offered to a driver.
+  if (raw?.geometry === 'route' && (!isCoordinate(raw.from) || !isCoordinate(raw.to))) {
+    return { error: 'LIVE ride requests require a complete pickup and drop-off.' };
+  }
+
+  const location = startCoordinate(raw);
+  if (!location) return { error: 'LIVE requires a location.' };
+
+  const base = {
+    ownPubkey: args.ownPubkey,
+    model: args.model,
+    dTag: args.dTag,
+    content: args.content,
+    location,
+    geohash: encode(location.latitude, location.longitude, LIVE_G6_PRECISION),
+    expandLevel: 0 as const,
+    expandEverySecs: LIVE_EXPAND_EMPTY_INTERVAL_SECS,
+    expiresAt: 0,
+    status: 'searching' as const,
+    seen: [],
+    deadlines: {},
+    outbox: [],
+    outboxSeq: 0,
+  };
+
+  const state: LiveState =
+    args.role === 'requester'
+      ? ({ ...base, role: 'requester' } satisfies RiderState)
+      : ({ ...base, role: 'provider', candidateQueue: [], currentOffer: null, awaitingConfirmation: false } satisfies DriverState);
+
+  return { state, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'start' }] };
+}
+
+export function stepLive(state: LiveState, input: LiveInput, now: number): LiveStep {
+  return state.role === 'requester' ? stepRider(state, input, now) : stepDriver(state, input, now);
+}
