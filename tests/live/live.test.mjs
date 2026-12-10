@@ -1,5 +1,5 @@
 // The LIVE flow end to end: the real Orchestrator.svelte in several processes against a test relay.
-// Tests marked KNOWN FLAW pin down today's behaviour that the later fixes (points 1, 2, 11) change on purpose.
+// Tests marked KNOWN RISK pin down what the design accepts on purpose.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setup, sleep, RIDER_CONTENT, DRIVER_CONTENT } from './harness.mjs';
@@ -34,6 +34,8 @@ test('happy path: rider searches, driver offers and accepts, both end matched', 
     assert.equal(driver.live.peerPubkey, riderKey);
     assert.equal(driver.live.offer.requestId, rider.live.id, 'the matched ride stays visible to the driver');
     assert.ok(driver.states.some((st) => st.live?.awaitingConfirmation === true), 'the driver passed through "awaiting confirmation"');
+    assert.ok(rider.states.some((st) => st.live?.status === 'confirming'), 'the rider passed through "confirming"');
+    assert.equal(JSON.parse(claims(relay, 'need-')[0].content).winnerOfferId, driver.live.id, 'the claim names the driver\'s offer');
     assert.equal(rider.states.at(-1).inFlight, false);
     assert.equal(driver.states.at(-1).inFlight, false);
     assert.equal(JSON.parse(claims(relay, 'need-')[0].content).status, 'matched');
@@ -75,7 +77,7 @@ test('two drivers accept the same rider: the first wins, the other drops back to
   } finally { close(); }
 });
 
-test('KNOWN FLAW (point 11): the rider cancels, the driver keeps showing the request', async () => {
+test('the rider cancels: the driver drops the request at once (point 11)', async () => {
   const { peers: [rider, driver], close } = await setup(['rider', 'driver']);
   try {
     rider.submit('search', RIDER_CONTENT);
@@ -85,14 +87,14 @@ test('KNOWN FLAW (point 11): the rider cancels, the driver keeps showing the req
 
     rider.click(null);
     await rider.waitFor((p) => p.live === null, 'rider session gone');
-    await sleep(1500);
-    assert.ok(driver.live.offer, 'today the driver is not told and still offers the cancelled request');
+    await driver.waitFor((p) => p.live && p.live.offer === null, 'the driver no longer offers the cancelled request');
+    assert.equal(driver.live.status, 'searching');
   } finally { close(); }
 });
 
 import { stranger } from './harness.mjs';
 
-test('KNOWN FLAW (point 1): a stranger\'s claim "matched, winner = driver" makes the driver matched without ever accepting', async () => {
+test('a stranger\'s claim "matched, winner = driver" does not match the driver (point 1)', async () => {
   const { relay, peers: [driver], close } = await setup(['driver']);
   try {
     driver.submit('offer', DRIVER_CONTENT);
@@ -102,24 +104,46 @@ test('KNOWN FLAW (point 1): a stranger\'s claim "matched, winner = driver" makes
     const cell = mine.tags.find((t) => t[0] === 'g')[1];
 
     const fake = stranger(relay.port);
-    await fake.claim({ d: 'live-requester-fake', t: 'need-ridehailing', g: cell, body: { status: 'matched', winnerPubkey: driverKey, location: RIDER_CONTENT.location } });
+    await fake.claim({ d: 'live-requester-fake', t: 'need-ridehailing', g: cell, body: { status: 'matched', winnerPubkey: driverKey, winnerOfferId: mine.tags.find((t) => t[0] === 'd')[1], location: RIDER_CONTENT.location } });
 
-    await driver.waitFor((p) => p.live?.status === 'matched', 'driver falsely matched');
-    assert.equal(driver.live.peerPubkey, fake.pubkey);
+    await sleep(2000);
+    assert.equal(driver.live.status, 'searching');
+    assert.equal(driver.live.offer, null);
+    const aborts = [...relay.events.values()].filter((e) => e.kind === 14 && e.tags.some((t) => t[0] === 'p' && t[1] === fake.pubkey));
+    assert.equal(aborts.length, 1, 'the driver answered with one neutral abort');
   } finally { close(); }
 });
 
-test('KNOWN FLAW (point 2): a stranger\'s accept message takes over the rider\'s request', async () => {
+test('a stranger\'s accept without a current offer does not take over the rider\'s request (point 2)', async () => {
   const { relay, peers: [rider], close } = await setup(['rider']);
   try {
+    rider.timings({ offerCheckSecs: 2 });
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
     const riderKey = (await claimOnRelay(relay, 'need-')).pubkey;
 
     const fake = stranger(relay.port);
-    await fake.dm({ to: riderKey, body: { type: 'accept', requestId: rider.live.id } });
+    await fake.dm({ to: riderKey, body: { type: 'accept', requestId: rider.live.id, offerId: 'live-provider-fake' } });
 
-    await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched with a stranger');
+    await sleep(4000);
+    assert.equal(rider.live.status, 'searching');
+    assert.equal(rider.live.peerPubkey, undefined);
+  } finally { close(); }
+});
+
+test('KNOWN RISK: somebody with a valid offer who accepts and then never shows up is a match for the rider', async () => {
+  const { relay, peers: [rider], close } = await setup(['rider']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    const mine = await claimOnRelay(relay, 'need-');
+    const cell = mine.tags.find((t) => t[0] === 'g')[1];
+
+    const fake = stranger(relay.port);
+    await fake.claim({ d: 'live-provider-fake', t: 'offer-ridehailing', g: cell, body: { status: 'searching', location: DRIVER_CONTENT.location } });
+    await fake.dm({ to: mine.pubkey, body: { type: 'accept', requestId: rider.live.id, offerId: 'live-provider-fake' } });
+
+    await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched');
     assert.equal(rider.live.peerPubkey, fake.pubkey);
   } finally { close(); }
 });
@@ -165,5 +189,72 @@ test('an accept message that is lost: after the wait the driver can accept again
     relay.faults.handle = () => 'ok';
     driver.click('Accept');
     await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched on the second try');
+  } finally { close(); }
+});
+
+// ─── Step 3: disturbances of the handshake ───
+
+const isMatchedClaim = (e) => e.kind === 30079 && e.content.includes('"status":"matched"');
+
+test('`matched` is lost for a while: the rider shows "confirming" until relays confirmed it, then both match', async () => {
+  const { relay, peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+
+    const until = Date.now() + 3500;
+    relay.faults.handle = (_url, e) => (isMatchedClaim(e) && Date.now() < until ? 'drop' : 'ok');
+    driver.click('Accept');
+
+    await rider.waitFor((p) => p.live?.status === 'confirming', 'rider confirming');
+    assert.equal(driver.live.status, 'searching');
+    await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched after the retry', 12000);
+    await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched');
+  } finally { close(); }
+});
+
+test('`matched` never comes through: driver lets go, rider is back to searching with a notice', async () => {
+  const { relay, peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    rider.timings({ attemptSecs: 4 });
+    driver.timings({ acceptWaitSecs: 3 });
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+
+    relay.faults.handle = (_url, e) => (isMatchedClaim(e) ? 'drop' : 'ok');
+    driver.click('Accept');
+
+    await driver.waitFor((p) => p.live?.awaitingConfirmation === false && p.states.some((st) => st.live?.awaitingConfirmation === true), 'driver let go', 9000);
+    await rider.waitFor((p) => p.live?.status === 'searching' && p.live?.notice === 'handshake_failed', 'rider back to searching', 9000);
+    assert.ok(driver.live.offer, 'the rider stays offered');
+
+    relay.faults.handle = () => 'ok';
+    driver.timings({ acceptWaitSecs: 30 });
+    rider.timings({ attemptSecs: 30 });
+    driver.click('Accept');
+    await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched on the second attempt', 9000);
+    await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched');
+  } finally { close(); }
+});
+
+test('the rider cancels while confirming: the driver is released and drops the request', async () => {
+  const { relay, peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+
+    relay.faults.handle = (_url, e) => (isMatchedClaim(e) ? 'drop' : 'ok');
+    driver.click('Accept');
+    await rider.waitFor((p) => p.live?.status === 'confirming', 'rider confirming');
+
+    rider.click(null);
+    await rider.waitFor((p) => p.live === null, 'rider session gone');
+    await driver.waitFor((p) => p.live && p.live.offer === null && p.live.awaitingConfirmation === false, 'driver released and request dropped', 9000);
   } finally { close(); }
 });

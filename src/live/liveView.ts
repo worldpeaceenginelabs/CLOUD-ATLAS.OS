@@ -30,6 +30,8 @@ export interface LiveView {
   details: { label: string; value: string }[];
   /** The ride request a driver decides on; its buttons sit inside the card. */
   card: { title: string } | null;
+  /** Why the session is where it is, when that is worth telling. */
+  notice: string | null;
   /** The safety notes shown while a match stands. */
   safety: boolean;
   buttons: LiveButton[];
@@ -63,9 +65,16 @@ function categoryLabel(record: LiveRecord, categoryId: unknown): string | null {
   return schema.category.options.find((o) => o.id === categoryId)?.name ?? categoryId;
 }
 
-const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, safety: false, buttons: [] };
+const NOTICES: Record<string, string> = {
+  handshake_failed: 'The match did not work out. We keep searching.',
+  driver_withdrew: 'The driver withdrew. We keep searching.',
+};
+
+const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, notice: null, safety: false, buttons: [] };
 
 const SAFETY = true;
+
+const noticeOf = (record: LiveRecord): string | null => (record.notice ? (NOTICES[record.notice] ?? null) : null);
 
 /** The screen for this record, or null if there is nothing to show. */
 export function liveView(record: LiveRecord): LiveView | null {
@@ -80,6 +89,14 @@ export function liveView(record: LiveRecord): LiveView | null {
           title: 'Waiting for Driver',
           indicator: { tone: 'rider', text: 'Looking for a driver nearby…' },
           hint: route ? `${route.pickup} → ${route.drop}` : null,
+          notice: noticeOf(record),
+          buttons: [CANCEL('Cancel Request')],
+        };
+      case 'confirming':
+        return {
+          ...EMPTY,
+          title: 'Waiting for Driver',
+          indicator: { tone: 'busy', text: 'Confirming the match…' },
           buttons: [CANCEL('Cancel Request')],
         };
       case 'matched':

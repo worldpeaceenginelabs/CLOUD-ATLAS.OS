@@ -11,10 +11,26 @@
 // carried out from there, until it has been delivered, given up, or its
 // lifetime is over. The state is complete in itself: nothing the machine
 // still has to do lives anywhere else.
+//
+// THE HANDSHAKE (what rider and driver do, in this order):
+//   1. The driver says yes: an `accept` message that names the driver's offer.
+//      He shows "waiting" and gives up after `acceptWaitSecs`.
+//   2. The rider's client checks that the sender really has a current offer
+//      with that id, takes one accept at a time, and publishes its claim as
+//      `matched` with the driver and the offer id as winner. The rider shows
+//      "confirming". Once at least two relays confirmed that claim, he shows
+//      the match. If that does not work within `attemptSecs` he goes back to
+//      searching and tells the driver with a neutral `abort`.
+//   3. The driver sees the `matched` claim, checks that it names him, his
+//      offer and the rider he is waiting for, and shows the match.
+// The last message is the rider's. A driver who has given up in the meantime
+// answers a late `matched` with a neutral `abort`; the rider goes back to
+// searching. Every attempt has a number; the result of an older attempt is
+// thrown away.
 
 import type { LiveRecord } from './appStore';
 import { cells3x3, cells5x5, cellsInParent } from './geohash';
-import { LIVE_MESSAGES, type LiveMessageType } from './SharedValidationRules';
+import { LIVE_MESSAGES, type LiveAbortKind, type LiveDmMessage, type LiveMessageType } from './SharedValidationRules';
 
 export const LIVE_HEARTBEAT_LEAD_SECS = 20;
 export const LIVE_EXPAND_EMPTY_INTERVAL_SECS = 15;
@@ -23,10 +39,38 @@ export const LIVE_MAX_EXPAND_LEVEL = 3;
 export const LIVE_G6_PRECISION = 6;
 /** Pause between two tries to send one message. */
 export const LIVE_OUTBOX_RETRY_SECS = 5;
-/** Tries per message. 1 = the message is sent once and, if that fails, given up. */
+/** Tries per message unless said otherwise. 1 = sent once and, if that fails, given up. */
 export const LIVE_OUTBOX_MAX_ATTEMPTS = 1;
+/** Tries for an abort message: it is cheap and the other side should learn of it. */
+export const LIVE_ABORT_MAX_ATTEMPTS = 3;
+/** Accepts a rider keeps waiting for their turn. */
+export const LIVE_ACCEPT_QUEUE_MAX = 8;
+/** Accept events a rider remembers having dealt with. */
+export const LIVE_HANDLED_MAX = 200;
 
-export type LiveStatus = 'searching' | 'matched' | 'expired' | 'cancelled';
+/**
+ * The waiting times of the handshake. A development tool may shorten them for
+ * a test (setLiveTimings); the app never does.
+ */
+export const liveTimings = {
+  /** The driver waits this long for the rider's `matched`. */
+  acceptWaitSecs: 30,
+  /** The rider tries this long to get `matched` confirmed by two relays. */
+  attemptSecs: 30,
+  /** The rider waits this long to learn about an offer he does not know yet. */
+  offerCheckSecs: 10,
+  /** Pause before the rider publishes `matched` again. */
+  matchRetrySecs: 2,
+};
+
+export function setLiveTimings(values: Partial<typeof liveTimings>): void {
+  Object.assign(liveTimings, values);
+}
+
+export type LiveStatus = 'searching' | 'confirming' | 'matched' | 'expired' | 'cancelled';
+
+/** Why a session is where it is, when that is worth telling. The view turns the code into a text. */
+export type LiveNoticeCode = 'handshake_failed' | 'driver_withdrew';
 
 export interface LiveCandidate {
   pubkey: string;
@@ -40,6 +84,10 @@ export interface OutboxEntry {
   type: LiveMessageType;
   to: string;
   requestId: string;
+  /** The d tag of the driver's offer the message is about. */
+  offerId: string;
+  /** Only for `abort`. */
+  kind?: LiveAbortKind;
   attempts: number;
   maxAttempts: number;
   /** When the next try is due. null while a send is running. */
@@ -55,6 +103,46 @@ export interface Deadlines {
   expandAt?: number;
   /** The search has run out of areas: without a match the session ends. */
   graceAt?: number;
+  /** Rider: the handshake with one driver has taken too long. */
+  attemptAt?: number;
+  /** Rider: `matched` is published once more. */
+  matchRetryAt?: number;
+  /** Driver: nobody has confirmed the accept in time. */
+  acceptAt?: number;
+}
+
+/** The latest claim of a driver as a rider has seen it. */
+export interface KnownOffer {
+  offerId: string;
+  expiresAt: number;
+  status: string;
+}
+
+/** An accept message waiting for its turn at the rider. */
+export interface AcceptEntry {
+  sender: string;
+  offerId: string;
+  eventId: string;
+  /** The accept message itself expires then. */
+  expiresAt: number;
+  /** Set while the rider waits to learn about the sender's offer: until then. */
+  checkUntil?: number;
+}
+
+/** The handshake a rider is in, or has been in last. */
+export interface RiderAttempt {
+  n: number;
+  driver: string;
+  offerId: string;
+}
+
+/** The accept a driver is waiting to have confirmed. */
+export interface DriverAccepting {
+  n: number;
+  rider: string;
+  requestId: string;
+  /** When the accept was made: an abort created before that belongs to an earlier handshake. */
+  since: number;
 }
 
 interface LiveBase {
@@ -72,6 +160,9 @@ interface LiveBase {
   peerPubkey?: string;
   /** Authors of counterpart claims seen so far (only grows). */
   seen: string[];
+  notice: LiveNoticeCode | null;
+  /** Number of the last handshake attempt (rider: confirming a driver; driver: waiting for a rider). */
+  attemptSeq: number;
   deadlines: Deadlines;
   outbox: OutboxEntry[];
   outboxSeq: number;
@@ -79,6 +170,12 @@ interface LiveBase {
 
 export interface RiderState extends LiveBase {
   role: 'requester';
+  /** The latest claim of every driver seen, by pubkey. */
+  offers: Record<string, KnownOffer>;
+  acceptQueue: AcceptEntry[];
+  /** Ids of the accept events dealt with. */
+  handled: string[];
+  attempt: RiderAttempt | null;
 }
 
 export interface DriverState extends LiveBase {
@@ -86,20 +183,23 @@ export interface DriverState extends LiveBase {
   candidateQueue: LiveCandidate[];
   currentOffer: LiveCandidate | null;
   awaitingConfirmation: boolean;
+  accepting: DriverAccepting | null;
+  /** `pubkey/dTag` of the riders who got a neutral abort already. */
+  abortsSent: string[];
 }
 
 export type LiveState = RiderState | DriverState;
 
-export type ClaimPurpose = 'start' | 'heartbeat' | 'confirm';
+export type ClaimPurpose = 'start' | 'heartbeat' | 'match' | 'revert';
 
 export type LiveInput =
-  | { type: 'claimResult'; purpose: ClaimPurpose; ok: boolean; expiresAt: number }
+  | { type: 'claimResult'; purpose: ClaimPurpose; ok: boolean; expiresAt: number; attempt?: number }
   /** Time has passed: the machine looks at its deadlines. */
   | { type: 'tick' }
   /** A tick was due, but there is no validated time. */
   | { type: 'clockLost' }
-  | { type: 'counterpartClaim'; pubkey: string; requestId: string | undefined; content: string }
-  | { type: 'dmAccept'; sender: string; messageType: unknown; requestId: unknown }
+  | { type: 'counterpartClaim'; pubkey: string; requestId: string | undefined; content: string; expiresAt: number }
+  | { type: 'dm'; sender: string; eventId: string; createdAt: number; expiresAt: number; message: LiveDmMessage }
   | { type: 'userAccept' }
   | { type: 'userReject' }
   | { type: 'sendResult'; id: string; ok: boolean }
@@ -109,13 +209,22 @@ export type LiveInput =
 export type LiveAction =
   | { type: 'syncStore' }
   /** The executor builds body and tags from the CURRENT state after its own await (claimBody / claimTags). */
-  | { type: 'publishClaim'; purpose: ClaimPurpose }
+  | { type: 'publishClaim'; purpose: ClaimPurpose; attempt?: number }
+  /** The last claim of a session that is going away: body and tags are complete, no state is read. */
+  | { type: 'publishFinal'; dTag: string; t: string; g: string; body: string }
+  /** A message sent for a session that is going away. */
+  | { type: 'sendFinal'; to: string; requestId: string; offerId: string; kind: LiveAbortKind }
   | { type: 'startDiscovery' }
   | { type: 'startDmListener' }
   | { type: 'updateDiscovery'; counterTag: string; cells: string[] }
+  /** Ask the relays for this driver's offer; the answer comes back as a `counterpartClaim`. */
+  | { type: 'fetchOffer'; pubkey: string; offerId: string }
+  | { type: 'closeDiscovery' }
   | { type: 'closeSubs' }
   /** Send this outbox entry and report back with `sendResult`. */
   | { type: 'send'; entry: OutboxEntry }
+  /** The workflow (busy, abortable) starts again: a match that did not hold put the rider back to searching. */
+  | { type: 'beginWorkflow' }
   | { type: 'finishWorkflow' }
   | { type: 'discard' };
 
@@ -132,11 +241,13 @@ export const counterTagOf = (s: Pick<LiveState, 'role' | 'model'>): string =>
 export const ownTagOf = (s: Pick<LiveState, 'role' | 'model'>): string =>
   `${s.role === 'requester' ? 'need' : 'offer'}-${s.model}`;
 
+/** The body of the own claim. `confirming` is published as `matched`: that is what tells the driver. */
 export function claimBody(s: LiveState): string {
   return JSON.stringify({
     ...s.content,
-    status: s.status,
+    status: s.status === 'confirming' ? 'matched' : s.status,
     winnerPubkey: s.peerPubkey ?? null,
+    winnerOfferId: s.role === 'requester' ? (s.attempt?.offerId ?? null) : null,
   });
 }
 
@@ -161,18 +272,26 @@ export function toLiveRecord(s: LiveState): LiveRecord {
     // Driver-only: a requester never has a current offer.
     offer: s.role === 'provider' && s.currentOffer ? { requestId: s.currentOffer.requestId, content: s.currentOffer.content } : null,
     awaitingConfirmation: s.role === 'provider' ? s.awaitingConfirmation : false,
+    notice: s.notice,
   };
 }
 
 /** The earliest point in time at which the machine wants to be woken up, or null if it wants nothing. */
 export function nextDeadline(s: LiveState): number | null {
+  const d = s.deadlines;
   const times: number[] = [];
-  for (const t of [s.deadlines.heartbeatAt, s.deadlines.expandAt, s.deadlines.graceAt]) {
+  for (const t of [d.heartbeatAt, d.expandAt, d.graceAt, d.attemptAt, d.matchRetryAt, d.acceptAt]) {
     if (t !== undefined) times.push(t);
   }
   for (const e of s.outbox) {
     times.push(e.expiresAt);
     if (e.nextAt !== null) times.push(e.nextAt);
+  }
+  if (s.role === 'requester') {
+    for (const e of s.acceptQueue) {
+      times.push(e.expiresAt);
+      if (e.checkUntil !== undefined) times.push(e.checkUntil);
+    }
   }
   return times.length === 0 ? null : Math.min(...times);
 }
@@ -195,25 +314,39 @@ export function endSession(state: LiveState, finalStatus: 'matched' | 'expired' 
           ...common,
           candidateQueue: [],
           awaitingConfirmation: false,
+          accepting: null,
           // On a won match the current offer IS the matched ride and stays.
           currentOffer: finalStatus === 'matched' ? state.currentOffer : null,
         }
-      : { ...state, ...common };
+      : { ...state, ...common, acceptQueue: [] };
 
-  return { state: next, actions: [{ type: 'closeSubs' }, { type: 'finishWorkflow' }] };
+  // A match keeps listening for messages; everything else is over.
+  const stop: LiveAction = finalStatus === 'matched' ? { type: 'closeDiscovery' } : { type: 'closeSubs' };
+  return { state: next, actions: [stop, { type: 'finishWorkflow' }] };
+}
+
+/** The last claim of a session that is going away: "withdrawn", so nobody keeps offering or looking for it. */
+export function finalClaim(state: LiveState): LiveAction {
+  return {
+    type: 'publishFinal',
+    dTag: state.dTag,
+    t: ownTagOf(state),
+    g: state.geohash,
+    body: JSON.stringify({ ...state.content, status: 'cancelled', winnerPubkey: null, winnerOfferId: null }),
+  };
 }
 
 /** Puts a message into the outbox and sends it for the first time. */
 export function queueMessage(
   state: LiveState,
-  message: { type: LiveMessageType; to: string; requestId: string },
+  message: { type: LiveMessageType; to: string; requestId: string; offerId: string; kind?: LiveAbortKind },
   now: number,
 ): { state: LiveState; action: LiveAction } {
   const entry: OutboxEntry = {
     id: `m${state.outboxSeq}`,
     ...message,
     attempts: 1,
-    maxAttempts: LIVE_OUTBOX_MAX_ATTEMPTS,
+    maxAttempts: message.type === 'abort' ? LIVE_ABORT_MAX_ATTEMPTS : LIVE_OUTBOX_MAX_ATTEMPTS,
     nextAt: null,
     expiresAt: now + LIVE_MESSAGES[message.type].lifetimeSecs,
   };
@@ -233,9 +366,19 @@ export function noteSighting(state: LiveState, pubkey: string, now: number): Liv
 
   if (first) {
     s = { ...s, expandEverySecs: LIVE_EXPAND_NOMATCH_INTERVAL_SECS };
-    if (s.expandLevel < LIVE_MAX_EXPAND_LEVEL) s = { ...s, deadlines: { ...s.deadlines, expandAt: now + LIVE_EXPAND_NOMATCH_INTERVAL_SECS } };
+    if (s.status === 'searching' && s.expandLevel < LIVE_MAX_EXPAND_LEVEL) {
+      s = { ...s, deadlines: { ...s.deadlines, expandAt: now + LIVE_EXPAND_NOMATCH_INTERVAL_SECS } };
+    }
   }
   return s;
+}
+
+/** The search area grows again / the end of the search is counted down again after the handshake stood still. */
+export function resumeSearch(state: LiveState, now: number): LiveState {
+  const deadlines: Deadlines = { ...state.deadlines };
+  if (state.expandLevel >= LIVE_MAX_EXPAND_LEVEL) deadlines.graceAt = now + LIVE_EXPAND_NOMATCH_INTERVAL_SECS;
+  else deadlines.expandAt = now + state.expandEverySecs;
+  return { ...state, deadlines };
 }
 
 function expand(state: LiveState, now: number): LiveStep {
@@ -257,9 +400,12 @@ function expand(state: LiveState, now: number): LiveStep {
   };
 }
 
-/** What a machine does when a message could not be delivered after all. */
+/** What a machine does beyond the common rules. */
 export interface LiveHooks {
+  /** A message could not be delivered after all. */
   gaveUp(state: LiveState, entry: OutboxEntry): LiveStep;
+  /** The role's own deadlines. Runs after the common ones, on the state they left. */
+  tick(state: LiveState, now: number): LiveStep;
 }
 
 function withEntryGone(state: LiveState, id: string): LiveState {
@@ -300,16 +446,15 @@ function onTick(state: LiveState, now: number, hooks: LiveHooks): LiveStep {
     }
   }
 
-  return { state: s, actions };
+  const own = hooks.tick(s, now);
+  return { state: own.state, actions: [...actions, ...own.actions] };
 }
 
 /** Everything the two machines handle in the same way. */
 export function stepShared(state: LiveState, input: LiveInput, now: number, hooks: LiveHooks): LiveStep {
   switch (input.type) {
     case 'claimResult': {
-      if (input.purpose === 'confirm') return { state, actions: [{ type: 'finishWorkflow' }] };
-
-      // heutiges Verhalten: a failed heartbeat ends the session as expired, even if it was matched meanwhile.
+      // heutiges Verhalten, wird in Schritt 2 geändert: a failed claim ends the session as expired.
       if (!input.ok) return endSession(state, 'expired');
 
       const deadlines: Deadlines = { ...state.deadlines };
@@ -319,7 +464,7 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
         deadlines.expandAt = now + LIVE_EXPAND_EMPTY_INTERVAL_SECS;
         return {
           state: { ...state, expiresAt: input.expiresAt, expandEverySecs: LIVE_EXPAND_EMPTY_INTERVAL_SECS, deadlines },
-          actions: [{ type: 'startDiscovery' }],
+          actions: [{ type: 'startDiscovery' }, { type: 'startDmListener' }],
         };
       }
       return { state: { ...state, expiresAt: input.expiresAt, deadlines }, actions: [] };
@@ -344,11 +489,8 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
       return { state: { ...state, outbox: state.outbox.map((e) => (e.id === entry.id ? waiting : e)) }, actions: [] };
     }
 
-    case 'cancel':
-      return { state, actions: [{ type: 'closeSubs' }, { type: 'discard' }] };
-
     case 'dismiss':
-      if (state.status === 'searching') return none(state);
+      if (state.status === 'searching' || state.status === 'confirming') return none(state);
       return { state, actions: [{ type: 'discard' }] };
 
     default:

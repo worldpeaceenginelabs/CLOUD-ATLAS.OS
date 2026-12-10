@@ -72,6 +72,8 @@ export function initLive(args: {
     expiresAt: 0,
     status: 'searching' as const,
     seen: [],
+    notice: null,
+    attemptSeq: 0,
     deadlines: {},
     outbox: [],
     outboxSeq: 0,
@@ -79,8 +81,8 @@ export function initLive(args: {
 
   const state: LiveState =
     args.role === 'requester'
-      ? ({ ...base, role: 'requester' } satisfies RiderState)
-      : ({ ...base, role: 'provider', candidateQueue: [], currentOffer: null, awaitingConfirmation: false } satisfies DriverState);
+      ? ({ ...base, role: 'requester', offers: {}, acceptQueue: [], handled: [], attempt: null } satisfies RiderState)
+      : ({ ...base, role: 'provider', candidateQueue: [], currentOffer: null, awaitingConfirmation: false, accepting: null, abortsSent: [] } satisfies DriverState);
 
   return { state, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'start' }] };
 }

@@ -44,6 +44,9 @@
     {#if view.hint}
       <p class="hint">{view.hint}</p>
     {/if}
+    {#if view.notice}
+      <p class="notice">{view.notice}</p>
+    {/if}
 
     {#if view.card}
       <div class="match-card">
@@ -123,6 +126,11 @@
   .hint {
     margin: 0 0 0.8em;
     color: rgba(255, 255, 255, 0.75);
+  }
+
+  .notice {
+    margin: 0 0 0.8em;
+    color: #ffd27a;
   }
 
   .status-indicator {

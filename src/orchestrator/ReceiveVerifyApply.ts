@@ -80,6 +80,7 @@ import {
   parseEventShape,
   startCoordinateOf,
   validateDmPlaintext,
+  type LiveDmMessage,
   validateEvent,
   type ActiveEntities,
   type RuleContext,
@@ -134,7 +135,7 @@ export type IngestResult =
   /** A LIVE claim that passed. Not persisted. */
   | { status: 'live'; event: NostrEvent; claim: ValidatedLive }
   /** A LIVE message that passed, decrypted. Not persisted. */
-  | { status: 'message'; event: NostrEvent; message: { type: string; requestId: string } }
+  | { status: 'message'; event: NostrEvent; message: LiveDmMessage }
   /** Already held. For a listing or mission: the record that is stored. */
   | { status: 'known'; entity?: ListingRecord | MissionRecord }
   /** An older version than the one held, or retired by a tombstone. */
@@ -804,7 +805,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     if (verdict.ok === false) return { result: await reject(event.pubkey, verdict), closes: true };
 
     const validated = verdict.value;
-    let message: { type: string; requestId: string } | null = null;
+    let message: LiveDmMessage | null = null;
 
     if (validated.type === 'dm') {
       const parsed = validateDmPlaintext(plaintext as string);
@@ -827,7 +828,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   async function persist(
     event: NostrEvent,
     validated: Validated,
-    message: { type: string; requestId: string } | null,
+    message: LiveDmMessage | null,
   ): Promise<Outcome> {
     switch (validated.type) {
       case 'live':
@@ -836,7 +837,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
       case 'dm':
         rememberSeen(event.id);
-        return { result: { status: 'message', event, message: message as { type: string; requestId: string } }, closes: true };
+        return { result: { status: 'message', event, message: message as LiveDmMessage }, closes: true };
 
       case 'tombstone':
         return persistTombstone(event, validated);

@@ -404,7 +404,10 @@ export function liveExpiration(createdAt: number): number {
  * one more row.
  */
 export const LIVE_MESSAGES = {
+  /** A driver says yes to a rider's request. */
   accept: { lifetimeSecs: LIVE_TTL_SECS, from: 'provider' },
+  /** One side withdraws from a handshake or a match; `kind` says whether a person did it or the technique failed. */
+  abort: { lifetimeSecs: LIVE_TTL_SECS, from: 'either' },
 } as const;
 
 export type LiveMessageType = keyof typeof LIVE_MESSAGES;
@@ -863,18 +866,42 @@ function validateDm(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   return pass({ type: 'dm', recipient, expiresAt: expiration.value });
 }
 
+export type LiveAbortKind = 'person' | 'technical';
+
+/** What a LIVE message says once decrypted. `offerId` is the d tag of the driver's offer the message is about. */
+export interface LiveDmMessage {
+  type: string;
+  requestId: string;
+  offerId?: string;
+  kind?: LiveAbortKind;
+}
+
 /**
- * Judges the decrypted content of a LIVE message: what the LIVE flow sends,
- * a JSON object with a string `type` and a string `requestId`.
+ * Judges the decrypted content of a LIVE message: a JSON object with a
+ * string `type` and a string `requestId`. `accept` and `abort` also name the
+ * offer (`offerId`), an `abort` says what caused it (`kind`). Other types are
+ * handed on as they are; the receiver ignores what it does not know.
  */
-export function validateDmPlaintext(plaintext: string): Verdict<{ type: string; requestId: string }> {
+export function validateDmPlaintext(plaintext: string): Verdict<LiveDmMessage> {
   const body = parseJsonObject(plaintext);
 
   if (!body || typeof body.type !== 'string' || typeof body.requestId !== 'string') {
     return violation('message content is not a LIVE message');
   }
 
-  return pass({ type: body.type, requestId: body.requestId });
+  const message: LiveDmMessage = { type: body.type, requestId: body.requestId };
+
+  if (body.type === 'accept' || body.type === 'abort') {
+    if (typeof body.offerId !== 'string') return violation(`${body.type} message does not name the offer`);
+    message.offerId = body.offerId;
+  }
+
+  if (body.type === 'abort') {
+    if (body.kind !== 'person' && body.kind !== 'technical') return violation('abort message has no valid kind');
+    message.kind = body.kind;
+  }
+
+  return pass(message);
 }
 
 // ═══════════════════════════════════════════════════════════════════════

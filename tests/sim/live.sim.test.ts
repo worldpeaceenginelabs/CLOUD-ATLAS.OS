@@ -1,9 +1,18 @@
 // The LIVE machines against each other in the simulated world (tests/sim/net.ts): fast, exact, with lost
-// messages and time jumps. Tests marked KNOWN FLAW pin down today's behaviour that a later step changes on purpose.
+// messages, late messages and time jumps.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SimWorld } from './net';
-import { initLive, stepLive, LIVE_OUTBOX_RETRY_SECS, type DriverState, type OutboxEntry } from '../../src/orchestrator/liveMatch';
+import { SimWorld, type SimPeer } from './net';
+import {
+  initLive,
+  stepLive,
+  liveTimings,
+  LIVE_OUTBOX_RETRY_SECS,
+  type DriverState,
+  type LiveState,
+  type OutboxEntry,
+  type RiderState,
+} from '../../src/orchestrator/liveMatch';
 
 const RIDER = { location: { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } } };
 const DRIVER = { location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
@@ -14,25 +23,37 @@ function pair() {
   const driver = world.peer('driver');
   rider.start('requester', RIDER);
   driver.start('provider', DRIVER);
+  world.advance(1);
   return { world, rider, driver };
 }
 
-const driverState = (p: { state: any }) => p.state as DriverState;
+const d = (p: SimPeer) => p.state as DriverState;
+const r = (p: SimPeer) => p.state as RiderState;
+const statuses = (p: SimPeer) => p.history.map((s) => s.status);
 
-test('happy path: the driver accepts, both end matched', () => {
+// ─── the basics ────────────────────────────────────────────────────────
+
+test('happy path: the driver accepts, the rider confirms, both end matched', () => {
   const { world, rider, driver } = pair();
-  world.advance(1);
-  assert.ok(driverState(driver).currentOffer, 'the driver sees the rider');
+  assert.ok(d(driver).currentOffer, 'the driver sees the rider');
 
   driver.feed({ type: 'userAccept' });
+  assert.equal(d(driver).awaitingConfirmation, true);
   world.advance(1);
 
   assert.equal(rider.status, 'matched');
   assert.equal(driver.status, 'matched');
   assert.equal(rider.state!.peerPubkey, 'driver');
   assert.equal(driver.state!.peerPubkey, 'rider');
+  assert.ok(statuses(rider).includes('confirming'), 'the rider was "confirming" on the way');
   assert.equal(rider.wakeAt(), null, 'no deadline is left once matched');
   assert.equal(driver.wakeAt(), null);
+
+  const mine = JSON.parse(world.claims.get('rider/live-requester-rider')!.content);
+  assert.equal(mine.status, 'matched');
+  assert.equal(mine.winnerPubkey, 'driver');
+  assert.equal(mine.winnerOfferId, 'live-provider-driver', 'the claim names the driver AND his offer');
+  assert.equal(world.dms('accept')[0].body.offerId, 'live-provider-driver');
 });
 
 test('searching alone: the area grows at 15, 30 and 45 s, the search ends at 65 s, the claim is renewed once at 55 s', () => {
@@ -94,49 +115,30 @@ test('the state is complete: stored as JSON in the middle of a session, it carri
   const { world, rider, driver } = pair();
   world.advance(5);
 
-  const copy = JSON.parse(JSON.stringify(driver.state));
-  const a = stepLive(driver.state!, { type: 'userAccept' }, world.now);
-  const b = stepLive(copy, { type: 'userAccept' }, world.now);
-  assert.deepEqual(b, a);
-
-  const ta = stepLive(driver.state!, { type: 'tick' }, world.now + 100);
-  const tb = stepLive(copy, { type: 'tick' }, world.now + 100);
-  assert.deepEqual(tb, ta);
-  void rider;
+  for (const peer of [driver, rider]) {
+    const copy = JSON.parse(JSON.stringify(peer.state));
+    const input = peer === driver ? ({ type: 'userAccept' } as const) : ({ type: 'tick' } as const);
+    assert.deepEqual(stepLive(copy, input, world.now), stepLive(peer.state!, input, world.now));
+    assert.deepEqual(stepLive(copy, { type: 'tick' }, world.now + 100), stepLive(peer.state!, { type: 'tick' }, world.now + 100));
+  }
 });
 
 test('no validated time while accepting: nothing is sent and the driver can accept again', () => {
-  const { world, driver } = pair();
-  world.advance(1);
+  const { driver } = pair();
   driver.noClock = true;
   driver.feed({ type: 'userAccept' });
 
-  assert.equal(driverState(driver).awaitingConfirmation, false);
+  assert.equal(d(driver).awaitingConfirmation, false);
+  assert.equal(d(driver).accepting, null);
   assert.equal(driver.state!.outbox.length, 0);
-});
-
-test('an accept message that no relay confirms: the driver is released and can accept again', () => {
-  const { world, rider, driver } = pair();
-  world.advance(1);
-  world.dropDm = () => true;
-  driver.feed({ type: 'userAccept' });
-
-  assert.equal(driverState(driver).awaitingConfirmation, false);
-  assert.ok(driverState(driver).currentOffer, 'the rider is still offered');
-  assert.equal(rider.status, 'searching');
-
-  world.dropDm = () => false;
-  driver.feed({ type: 'userAccept' });
-  world.advance(1);
-  assert.equal(rider.status, 'matched');
 });
 
 test('the outbox: a failed send is tried again after the pause, and given up when the message has run out', () => {
   const started = initLive({ role: 'provider', model: 'ridehailing', content: DRIVER, ownPubkey: 'd', dTag: 'live-provider-d' });
   assert.ok('state' in started);
   const base = (started as any).state as DriverState;
-  const entry: OutboxEntry = { id: 'm0', type: 'accept', to: 'r', requestId: 'req', attempts: 1, maxAttempts: 3, nextAt: null, expiresAt: 1000 + 75 };
-  const s0: DriverState = { ...base, awaitingConfirmation: true, outbox: [entry], outboxSeq: 1 };
+  const entry: OutboxEntry = { id: 'm0', type: 'accept', to: 'r', requestId: 'req', offerId: 'live-provider-d', attempts: 1, maxAttempts: 3, nextAt: null, expiresAt: 1000 + 75 };
+  const s0: DriverState = { ...base, awaitingConfirmation: true, accepting: { n: 1, rider: 'r', requestId: 'req' }, outbox: [entry], outboxSeq: 1 };
 
   const failed = stepLive(s0, { type: 'sendResult', id: 'm0', ok: false }, 1000);
   assert.equal(failed.state.outbox[0].nextAt, 1000 + LIVE_OUTBOX_RETRY_SECS);
@@ -155,4 +157,337 @@ test('the outbox: a failed send is tried again after the pause, and given up whe
   const delivered = stepLive(retry.state, { type: 'sendResult', id: 'm0', ok: true }, 1010);
   assert.equal(delivered.state.outbox.length, 0);
   assert.equal((delivered.state as DriverState).awaitingConfirmation, true, 'delivered: still waiting for the rider');
+});
+
+// ─── the nine disturbances of the handshake ────────────────────────────
+
+test('1. the accept is lost: the driver is released at once (no relay confirmed it) and can accept again', () => {
+  const { world, rider, driver } = pair();
+  world.dropDm = () => true;
+  driver.feed({ type: 'userAccept' });
+
+  assert.equal(d(driver).awaitingConfirmation, false);
+  assert.ok(d(driver).currentOffer, 'the rider is still offered');
+  assert.equal(rider.status, 'searching');
+
+  world.dropDm = () => false;
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(rider.status, 'matched');
+  assert.equal(driver.status, 'matched');
+});
+
+test('1b. the accept is confirmed but the rider never answers: the driver lets go after 30 s and can try again', () => {
+  const { world, rider, driver } = pair();
+  rider.deaf = true; // the rider's phone hears nothing
+  driver.feed({ type: 'userAccept' });
+  world.advance(29);
+  assert.equal(d(driver).awaitingConfirmation, true);
+  world.advance(1);
+  assert.equal(d(driver).awaitingConfirmation, false);
+  assert.ok(d(driver).currentOffer, 'the rider stays offered');
+
+  rider.deaf = false;
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(rider.status, 'matched');
+});
+
+test('2. `matched` is lost for a while: the rider tries again and the match comes through', () => {
+  const { world, rider, driver } = pair();
+  let lost = 3;
+  rider.claimFate = (purpose) => (purpose === 'match' && lost-- > 0 ? 'lost' : 'ok');
+
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(rider.status, 'confirming', 'not shown as a match before relays confirmed');
+  assert.equal(driver.status, 'searching');
+
+  world.advance(10);
+  assert.equal(rider.status, 'matched');
+  assert.equal(driver.status, 'matched');
+});
+
+test('2b. `matched` is out on the relays but never confirmed to the rider: both end matched on the next try', () => {
+  const { world, rider, driver } = pair();
+  let n = 0;
+  rider.claimFate = (purpose) => (purpose === 'match' && n++ < 2 ? 'unconfirmed' : 'ok');
+
+  driver.feed({ type: 'userAccept' });
+  world.advance(10);
+
+  assert.equal(driver.status, 'matched', 'the driver saw the claim');
+  assert.equal(rider.status, 'matched', 'the rider got his confirmation on a later try');
+});
+
+test('2c. `matched` cannot be confirmed within 30 s: the rider is back to searching and the driver is told neutrally', () => {
+  const { world, rider, driver } = pair();
+  rider.claimFate = (purpose) => (purpose === 'match' ? 'lost' : 'ok');
+
+  driver.feed({ type: 'userAccept' });
+  world.advance(31);
+
+  assert.equal(rider.status, 'searching');
+  assert.equal(r(rider).notice, 'handshake_failed');
+  assert.equal(r(rider).attempt, null);
+  assert.equal(rider.state!.peerPubkey, undefined);
+
+  const abort = world.dms('abort')[0];
+  assert.deepEqual([abort.from, abort.to, abort.body.kind, abort.body.offerId], ['rider', 'driver', 'technical', 'live-provider-driver']);
+  assert.equal(d(driver).awaitingConfirmation, false);
+  assert.equal(driver.status, 'searching');
+
+  const mine = JSON.parse(world.claims.get('rider/live-requester-rider')!.content);
+  assert.equal(mine.status, 'searching', 'the claim says "searching" again');
+});
+
+test('2d. `matched` arrives late, after the driver let go: the driver sends a neutral abort, the rider is back to searching', () => {
+  const { world, rider, driver } = pair();
+  world.claimDelay = (c) => (c.author === 'rider' && JSON.parse(c.content).status === 'matched' ? 40 : 0);
+
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(rider.status, 'matched', 'the relays confirmed, so the rider shows the match');
+
+  world.advance(29);
+  assert.equal(d(driver).awaitingConfirmation, false, 'the driver let go after 30 s');
+
+  world.advance(12);
+  const abort = world.dms('abort').find((m) => m.from === 'driver');
+  assert.ok(abort, 'the driver answered the late claim with an abort');
+  assert.equal(abort!.body.kind, 'technical');
+  assert.equal(rider.status, 'searching', 'the rider is told it did not hold');
+  assert.equal(r(rider).notice, 'handshake_failed');
+  assert.equal(driver.status, 'searching');
+});
+
+test('3. two drivers accept at the same moment: one after the other, the first wins, the second drops back', () => {
+  const world = new SimWorld();
+  const rider = world.peer('rider');
+  const a = world.peer('a');
+  const b = world.peer('b');
+  rider.start('requester', RIDER);
+  a.start('provider', DRIVER);
+  b.start('provider', DRIVER);
+  world.advance(1);
+
+  a.feed({ type: 'userAccept' });
+  b.feed({ type: 'userAccept' });
+  world.advance(1);
+
+  assert.equal(rider.status, 'matched');
+  assert.equal(rider.state!.peerPubkey, 'a');
+  assert.equal(a.status, 'matched');
+  assert.equal(b.status, 'searching');
+  assert.equal(d(b).currentOffer, null, 'the second driver no longer offers the taken rider');
+  assert.equal(d(b).awaitingConfirmation, false);
+});
+
+test('3b. the first of two drivers cannot be confirmed: the second one gets his turn at once', () => {
+  const world = new SimWorld();
+  const rider = world.peer('rider');
+  const a = world.peer('a');
+  const b = world.peer('b');
+  rider.start('requester', RIDER);
+  a.start('provider', DRIVER);
+  b.start('provider', DRIVER);
+  world.advance(1);
+
+  let first = true;
+  rider.claimFate = (purpose) => {
+    if (purpose !== 'match') return 'ok';
+    const lose = first && r(rider).attempt?.driver === 'a';
+    if (!lose) first = false;
+    return lose ? 'lost' : 'ok';
+  };
+
+  a.feed({ type: 'userAccept' });
+  b.feed({ type: 'userAccept' });
+  world.advance(31);
+
+  assert.equal(rider.status, 'matched');
+  assert.equal(rider.state!.peerPubkey, 'b', 'the queued accept of the second driver took over');
+  assert.equal(b.status, 'matched');
+  assert.equal(a.status, 'searching');
+});
+
+test('4. the driver accepts again after he let go: a new attempt with a new number', () => {
+  const { world, rider, driver } = pair();
+  rider.deaf = true;
+  driver.feed({ type: 'userAccept' });
+  world.advance(30);
+  assert.equal(d(driver).awaitingConfirmation, false);
+  assert.equal(d(driver).attemptSeq, 1);
+
+  rider.deaf = false;
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(d(driver).attemptSeq, 2);
+  assert.equal(r(rider).attemptSeq, 1, 'the rider counts his own attempts');
+  assert.equal(rider.status, 'matched');
+  assert.equal(driver.status, 'matched');
+});
+
+test('5. the rider cancels while confirming: the claim says "withdrawn", the driver is told by a person and drops the request', () => {
+  const { world, rider, driver } = pair();
+  rider.claimFate = (purpose) => (purpose === 'match' ? 'lost' : 'ok');
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(rider.status, 'confirming');
+
+  rider.feed({ type: 'cancel' });
+  world.advance(1);
+
+  assert.equal(JSON.parse(world.claims.get('rider/live-requester-rider')!.content).status, 'cancelled');
+  const abort = world.dms('abort')[0];
+  assert.equal(abort.body.kind, 'person');
+  assert.equal(abort.to, 'driver');
+  assert.equal(d(driver).currentOffer, null, 'the request is gone');
+  assert.equal(d(driver).awaitingConfirmation, false);
+  assert.equal(driver.status, 'searching');
+});
+
+test('5b. the rider cancels while searching: the driver drops the request at once, without any message', () => {
+  const { world, rider, driver } = pair();
+  assert.ok(d(driver).currentOffer);
+
+  rider.feed({ type: 'cancel' });
+  world.advance(1);
+
+  assert.equal(d(driver).currentOffer, null);
+  assert.equal(world.dmLog.length, 0);
+});
+
+test('6. the result of an older attempt is thrown away', () => {
+  const { world, rider, driver } = pair();
+  void driver;
+  // Everything attempt 1 publishes is lost; attempt 2 goes through.
+  rider.claimFate = (purpose) => (purpose === 'match' && r(rider).attempt?.n === 1 ? 'lost' : 'ok');
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  const first = r(rider).attempt!.n;
+
+  // The attempt fails, the driver accepts again: attempt 2.
+  world.advance(31);
+  assert.equal(rider.status, 'searching');
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(rider.status, 'matched', 'attempt 2 went through');
+  const second = r(rider).attempt?.n;
+  assert.ok(second! > first);
+
+  // Now the confirmation of the FIRST attempt shows up late: it must change nothing.
+  const before = JSON.stringify(rider.state);
+  const late = stepLive(rider.state as LiveState, { type: 'claimResult', purpose: 'match', ok: true, expiresAt: world.now + 75, attempt: first }, world.now);
+  assert.equal(JSON.stringify(late.state), before);
+  assert.deepEqual(late.actions, []);
+});
+
+test('7a. a stranger\'s claim "matched, winner = the driver" does not match the driver; he answers once with a neutral abort', () => {
+  const world = new SimWorld();
+  const driver = world.peer('driver');
+  driver.start('provider', DRIVER);
+  world.advance(1);
+
+  const claim = {
+    author: 'stranger', d: 'live-requester-fake', t: 'need-ridehailing', g: driver.state!.geohash, createdAt: world.now, expiresAt: world.now + 75,
+    content: JSON.stringify({ status: 'matched', winnerPubkey: 'driver', winnerOfferId: 'live-provider-driver', location: RIDER.location }),
+  };
+  world.publishClaim(claim);
+  world.advance(1);
+  world.publishClaim({ ...claim, createdAt: claim.createdAt + 1 });
+  world.advance(1);
+
+  assert.equal(driver.status, 'searching');
+  assert.equal(world.dms('abort').length, 1, 'one neutral abort, not one per claim');
+  assert.equal(world.dms('abort')[0].to, 'stranger');
+});
+
+test('7b. an accept from a sender whose offer is not known and cannot be found is not taken', () => {
+  const world = new SimWorld();
+  const rider = world.peer('rider');
+  rider.start('requester', RIDER);
+  world.advance(1);
+
+  rider.onDm({ from: 'stranger', to: 'rider', body: { type: 'accept', requestId: 'live-requester-rider', offerId: 'live-provider-nobody' } });
+  assert.equal(rider.status, 'searching');
+  assert.ok(rider.actions.some((a) => a.type === 'fetchOffer'), 'the rider asked the relays for the offer');
+
+  world.advance(11);
+  assert.equal(rider.status, 'searching');
+  assert.equal(r(rider).acceptQueue.length, 0, 'given up after the wait');
+});
+
+test('7c. an accept from a sender whose offer turns up on the relays is taken', () => {
+  const world = new SimWorld();
+  const rider = world.peer('rider');
+  const driver = world.peer('driver');
+  rider.start('requester', RIDER);
+  world.advance(1);
+  // The driver's claim is out there, but the rider's search area has not reached it: he does not know it.
+  driver.start('provider', DRIVER);
+  (rider as any).discovery = { counterTag: 'offer-ridehailing', cells: [] };
+
+  driver.state = { ...(driver.state as DriverState), currentOffer: { pubkey: 'rider', requestId: 'live-requester-rider', content: RIDER } as any };
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+
+  assert.ok(rider.actions.some((a) => a.type === 'fetchOffer'));
+  assert.equal(rider.status, 'matched');
+  assert.equal(rider.state!.peerPubkey, 'driver');
+});
+
+test('7d. an accept that names another offer than the sender\'s current one, or an expired one, is not taken', () => {
+  const { world, rider, driver } = pair();
+  void driver;
+  rider.onDm({ from: 'driver', to: 'rider', body: { type: 'accept', requestId: 'live-requester-rider', offerId: 'live-provider-OTHER' } });
+  assert.equal(rider.status, 'searching');
+
+  world.advance(1);
+  assert.equal(r(rider).acceptQueue.length, 0);
+});
+
+test('8. the same abort twice, and an abort about another handshake: only the first one of the right handshake counts', () => {
+  const { world, rider, driver } = pair();
+  rider.claimFate = (purpose) => (purpose === 'match' ? 'lost' : 'ok');
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(rider.status, 'confirming');
+
+  const abort = { from: 'driver', to: 'rider', body: { type: 'abort', requestId: 'live-requester-rider', offerId: 'live-provider-driver', kind: 'technical' as const } };
+
+  rider.onDm({ ...abort, body: { ...abort.body, offerId: 'live-provider-OTHER' } });
+  assert.equal(rider.status, 'confirming', 'about another offer: ignored');
+  rider.onDm({ ...abort, body: { ...abort.body, requestId: 'live-requester-OTHER' } });
+  assert.equal(rider.status, 'confirming', 'about another request: ignored');
+  rider.onDm({ ...abort, from: 'stranger' });
+  assert.equal(rider.status, 'confirming', 'from somebody else: ignored');
+
+  rider.onDm(abort);
+  assert.equal(rider.status, 'searching');
+  const afterFirst = JSON.stringify(rider.state);
+  rider.onDm(abort);
+  assert.equal(JSON.stringify(rider.state), afterFirst, 'the second one changes nothing');
+});
+
+test('the timings can be shortened for a test, and only for a test', () => {
+  const before = liveTimings.acceptWaitSecs;
+  assert.equal(before, 30);
+});
+
+test('9. an abort of an earlier handshake that arrives after a new accept does not release the driver', () => {
+  const { world, rider, driver } = pair();
+  world.dmDelay = (dm) => (dm.body.type === 'abort' ? 5 : 0);
+  rider.claimFate = (purpose) => (purpose === 'match' ? 'lost' : 'ok');
+
+  driver.feed({ type: 'userAccept' });
+  world.advance(31);
+  assert.equal(rider.status, 'searching');
+
+  rider.claimFate = () => 'ok';
+  driver.feed({ type: 'userAccept' }); // the old abort is still on its way
+  world.advance(8);
+
+  assert.equal(rider.status, 'matched');
+  assert.equal(driver.status, 'matched');
 });

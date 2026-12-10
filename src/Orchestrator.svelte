@@ -921,28 +921,42 @@
         return;
 
       case 'publishClaim':
-        void publishLiveClaim(dTag, action.purpose);
+        void publishLiveClaim(dTag, action.purpose, action.attempt);
+        return;
+
+      case 'publishFinal':
+        void publishLiveFinal(action, liveLastCreatedAt.get(dTag) ?? 0);
+        return;
+
+      case 'sendFinal':
+        void sendLiveFinal(action);
         return;
 
       case 'startDiscovery': {
         if (!client || !liveState) return;
+        liveRuntime.discoverySub?.close();
         const filter = buildFilter({
           kinds: [LIVE_KIND],
           tags: { t: [counterTagOf(liveState)], g: [liveState.geohash] },
         });
         liveRuntime.discoverySub = client.subscribe(`live-disc-${dTag}`, filter, (raw, relay) => {
           void ingestRaw([{ raw, relay, source: 'subscription' }], {
-            live: ({ event }) =>
+            live: ({ event, claim }) =>
               feedLive(dTag, {
                 type: 'counterpartClaim',
                 pubkey: event.pubkey,
                 requestId: dTagOf(event),
                 content: event.content,
+                expiresAt: claim.expiresAt,
               }),
           });
         });
         return;
       }
+
+      case 'fetchOffer':
+        void fetchLiveOffer(dTag, action.pubkey, action.offerId);
+        return;
 
       case 'startDmListener': {
         if (!client) return;
@@ -956,10 +970,12 @@
           void ingestRaw([{ raw, relay, source: 'subscription' }], {
             message: ({ event, message }) =>
               feedLive(dTag, {
-                type: 'dmAccept',
+                type: 'dm',
                 sender: event.pubkey,
-                messageType: message.type,
-                requestId: message.requestId,
+                eventId: event.id,
+                createdAt: event.created_at,
+                expiresAt: Number(event.tags.find((t) => t[0] === 'expiration')?.[1]),
+                message,
               }),
           });
         });
@@ -972,13 +988,24 @@
         );
         return;
 
+      case 'closeDiscovery':
+        liveRuntime.discoverySub?.close();
+        liveRuntime.discoverySub = undefined;
+        return;
+
       case 'closeSubs':
         liveRuntime.discoverySub?.close();
         liveRuntime.dmSub?.close();
+        liveRuntime.discoverySub = undefined;
+        liveRuntime.dmSub = undefined;
         return;
 
       case 'send':
         void sendLiveMessage(dTag, action.entry);
+        return;
+
+      case 'beginWorkflow':
+        beginWorkflow();
         return;
 
       case 'finishWorkflow':
@@ -986,6 +1013,8 @@
         return;
 
       case 'discard':
+        liveRuntime.discoverySub?.close();
+        liveRuntime.dmSub?.close();
         // The last claim must not be handed to a relay that connects after the session is gone.
         client?.forgetReplaceable(dTag, LIVE_KIND);
         liveLastCreatedAt.delete(dTag);
@@ -996,7 +1025,7 @@
   }
 
   /** Publishes the session's claim. Body and tags are built from the state as it is AFTER the time check. */
-  async function publishLiveClaim(dTag: string, purpose: ClaimPurpose) {
+  async function publishLiveClaim(dTag: string, purpose: ClaimPurpose, attempt?: number) {
     const result = await (async (): Promise<{ ok: boolean; expiresAt: number }> => {
       if (!client) return { ok: false, expiresAt: 0 };
 
@@ -1020,7 +1049,70 @@
       return { ok: published.delivered, expiresAt };
     })();
 
-    feedLive(dTag, { type: 'claimResult', purpose, ok: result.ok, expiresAt: result.expiresAt });
+    feedLive(dTag, { type: 'claimResult', purpose, ok: result.ok, expiresAt: result.expiresAt, attempt });
+  }
+
+  /**
+   * The last claim of a session that is going away ("withdrawn"). The session
+   * may already be gone when this runs, so nothing is read from it: body and
+   * tags come with the action, and the newest `created_at` used so far was
+   * taken before the session was removed.
+   */
+  async function publishLiveFinal(action: Extract<LiveAction, { type: 'publishFinal' }>, lastCreatedAt: number) {
+    if (!client) return;
+
+    const now = await publishTime();
+    if (now === null) return;
+
+    const createdAt = Math.max(now, lastCreatedAt + 1);
+    await client.publishReplaceableConfirmed({
+      dTag: action.dTag,
+      kind: LIVE_KIND,
+      tags: [['t', action.t], ['g', action.g], ['expiration', String(liveExpiration(createdAt))]],
+      content: action.body,
+      createdAt,
+    });
+    client.forgetReplaceable(action.dTag, LIVE_KIND);
+  }
+
+  /** A message for a session that is going away: sent once, nobody waits for the result. */
+  async function sendLiveFinal(action: Extract<LiveAction, { type: 'sendFinal' }>) {
+    if (!client) return;
+
+    const createdAt = await publishTime();
+    if (createdAt === null) return;
+
+    await client.sendEncryptedConfirmed(
+      action.to,
+      JSON.stringify({ type: 'abort', requestId: action.requestId, offerId: action.offerId, kind: action.kind }),
+      createdAt,
+      [['expiration', String(liveMessageExpiration('abort', createdAt))]],
+    );
+  }
+
+  /** Asks the relays for one driver's offer. What comes back goes through the pipeline like everything else and reaches the machine as a claim. */
+  async function fetchLiveOffer(dTag: string, pubkey: string, offerId: string) {
+    if (!client || !liveState || liveState.dTag !== dTag) return;
+
+    const counter = counterTagOf(liveState);
+    const answer = await client.query(
+      { kinds: [LIVE_KIND], authors: [pubkey], '#d': [offerId], limit: 1 },
+      { timeoutMs: 5000, retries: 0 },
+    );
+
+    await ingestRaw(fromQuery(answer, 'query'), {
+      live: ({ event, claim }) => {
+        // Only a claim of the kind a counterpart publishes.
+        if (!event.tags.some((t) => t[0] === 't' && t[1] === counter)) return;
+        feedLive(dTag, {
+          type: 'counterpartClaim',
+          pubkey: event.pubkey,
+          requestId: dTagOf(event),
+          content: event.content,
+          expiresAt: claim.expiresAt,
+        });
+      },
+    });
   }
 
   /** Sends one entry of the machine's outbox and reports back. */
@@ -1035,7 +1127,7 @@
 
     const sent = await client.sendEncryptedConfirmed(
       entry.to,
-      JSON.stringify({ type: entry.type, requestId: entry.requestId }),
+      JSON.stringify({ type: entry.type, requestId: entry.requestId, offerId: entry.offerId, ...(entry.kind ? { kind: entry.kind } : {}) }),
       createdAt,
       [['expiration', String(liveMessageExpiration(entry.type, createdAt))]],
     );

@@ -12,13 +12,14 @@ import {
   initLive,
   nextDeadline,
   stepLive,
+  type ClaimPurpose,
   type LiveAction,
   type LiveInput,
   type LiveState,
 } from '../../src/orchestrator/liveMatch';
-import { liveExpiration, liveMessageExpiration } from '../../src/orchestrator/SharedValidationRules';
+import { liveExpiration, type LiveDmMessage } from '../../src/orchestrator/SharedValidationRules';
 
-interface Claim {
+export interface Claim {
   author: string;
   d: string;
   t: string;
@@ -28,21 +29,31 @@ interface Claim {
   expiresAt: number;
 }
 
-interface Dm {
+export interface Dm {
   from: string;
   to: string;
-  body: { type: string; requestId: string };
+  body: LiveDmMessage;
+  /** When it was made (set by the world when sent). */
+  createdAt?: number;
 }
+
+/** What happens to a claim a peer publishes: it goes out and two relays confirm, it goes out but is not confirmed, or it is lost. */
+export type ClaimFate = 'ok' | 'unconfirmed' | 'lost';
 
 export class SimWorld {
   now = 1_800_000_000;
   claims = new Map<string, Claim>();
   peers: SimPeer[] = [];
+  /** Every message that was sent, in order. */
+  dmLog: Dm[] = [];
   private queue: { at: number; seq: number; run: () => void }[] = [];
   private seq = 0;
+  private eventSeq = 0;
 
-  /** Delay of everything that travels over the relay, in seconds. */
-  delay = 0;
+  /** Seconds a claim needs from the relay to a peer. */
+  claimDelay: (c: Claim) => number = () => 0;
+  /** Seconds a message needs. */
+  dmDelay: (dm: Dm) => number = () => 0;
   /** Which messages get lost. */
   dropDm: (dm: Dm) => boolean = () => false;
 
@@ -54,6 +65,10 @@ export class SimWorld {
 
   after(secs: number, run: () => void) {
     this.queue.push({ at: this.now + secs, seq: this.seq++, run });
+  }
+
+  nextEventId(): string {
+    return `ev${this.eventSeq++}`;
   }
 
   /** The next moment at which anything is due: a delivery or a peer's deadline. */
@@ -76,6 +91,7 @@ export class SimWorld {
       this.runDue();
     }
     this.now = end;
+    this.runDue();
   }
 
   /** Time jumps ahead at once (a device that slept): everything that fell due runs now, once. */
@@ -86,7 +102,7 @@ export class SimWorld {
 
   /** Runs what is due at `now`. */
   private runDue() {
-    for (let guard = 0; guard < 1000; guard++) {
+    for (let guard = 0; guard < 2000; guard++) {
       const i = this.queue.findIndex((q) => q.at <= this.now);
       if (i >= 0) {
         const [item] = this.queue.splice(i, 1);
@@ -107,19 +123,25 @@ export class SimWorld {
     const old = this.claims.get(key);
     if (old && old.createdAt >= c.createdAt) return;
     this.claims.set(key, c);
-    for (const p of this.peers) if (p.name !== c.author) this.after(this.delay, () => p.onClaim(c));
+    for (const p of this.peers) if (p.name !== c.author) this.after(this.claimDelay(c), () => p.onClaim(c));
   }
 
   liveClaims(): Claim[] {
     return [...this.claims.values()].filter((c) => c.expiresAt > this.now);
   }
 
-  /** Hands a message to the relay; false = it was lost and no relay confirmed it. */
+  /** Hands a message to the relay; false = no relay confirmed it. */
   sendDm(dm: Dm): boolean {
+    dm.createdAt = this.now;
+    this.dmLog.push(dm);
     if (this.dropDm(dm)) return false;
     const target = this.peers.find((p) => p.name === dm.to);
-    if (target) this.after(this.delay, () => target.onDm(dm));
+    if (target) this.after(this.dmDelay(dm), () => target.onDm(dm));
     return true;
+  }
+
+  dms(type: string): Dm[] {
+    return this.dmLog.filter((d) => d.body.type === type);
   }
 }
 
@@ -130,11 +152,16 @@ export class SimPeer {
   tickedAt = new Set<number>();
   /** No validated time: nothing can be stamped or sent. */
   noClock = false;
-  /** Publishing the own claim fails. */
-  failClaims = false;
+  /** What happens to the claims this peer publishes, by purpose. */
+  claimFate: (purpose: ClaimPurpose) => ClaimFate = () => 'ok';
+  /** The peer does not hear anything (a phone that is off): claims and messages addressed to it are lost. */
+  deaf = false;
+  /** Actions that were carried out, in order. */
+  actions: LiveAction[] = [];
 
   private discovery: { counterTag: string; cells: string[] } | null = null;
   private dmListener = false;
+  private lastCreated = new Map<string, number>();
 
   constructor(readonly world: SimWorld, readonly name: string) {}
 
@@ -160,20 +187,40 @@ export class SimPeer {
 
   private run(actions: LiveAction[]) {
     for (const a of actions) {
+      this.actions.push(a);
       switch (a.type) {
         case 'publishClaim':
-          this.publish(a.purpose);
+          this.publish(a.purpose, a.attempt);
+          break;
+        case 'publishFinal': {
+          if (this.noClock) break;
+          const createdAt = Math.max(this.world.now, (this.lastCreated.get(a.dTag) ?? 0) + 1);
+          this.world.publishClaim({ author: this.name, d: a.dTag, t: a.t, g: a.g, content: a.body, createdAt, expiresAt: liveExpiration(createdAt) });
+          break;
+        }
+        case 'sendFinal':
+          if (!this.noClock) {
+            this.world.sendDm({ from: this.name, to: a.to, body: { type: 'abort', requestId: a.requestId, offerId: a.offerId, kind: a.kind } });
+          }
           break;
         case 'startDiscovery':
           this.discovery = { counterTag: counterTagOf(this.state!), cells: [this.state!.geohash] };
-          for (const c of this.world.liveClaims()) this.world.after(this.world.delay, () => this.onClaim(c));
+          for (const c of this.world.liveClaims()) this.world.after(this.world.claimDelay(c), () => this.onClaim(c));
           break;
         case 'updateDiscovery':
           this.discovery = { counterTag: a.counterTag, cells: a.cells };
-          for (const c of this.world.liveClaims()) this.world.after(this.world.delay, () => this.onClaim(c));
+          for (const c of this.world.liveClaims()) this.world.after(this.world.claimDelay(c), () => this.onClaim(c));
           break;
+        case 'fetchOffer': {
+          const c = this.world.claims.get(`${a.pubkey}/${a.offerId}`);
+          if (c) this.world.after(this.world.claimDelay(c), () => this.onFetched(c));
+          break;
+        }
         case 'startDmListener':
           this.dmListener = true;
+          break;
+        case 'closeDiscovery':
+          this.discovery = null;
           break;
         case 'closeSubs':
           this.discovery = null;
@@ -183,12 +230,15 @@ export class SimPeer {
           if (this.noClock) {
             this.feed({ type: 'sendResult', id: a.entry.id, ok: false });
           } else {
-            const delivered = this.world.sendDm({ from: this.name, to: a.entry.to, body: { type: a.entry.type, requestId: a.entry.requestId } });
+            const body: LiveDmMessage = { type: a.entry.type, requestId: a.entry.requestId, offerId: a.entry.offerId };
+            if (a.entry.kind) body.kind = a.entry.kind;
+            const delivered = this.world.sendDm({ from: this.name, to: a.entry.to, body });
             this.feed({ type: 'sendResult', id: a.entry.id, ok: delivered });
           }
           break;
         // The Orchestrator ends the workflow / clears the store here; nothing to do in the simulation.
         case 'syncStore':
+        case 'beginWorkflow':
         case 'finishWorkflow':
         case 'discard':
           break;
@@ -196,41 +246,50 @@ export class SimPeer {
     }
   }
 
-  private publish(purpose: 'start' | 'heartbeat' | 'confirm') {
-    if (this.noClock || this.failClaims) {
-      this.feed({ type: 'claimResult', purpose, ok: false, expiresAt: 0 });
+  private publish(purpose: ClaimPurpose, attempt?: number) {
+    if (this.noClock) {
+      this.feed({ type: 'claimResult', purpose, ok: false, expiresAt: 0, attempt });
       return;
     }
     const s = this.state!;
-    const createdAt = this.world.now;
+    const createdAt = Math.max(this.world.now, (this.lastCreated.get(s.dTag) ?? 0) + 1);
+    this.lastCreated.set(s.dTag, createdAt);
     const expiresAt = liveExpiration(createdAt);
+    const fate = this.claimFate(purpose);
     this.claimsPublished++;
-    this.world.publishClaim({
-      author: this.name,
-      d: s.dTag,
-      t: claimTags(s, expiresAt).find((t) => t[0] === 't')![1],
-      g: s.geohash,
-      content: claimBody(s),
-      createdAt,
-      expiresAt,
-    });
-    this.feed({ type: 'claimResult', purpose, ok: true, expiresAt });
+
+    if (fate !== 'lost') {
+      this.world.publishClaim({
+        author: this.name,
+        d: s.dTag,
+        t: claimTags(s, expiresAt).find((t) => t[0] === 't')![1],
+        g: s.geohash,
+        content: claimBody(s),
+        createdAt,
+        expiresAt,
+      });
+    }
+    this.feed({ type: 'claimResult', purpose, ok: fate === 'ok', expiresAt, attempt });
   }
 
   onClaim(c: Claim) {
     const d = this.discovery;
-    if (!this.state || !d || c.t !== d.counterTag || !d.cells.includes(c.g) || c.expiresAt <= this.world.now) return;
-    this.feed({ type: 'counterpartClaim', pubkey: c.author, requestId: c.d, content: c.content });
+    if (this.deaf || !this.state || !d || c.t !== d.counterTag || !d.cells.includes(c.g) || c.expiresAt <= this.world.now) return;
+    this.feed({ type: 'counterpartClaim', pubkey: c.author, requestId: c.d, content: c.content, expiresAt: c.expiresAt });
+  }
+
+  /** The answer to a question the peer asked the relays: no area filter, only the kind of claim. */
+  onFetched(c: Claim) {
+    if (this.deaf || !this.state || c.t !== counterTagOf(this.state) || c.expiresAt <= this.world.now) return;
+    this.feed({ type: 'counterpartClaim', pubkey: c.author, requestId: c.d, content: c.content, expiresAt: c.expiresAt });
   }
 
   onDm(dm: Dm) {
-    if (!this.state || !this.dmListener) return;
-    this.feed({ type: 'dmAccept', sender: dm.from, messageType: dm.body.type, requestId: dm.body.requestId });
+    if (this.deaf || !this.state || !this.dmListener) return;
+    this.feed({ type: 'dm', sender: dm.from, eventId: this.world.nextEventId(), createdAt: dm.createdAt ?? this.world.now, expiresAt: this.world.now + 75, message: dm.body });
   }
 
   get status() {
     return this.state?.status;
   }
 }
-
-export { liveMessageExpiration };
