@@ -11,13 +11,20 @@
   // After an import the running app still uses the old key. `reloadRequired`
   // shows the notice with the reload button.
   // -----------------------------------------------------------------------
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onMount } from 'svelte';
+  import { getNow } from '../orchestrator/TimeSync';
   import { npubEncode } from 'nostr-tools/nip19';
   import { strings } from '../strings';
   import { LIMITS } from '../orchestrator/SharedValidationRules';
   import type { ListingRecord, MissionRecord } from '../orchestrator/appStore';
   import { formatExpiry } from '../shared/formatExpiry';
   import CloseButton from '../shared/CloseButton.svelte';
+
+  // Snapshot of the validated time, taken when the panel opens.
+  let now: number | null = null;
+  onMount(async () => {
+    now = await getNow();
+  });
 
   export let ownPubkey: string | null = null;
   /** The caller's own listings / missions (the parent filters them by author). */
@@ -127,7 +134,7 @@
           {#each listings as record (record.id)}
             <button class="item" on:click={() => dispatch('open', { id: record.id })}>
               <span class="item-title">{titleOf(record)}</span>
-              <span class="item-meta">{record.domain} · expires {formatExpiry(record.expiresAt)}</span>
+              <span class="item-meta">{record.domain} · expires {formatExpiry(record.expiresAt, now)}</span>
             </button>
           {/each}
         </div>
@@ -144,7 +151,7 @@
           {#each missions as record (record.id)}
             <button class="item mission" on:click={() => dispatch('open', { id: record.id })}>
               <span class="item-title">{titleOf(record)}</span>
-              <span class="item-meta">expires {formatExpiry(record.expiresAt)}</span>
+              <span class="item-meta">expires {formatExpiry(record.expiresAt, now)}</span>
             </button>
           {/each}
         </div>

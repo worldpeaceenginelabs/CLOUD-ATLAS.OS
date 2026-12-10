@@ -1,38 +1,41 @@
 /**
- * TimeSync.ts — The current time as three public time services agree on it,
- * independent of the device clock. The validation rules (SharedValidationRules.ts)
- * need a time that is right for everyone before they may blacklist anybody
- * for a time-window violation, and the publisher needs it to stamp
- * `created_at`. Both sides ask this module.
+ * TimeSync.ts — The one place that knows what time it is.
+ *
+ * Everything in the app that needs the current time asks `getNow()`: stamping
+ * `created_at`, judging incoming events, blacklists, sweeps, remaining-time
+ * displays. Nothing else reads the device clock for a time of day. (Timeouts
+ * are plain timers and read no clock at all.) This module knows nothing about
+ * who asks or why.
+ *
+ * `getNow()` returns the current UTC time in unix seconds, or `null` if no
+ * validated time could be obtained. The caller must then not act (no
+ * publishing, no searching, no deleting, no blacklisting).
  *
  * HOW IT WORKS
- * All sources are asked at once. Each answer is turned into an offset to
- * the device clock (server time minus the middle of the request's start and
- * end, which cancels out the transit time if both ways take as long).
- * The time counts as synchronised if at least two answers lie within
- * MAX_SPREAD_MS of the median; the offset is then the median of those. One
- * wrong or unreachable service is therefore tolerated, two are not.
- *
- * Between syncs the offset is applied to the device clock. If the device
- * clock jumps (it is set, or the device slept and the monotonic clock
- * stood still) the offset is no longer valid and the time reads as not
- * synchronised until the next successful sync.
- *
- * NOT SYNCHRONISED means: `trustedNowSecs()` is null. The caller must then
- * not publish, and must not blacklist for a time-window violation.
+ * - A validated time is kept as a small clock of our own that runs for
+ *   TIME_SYNC_CACHE_MS (5 minutes, measured with the monotonic clock, so
+ *   changing the device clock cannot move it). Requests within that time are
+ *   answered from it.
+ * - After that the clock is flushed. Nothing is fetched on a schedule; the
+ *   next request fetches again. Simultaneous requests share one fetch.
+ * - A fetch asks all sources at once. The time is validated if
+ *     (a) two sources agree within MAX_SPREAD_MS (the device clock is then
+ *         irrelevant), or
+ *     (b) one source and the device clock are at most DEVICE_WITNESS_MS apart.
+ *   The time taken over is always the SERVER time; the device clock is only a
+ *   witness. A fetch ends as soon as one of the two holds.
+ * - When the page comes back from the background the clock is flushed too,
+ *   because the monotonic clock may have stood still while the device slept.
  *
  * THE SOURCES
  * Free services without a key and without a service promise; they can
- * disappear (WorldTimeAPI did), so the list is plain configuration. The
- * response formats below are the ones documented/seen for each service and
- * were not checked against a live request; the parsers are tolerant, and
- * a service whose answer cannot be read simply does not count. Each must
- * allow cross-origin requests from the browser (CORS) — check that in the
- * browser console before relying on a service, and add each domain to
- * `connect-src` if the app sets a Content-Security-Policy.
+ * disappear, so the list is plain configuration. The response formats below
+ * are the ones documented/seen for each service and were not checked against
+ * a live request; a service whose answer cannot be read simply does not
+ * count. Each must allow cross-origin requests from the browser (CORS) —
+ * check in the browser console, and add each domain to `connect-src` if the
+ * app sets a Content-Security-Policy.
  */
-
-import type { RuleContext } from './SharedValidationRules';
 
 export interface TimeSource {
   name: string;
@@ -45,12 +48,10 @@ export interface TimeSource {
 export const TIME_SYNC_MAX_SPREAD_MS = 5000;
 /** A source that has not answered after this long does not count. */
 export const TIME_SYNC_TIMEOUT_MS = 5000;
-/** A synchronised time is trusted for at most this long without a new sync. */
-export const TIME_SYNC_MAX_AGE_MS = 6 * 3600 * 1000;
-/** How often the running app syncs again. */
-export const TIME_SYNC_INTERVAL_MS = 30 * 60 * 1000;
-/** The device clock and the monotonic clock may drift apart this much before the offset is dropped. */
-const CLOCK_JUMP_TOLERANCE_MS = 5000;
+/** One source counts if the device clock is at most this far from it. */
+export const TIME_SYNC_DEVICE_WITNESS_MS = 2 * 60 * 1000;
+/** How long a validated time runs on our own clock before it is flushed. */
+export const TIME_SYNC_CACHE_MS = 5 * 60 * 1000;
 
 /** `2025-10-16T14:25:15.4342713` (UTC, maybe without a `Z`, maybe with 7 fraction digits) to unix ms. */
 function parseUtcDateTime(text: string): number | null {
@@ -120,22 +121,39 @@ export const TIME_SOURCES: TimeSource[] = [
 
 export interface TimeSyncDeps {
   fetch: typeof fetch;
-  /** Device clock, unix ms. */
+  /** Device clock, unix ms. Only used as a witness while validating. */
   dateNow: () => number;
-  /** Monotonic clock, ms. */
+  /** Monotonic clock, ms. Runs our own clock between fetches. */
   perfNow: () => number;
   sources: TimeSource[];
-}
-
-interface SyncState {
-  offsetMs: number;
-  syncedAtDate: number;
-  syncedAtPerf: number;
 }
 
 function median(sorted: number[]): number {
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/**
+ * Decides from the offsets (server minus device, ms) of the sources that
+ * have answered so far. Returns the validated offset, or null if there is
+ * none yet.
+ */
+export function validateOffsets(offsets: number[]): number | null {
+  const sorted = [...offsets].sort((a, b) => a - b);
+
+  // (a) two sources agree: the median of the largest agreeing group.
+  let best: number[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const group = sorted.filter((v) => v >= sorted[i] && v - sorted[i] <= TIME_SYNC_MAX_SPREAD_MS);
+    if (group.length > best.length) best = group;
+  }
+  if (best.length >= 2) return median(best);
+
+  // (b) one source that the device clock vouches for.
+  const witnessed = sorted.filter((v) => Math.abs(v) <= TIME_SYNC_DEVICE_WITNESS_MS);
+  if (witnessed.length > 0) return witnessed.reduce((a, b) => (Math.abs(a) <= Math.abs(b) ? a : b));
+
+  return null;
 }
 
 export function createTimeSync(overrides: Partial<TimeSyncDeps> = {}) {
@@ -146,7 +164,9 @@ export function createTimeSync(overrides: Partial<TimeSyncDeps> = {}) {
     sources: overrides.sources ?? TIME_SOURCES,
   };
 
-  let state: SyncState | null = null;
+  /** Our own clock: the validated server time at `anchorPerf`. */
+  let clock: { anchorMs: number; anchorPerf: number } | null = null;
+  let inFlight: Promise<number | null> | null = null;
 
   /** The offset (server minus device, ms) one source reports, or null if it did not answer in a usable way. */
   async function askSource(source: TimeSource): Promise<number | null> {
@@ -171,76 +191,81 @@ export function createTimeSync(overrides: Partial<TimeSyncDeps> = {}) {
     }
   }
 
-  /** Asks all sources; on agreement of at least two, stores the offset. Returns whether the time is synchronised afterwards. */
-  async function sync(): Promise<boolean> {
-    const replies = await Promise.all(deps.sources.map(askSource));
-    const answers = replies.filter((v): v is number => v !== null).sort((a, b) => a - b);
+  /** Asks all sources at once; resolves as soon as the answers so far validate, else when all have answered. */
+  function fetchTime(): Promise<number | null> {
+    return new Promise((resolve) => {
+      const offsets: number[] = [];
+      let pending = deps.sources.length;
+      let done = false;
 
-    if (answers.length >= 2) {
-      const middle = median(answers);
-      const agreeing = answers.filter((v) => Math.abs(v - middle) <= TIME_SYNC_MAX_SPREAD_MS);
+      const finish = (offset: number | null) => {
+        if (done) return;
+        done = true;
 
-      if (agreeing.length >= 2) {
-        state = {
-          offsetMs: median(agreeing),
-          syncedAtDate: deps.dateNow(),
-          syncedAtPerf: deps.perfNow(),
-        };
+        if (offset === null) {
+          console.warn('[TimeSync] no validated time. Sources unreachable, in disagreement, or not matching the device clock.');
+          resolve(null);
+          return;
+        }
+
+        clock = { anchorMs: deps.dateNow() + offset, anchorPerf: deps.perfNow() };
+        resolve(Math.floor(clock.anchorMs / 1000));
+      };
+
+      if (pending === 0) return finish(null);
+
+      for (const source of deps.sources) {
+        void askSource(source).then((offset) => {
+          pending--;
+          if (offset !== null) offsets.push(offset);
+          if (done) return;
+
+          const validated = validateOffsets(offsets);
+          if (validated !== null) finish(validated);
+          else if (pending === 0) finish(null);
+        });
       }
+    });
+  }
+
+  /** The validated current UTC time in unix seconds, or null if none could be obtained. */
+  function getNow(): Promise<number | null> {
+    if (clock) {
+      const elapsed = deps.perfNow() - clock.anchorPerf;
+
+      if (elapsed >= 0 && elapsed < TIME_SYNC_CACHE_MS) {
+        return Promise.resolve(Math.floor((clock.anchorMs + elapsed) / 1000));
+      }
+
+      clock = null;
     }
 
-    const synchronised = trustedNowSecs() !== null;
-
-    if (!synchronised) {
-      // The usual cause is a service that is down or does not allow requests from this page (CORS).
-      const silent = deps.sources.filter((_, i) => replies[i] === null).map((source) => source.name);
-      console.warn(`[TimeSync] time not synchronised. No usable answer from: ${silent.join(', ') || 'none'}.`);
+    if (!inFlight) {
+      inFlight = fetchTime().finally(() => {
+        inFlight = null;
+      });
     }
 
-    return synchronised;
+    return inFlight;
   }
 
-  /** The synchronised time in unix seconds, or null if the time is not synchronised. */
-  function trustedNowSecs(): number | null {
-    if (!state) return null;
-
-    const sinceDate = deps.dateNow() - state.syncedAtDate;
-    const sincePerf = deps.perfNow() - state.syncedAtPerf;
-
-    if (Math.abs(sinceDate - sincePerf) > CLOCK_JUMP_TOLERANCE_MS || sincePerf > TIME_SYNC_MAX_AGE_MS) {
-      state = null;
-      return null;
-    }
-
-    return Math.floor((deps.dateNow() + state.offsetMs) / 1000);
+  /** Flushes our clock; the next getNow() fetches again. */
+  function flush(): void {
+    clock = null;
   }
 
-  /** What the validation rules need: the synchronised time if there is one, else the device clock, and which of the two it is. */
-  function ruleContext(): RuleContext {
-    const trusted = trustedNowSecs();
-
-    return trusted !== null
-      ? { nowSecs: trusted, timeTrusted: true }
-      : { nowSecs: Math.floor(deps.dateNow() / 1000), timeTrusted: false };
-  }
-
-  /** Syncs now and then every TIME_SYNC_INTERVAL_MS (and early when the time was lost). Returns a function that stops it. */
-  function start(): () => void {
-    void sync();
-
-    const timer = setInterval(() => void sync(), TIME_SYNC_INTERVAL_MS);
-    const watch = setInterval(() => {
-      if (trustedNowSecs() === null) void sync();
-    }, 60_000);
-
-    return () => {
-      clearInterval(timer);
-      clearInterval(watch);
-    };
-  }
-
-  return { sync, trustedNowSecs, ruleContext, start, isSynchronised: () => trustedNowSecs() !== null };
+  return { getNow, flush };
 }
 
 /** The app-wide instance. */
 export const timeSync = createTimeSync();
+
+/** The one function the rest of the app uses. */
+export const getNow = (): Promise<number | null> => timeSync.getNow();
+
+// The monotonic clock may stand still while the device sleeps: after a stay in the background the clock is not trusted.
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') timeSync.flush();
+  });
+}

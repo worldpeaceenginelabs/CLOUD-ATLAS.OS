@@ -65,6 +65,8 @@
   import Marketing from '../shared/Marketing.svelte';
   import CloseButton from '../shared/CloseButton.svelte';
   import { formatExpiry } from '../shared/formatExpiry';
+  import TimeModal from '../shared/TimeModal.svelte';
+  import { getNow } from '../orchestrator/TimeSync';
   import { describeLocalTime } from '../orchestrator/SharedValidationRules';
   import { INTERACTION_MODE_LABELS, type InteractionMode } from '../hexmenu/domains';
   import Onboarding from '../onboarding/Onboarding.svelte';
@@ -76,6 +78,19 @@
     : '';
 
   export let record: ListingRecord | MissionRecord | null = null;
+
+  // Snapshot of the validated time, taken when a record is opened; it stays until the details are closed or another record is opened.
+  let now: number | null = null;
+  let snapshotOf: ListingRecord | MissionRecord | null = null;
+
+  $: if (record !== snapshotOf) {
+    snapshotOf = record;
+    now = null;
+    if (record) void getNow().then((secs) => (now = secs));
+  }
+
+  /** The event time whose three-way view is open (a local time with offset), or null. */
+  let timeModalValue: string | null = null;
   /** This client's own pubkey (from `$appStore.ownPubkey`) — compared against a listing's/mission's `author` to decide whether to show the owner-only actions below. */
   export let ownPubkey: string | null = null;
   /**
@@ -511,13 +526,15 @@
           {@const when = describeLocalTime(record.content.date)}
           <div class="field">
             <span class="label">Date</span>
-            <span class="value">{when.date} {when.time} ({when.utc})</span>
+            <button class="value time-button" type="button" on:click={() => (timeModalValue = String(record.content.date))}>
+              {when.date} {when.time} ({when.utc})
+            </button>
           </div>
         {/if}
 
         <div class="field">
           <span class="label">Expires</span>
-          <span class="value">{formatExpiry(record.expiresAt)}</span>
+          <span class="value">{formatExpiry(record.expiresAt, now)}</span>
         </div>
 
         {#if categoryOf(record)}
@@ -595,6 +612,10 @@
   {/if}
 {/if}
 
+{#if timeModalValue}
+  <TimeModal value={timeModalValue} on:close={() => (timeModalValue = null)} />
+{/if}
+
 {#if showMarketing && record}
   <Marketing
     domain={record.kind === 'mission' ? 'mission' : record.domain}
@@ -605,6 +626,17 @@
 {/if}
 
 <style>
+  .time-button {
+    background: none;
+    border: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+    text-decoration: underline dotted;
+    cursor: pointer;
+  }
+
   .backdrop {
     position: fixed;
     inset: 0;

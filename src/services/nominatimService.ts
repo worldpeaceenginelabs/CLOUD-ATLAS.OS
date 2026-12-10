@@ -36,16 +36,17 @@ export interface BoundingBox {
 }
 
 // Rate limiter: max 1 request per second per Nominatim usage policy
-let lastRequestTime = 0;
+let lastRequestTime = -Infinity;
 const MIN_INTERVAL_MS = 1100;
 
 async function throttledFetch(url: string): Promise<Response> {
-  const now = Date.now();
+  // Durations only (rate limit and cache age): a stopwatch, no time of day.
+  const now = performance.now();
   const elapsed = now - lastRequestTime;
   if (elapsed < MIN_INTERVAL_MS) {
     await new Promise(resolve => setTimeout(resolve, MIN_INTERVAL_MS - elapsed));
   }
-  lastRequestTime = Date.now();
+  lastRequestTime = performance.now();
   return fetch(url, {
     headers: { 'User-Agent': USER_AGENT },
   });
@@ -59,7 +60,7 @@ const MAX_CACHE_SIZE = 100;
 function getCached(key: string): NominatimResult[] | null {
   const entry = cache.get(key);
   if (!entry) return null;
-  if (Date.now() - entry.timestamp > CACHE_TTL_MS) {
+  if (performance.now() - entry.timestamp > CACHE_TTL_MS) {
     cache.delete(key);
     return null;
   }
@@ -71,7 +72,7 @@ function setCache(key: string, data: NominatimResult[]) {
     const oldest = cache.keys().next().value;
     if (oldest) cache.delete(oldest);
   }
-  cache.set(key, { data, timestamp: Date.now() });
+  cache.set(key, { data, timestamp: performance.now() });
 }
 
 /**

@@ -458,15 +458,15 @@
 
       const position = Cesium.Cartesian3.fromDegrees(longitude, latitude);
 
-      const startTime = Date.now();
+      const startTime = performance.now();
 
       const outerPulse = new Cesium.CallbackProperty(() => {
-        const t = (Date.now() - startTime) / 1000;
+        const t = (performance.now() - startTime) / 1000;
         return 22 + 4 * Math.sin((2 * Math.PI * t) / 4);
       }, false);
 
       const innerPulse = new Cesium.CallbackProperty(() => {
-        const t = (Date.now() - startTime) / 1000 - 0.7;
+        const t = (performance.now() - startTime) / 1000 - 0.7;
         return 13 + 3 * Math.sin((2 * Math.PI * t) / 4);
       }, false);
 

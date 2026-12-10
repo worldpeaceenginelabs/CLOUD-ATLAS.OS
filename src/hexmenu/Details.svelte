@@ -2,7 +2,16 @@
   import { createEventDispatcher } from 'svelte';
   import CloseButton from '../shared/CloseButton.svelte';
   import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS } from './domains';
-  import { supportedTimeZones, deviceTimeZone } from '../orchestrator/SharedValidationRules';
+  import { supportedTimeZones, deviceTimeZone, zonedFromLocalDateTime } from '../orchestrator/SharedValidationRules';
+  import TimeModal from '../shared/TimeModal.svelte';
+
+  // The entered time as a moment (local time with offset), for the three-way view; null if nothing valid is entered.
+  let timeModalValue = null;
+
+  function showTimes() {
+    if (!values.date) return;
+    timeModalValue = zonedFromLocalDateTime(values.date, values.timeZone || deviceZone);
+  }
 
   // The time zone the date and time above are meant in: the place the event
   // happens in, which is not always where the person typing is. Defaults to
@@ -110,7 +119,7 @@
 
         {#if schema.date}
           <label class="field-label" for="details-date">
-            {schema.date.label || 'Date & Time'}{schema.date.required ? ' *' : ''}
+            {schema.date.label || 'Date & Time'} (local time){schema.date.required ? ' *' : ''}
           </label>
           <input
             id="details-date"
@@ -119,7 +128,7 @@
             value={values.date || ''}
             on:input={(e) => set('date', e.currentTarget.value)}
           />
-          <label class="field-label" for="details-timezone">Time zone of this date</label>
+          <label class="field-label" for="details-timezone">Time zone of this date (where the event happens)</label>
           <select
             id="details-timezone"
             class="text-input"
@@ -130,6 +139,10 @@
               <option value={zone}>{zone}</option>
             {/each}
           </select>
+          <button class="option" type="button" disabled={!values.date} on:click={showTimes}>Show this time in UTC and in your time</button>
+          {#if timeModalValue}
+            <TimeModal value={timeModalValue} on:close={() => (timeModalValue = null)} />
+          {/if}
           {#if !schema.date.required}
             <p class="subtle">Optional — leave empty for recurring or open-ended.</p>
           {/if}

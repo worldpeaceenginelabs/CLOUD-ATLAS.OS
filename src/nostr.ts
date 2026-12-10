@@ -194,7 +194,8 @@ import {
     kind: number;
     tags?: string[][];
     content?: string;
-    createdAt?: number;
+    /** The exact `created_at` (unix seconds) to sign with: the validated time from `getNow()`. There is no fallback to the device clock. */
+    createdAt: number;
   }
   
   export interface ReplaceableEventInput {
@@ -204,10 +205,8 @@ import {
     content: string;
     /** Overrides the client's default replaceable kind for this call. */
     kind?: number;
-    /** Lower bound for `created_at` (unix seconds). Callers pass the newest version they know of plus one, so a follow-up event (edit, tombstone) is strictly newer than its predecessor even within the same second. */
-    minCreatedAt?: number;
-    /** The exact `created_at` (unix seconds) to sign with, instead of the device clock. Callers that derive the expiration from `created_at` (or stamp with a synchronised time) pass it; `minCreatedAt` is ignored then. */
-    createdAt?: number;
+    /** The exact `created_at` (unix seconds) to sign with: the validated time from `getNow()`, raised by the caller above the newest known version if needed. There is no fallback to the device clock. */
+    createdAt: number;
   }
   
   export interface PublishWithVerifyOptions extends ReplaceableEventInput {
@@ -315,6 +314,7 @@ import {
      * which connect (or reconnect) after publish still receive them —
      * generic infrastructure for late-relay replay, not a persistence layer.
      */
+    private querySeq = 0;
     private publishReplayBuffer = new Map<string, string>(); // cacheKey -> signed ["EVENT", ...] JSON
     private conversationKeys = new Map<string, Uint8Array>(); // peer pubkey -> NIP-44 key
     private reconnectAttempts = new Map<string, number>();
@@ -444,31 +444,40 @@ import {
       const minRelaysAfterSettle = options.minRelaysAfterSettle ?? 1;
       const timeoutMs = options.timeoutMs ?? 20000;
       const pollMs = options.pollMs ?? 100;
-      const startedAt = Date.now();
-  
+      // Timeouts are plain timers: no clock is read.
+      let timedOut = false;
+      const giveUp = setTimeout(() => (timedOut = true), timeoutMs);
+      let quiet = false;
+      let quietTimer: ReturnType<typeof setTimeout> | null = null;
+      const armQuiet = () => {
+        if (quietTimer) clearTimeout(quietTimer);
+        quiet = false;
+        quietTimer = setTimeout(() => (quiet = true), settleQuietMs);
+      };
+
       let lastCount = this.getConnectedRelayCount();
-      let lastIncreaseAt = lastCount > 0 ? Date.now() : 0;
-  
-      while (Date.now() - startedAt < timeoutMs) {
-        const connected = this.getConnectedRelayCount();
-        if (connected > lastCount) lastIncreaseAt = Date.now();
-        lastCount = connected;
-  
-        if (connected >= expectedRelays) {
-          const relayUrls = this.getConnectedRelayUrls();
-          return { ok: relayUrls.length >= minRelaysAfterSettle, connected: relayUrls.length, relayUrls };
+      if (lastCount > 0) armQuiet();
+
+      try {
+        while (!timedOut) {
+          const connected = this.getConnectedRelayCount();
+          if (connected > lastCount) armQuiet();
+          lastCount = connected;
+
+          if (connected >= expectedRelays || quiet) {
+            const relayUrls = this.getConnectedRelayUrls();
+            return { ok: relayUrls.length >= minRelaysAfterSettle, connected: relayUrls.length, relayUrls };
+          }
+
+          await sleep(pollMs);
         }
-  
-        if (lastIncreaseAt > 0 && Date.now() - lastIncreaseAt >= settleQuietMs) {
-          const relayUrls = this.getConnectedRelayUrls();
-          return { ok: relayUrls.length >= minRelaysAfterSettle, connected: relayUrls.length, relayUrls };
-        }
-  
-        await sleep(pollMs);
+
+        const relayUrls = this.getConnectedRelayUrls();
+        return { ok: relayUrls.length >= minRelaysAfterSettle, connected: relayUrls.length, relayUrls };
+      } finally {
+        clearTimeout(giveUp);
+        if (quietTimer) clearTimeout(quietTimer);
       }
-  
-      const relayUrls = this.getConnectedRelayUrls();
-      return { ok: relayUrls.length >= minRelaysAfterSettle, connected: relayUrls.length, relayUrls };
     }
   
     private connectRelay(url: string): void {
@@ -591,7 +600,7 @@ import {
     publish(input: PublishOptions): NostrEvent {
       const template: EventTemplate = {
         kind: input.kind,
-        created_at: input.createdAt ?? Math.floor(Date.now() / 1000),
+        created_at: input.createdAt,
         tags: input.tags ?? [],
         content: input.content ?? '',
       };
@@ -609,7 +618,7 @@ import {
       const kind = input.kind ?? this.replaceableKind;
       const template: EventTemplate = {
         kind,
-        created_at: input.createdAt ?? Math.max(Math.floor(Date.now() / 1000), input.minCreatedAt ?? 0),
+        created_at: input.createdAt,
         tags: [['d', input.dTag], ...(input.tags ?? [])],
         content: input.content,
       };
@@ -667,17 +676,15 @@ import {
      */
     publishDeletionMarker(
       dTag: string,
+      createdAt: number,
       extraTags: string[][] = [],
       kind?: number,
-      minCreatedAt?: number,
-      createdAt?: number,
     ): NostrEvent {
       return this.publishReplaceable({
         dTag,
         tags: [['t', DELETION_TAG_VALUE], ...extraTags],
         content: '',
         kind,
-        minCreatedAt,
         createdAt,
       });
     }
@@ -800,7 +807,7 @@ import {
       const relays: string[] = [];
       const expected = new Set(connectedRelayUrls);
       const seenEose = new Set<string>();
-      const subId = `${subIdPrefix}-${Date.now()}`;
+      const subId = `${subIdPrefix}-${++this.querySeq}`;
   
       return new Promise((resolve) => {
         let settled = false;
@@ -929,11 +936,11 @@ import {
      * pubkey. `tags` are additional plaintext tags (e.g. NIP-40 expiration);
      * `p` is always added automatically per NIP-44 convention.
      */
-    sendEncrypted(toPubkey: string, plaintext: string, tags: string[][] = [], kind?: number, createdAt?: number): NostrEvent {
+    sendEncrypted(toPubkey: string, plaintext: string, createdAt: number, tags: string[][] = [], kind?: number): NostrEvent {
       const ciphertext = this.encrypt(toPubkey, plaintext);
       const template: EventTemplate = {
         kind: kind ?? this.encryptedKind,
-        created_at: createdAt ?? Math.floor(Date.now() / 1000),
+        created_at: createdAt,
         tags: [['p', toPubkey], ...tags],
         content: ciphertext,
       };

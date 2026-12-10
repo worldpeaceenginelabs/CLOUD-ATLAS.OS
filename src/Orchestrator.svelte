@@ -79,7 +79,7 @@
     deviceTimeZone,
     type ListingModelPolicy,
   } from './orchestrator/SharedValidationRules';
-  import { timeSync } from './orchestrator/TimeSync';
+  import { getNow } from './orchestrator/TimeSync';
   import { getKeypair, parseSecretKey, saveSecretKey } from './orchestrator/keyManager';
   import {
     appStore,
@@ -332,9 +332,7 @@
   let client: NostrClient | null = null;
   let connectedRelays = 0;
   /** Runs the cleanup of expired records (dbSweep.ts) every SWEEP_INTERVAL_MS. */
-  let sweepTimer: ReturnType<typeof setInterval> | null = null;
   /** Stops the regular sync of the clock with the time services (TimeSync.ts). */
-  let stopTimeSync: (() => void) | null = null;
 
   // ─── LIVE session state — at most one active at a time (§11) ───────
 
@@ -609,23 +607,28 @@
   }
 
   const TIME_UNAVAILABLE =
-    'The time could not be checked online right now, so nothing can be published. Check your connection and try again.';
+    'The time could not be checked online right now, so nothing can be done that depends on it. Check your connection and try again.';
 
   /**
-   * The time to stamp an event we publish with: the synchronised time (see
-   * TimeSync.ts), asking the time services first if it is not synchronised.
-   * Null if they cannot agree — nothing is published then, because an event
-   * stamped with a wrong clock would be taken for an offence by everyone else.
+   * The time as of the last `requireNow()`, carried forward by a stopwatch
+   * (performance.now, no device clock). Every action that needs the time
+   * (submit, search, delete, startup) asks `getNow()` first through
+   * `requireNow()`; everything it triggers afterwards reads `nowSecs()`.
    */
-  async function publishTime(): Promise<number | null> {
-    let now = timeSync.trustedNowSecs();
+  let workTime: { secs: number; perf: number } | null = null;
 
-    if (now === null) {
-      await timeSync.sync();
-      now = timeSync.trustedNowSecs();
-    }
+  /** The validated time from TimeSync (`getNow()`), or null if there is none: the caller must then do nothing. */
+  async function requireNow(): Promise<number | null> {
+    const secs = await getNow();
+    if (secs === null) return null;
 
-    return now;
+    workTime = { secs, perf: performance.now() };
+    return secs;
+  }
+
+  /** The time to stamp an event we publish with. Null if there is no validated time: nothing is published then. */
+  function publishTime(): Promise<number | null> {
+    return requireNow();
   }
 
   /** `publishTime()`, but never older than the newest version we know of for `id`: an edit or a tombstone must be strictly newer than what it replaces. */
@@ -687,10 +690,9 @@
     const dTag = id.slice(id.indexOf(':') + 1);
     const marker = client.publishDeletionMarker(
       dTag,
+      createdAt,
       [['expiration', String(tombstoneExpiration(LISTING_KIND, createdAt))]],
       LISTING_KIND,
-      undefined,
-      createdAt,
     );
 
     const own = await client.query(
@@ -720,10 +722,9 @@
     const dTag = id.slice(id.indexOf(':') + 1);
     const marker = client.publishDeletionMarker(
       dTag,
+      createdAt,
       [['expiration', String(tombstoneExpiration(MISSION_KIND, createdAt))]],
       MISSION_KIND,
-      undefined,
-      createdAt,
     );
 
     const own = await client.query(
@@ -815,6 +816,15 @@
 
     const effectiveModel = model ?? domain;
     const token = beginWorkflow();
+
+    // Everything below depends on the time: without a validated one nothing is searched or published.
+    if ((await requireNow()) === null) {
+      setError(TIME_UNAVAILABLE);
+      return;
+    }
+
+    void startTimeDependent();
+    void runSweepThrottled();
 
     if (policy.mode === 'LIVE') {
       const role = action === 'offer' ? 'provider' : 'requester';
@@ -989,11 +999,11 @@
   }
 
   function scheduleLiveHeartbeat(session: LiveSessionInternal) {
-    const nowSecs = Math.floor(Date.now() / 1000);
+    const now = nowSecs();
 
     const delayMs = Math.max(
       1000,
-      (session.expiresAt - LIVE_HEARTBEAT_LEAD_SECS - nowSecs) * 1000,
+      (session.expiresAt - LIVE_HEARTBEAT_LEAD_SECS - now) * 1000,
     );
 
     session.heartbeatTimer = setTimeout(async () => {
@@ -1189,9 +1199,8 @@
           type: 'accept',
           requestId: offer.requestId,
         }),
-        [['expiration', String(liveExpiration(createdAt))]],
-        undefined,
         createdAt,
+        [['expiration', String(liveExpiration(createdAt))]],
       );
     })();
   }
@@ -1231,7 +1240,8 @@
   function startLiveDmListener(session: LiveSessionInternal) {
     if (!client) return;
 
-    const since = Math.floor(Date.now() / 1000);
+    // Two minutes back from the validated time: absorbs clock skew between the two phones.
+    const since = nowSecs() - 120;
 
     const filter = buildFilter({
       kinds: [DEFAULT_ENCRYPTED_KIND],
@@ -1507,7 +1517,7 @@
     if (!client) return null;
 
     const own = client.pubkey;
-    const now = Math.floor(Date.now() / 1000);
+    const now = nowSecs();
     const fingerprint = canonicalize(content);
 
     let persisted: ListingRecord[] = [];
@@ -1729,8 +1739,11 @@
   // LISTING search — snapshots over the local cache
   // ═══════════════════════════════════════════════════════════════════
 
+  /** The validated time as of the last `requireNow()`. Only called inside work that started with one. */
   function nowSecs(): number {
-    return Math.floor(Date.now() / 1000);
+    if (!workTime) throw new Error('nowSecs() called before a validated time was obtained');
+
+    return workTime.secs + Math.floor((performance.now() - workTime.perf) / 1000);
   }
 
   /** The oldest `created_at` a live listing can have: the rules (SharedValidationRules.ts) let nothing live longer than ABSOLUTE_MAX_VALIDITY_DAYS after its `created_at`. */
@@ -1942,7 +1955,7 @@
 
     // Only the newest page counts as "loaded", and only if enough relays answered it. Gap fetches never touch the entry.
     if (until === undefined && answered >= MIN_COMPLETE_RELAYS) {
-      s.fetched[areaKey(s)] = { at: Date.now() };
+      s.fetched[areaKey(s)] = { at: nowSecs() * 1000 };
     }
 
     await checkNewTombstones(s, token);
@@ -2036,6 +2049,7 @@
   /** On every relay connect: which of the caller's own listings have been deleted (e.g. from another device)? */
   async function checkOwnTombstonesOnRelay(url: string) {
     if (!client) return;
+    if ((await requireNow()) === null) return;
 
     await runRelayPages(
       relayPage(url, LISTING_QUERY_TIMEOUT_MS),
@@ -2138,6 +2152,11 @@
 
     listingWorkflowToken = token;
 
+    if ((await requireNow()) === null) {
+      setError(TIME_UNAVAILABLE);
+      return;
+    }
+
     const outcome = await fetchListingPage(session, token, lo, hi);
 
     if (outcome === null) return;
@@ -2159,6 +2178,11 @@
     const token = beginWorkflow();
 
     listingWorkflowToken = token;
+
+    if ((await requireNow()) === null) {
+      setError(TIME_UNAVAILABLE);
+      return;
+    }
 
     session.scope = scope;
 
@@ -2245,11 +2269,24 @@
    * the deleted listings and missions from memory as well. The database is
    * cleaned first, so memory never shows less than the database still holds.
    */
+  const SWEEP_MIN_GAP_MS = SWEEP_INTERVAL_MS;
+  let lastSweepPerf = -Infinity;
+
+  /** Cleans up at most once per SWEEP_INTERVAL_MS, and only when an action has just obtained a validated time (no timer asks for one). */
+  async function runSweepThrottled() {
+    if (performance.now() - lastSweepPerf < SWEEP_MIN_GAP_MS) return;
+
+    lastSweepPerf = performance.now();
+    await runSweep();
+  }
+
   async function runSweep() {
     try {
-      for (const url of pipeline.releaseExpiredRelays()) client?.unblockRelay(url);
+      if ((await requireNow()) === null) return;
 
-      const removed = await sweepExpired(Math.floor(Date.now() / 1000));
+      for (const url of await pipeline.releaseExpiredRelays()) client?.unblockRelay(url);
+
+      const removed = await sweepExpired(nowSecs());
 
       for (const id of removed.listings) forgetListing(id);
       for (const id of removed.missions) removeMissionFromStore(id);
@@ -2559,7 +2596,15 @@
 
     missionSyncRunning.add(url);
 
-    const startedAt = Math.floor(Date.now() / 1000);
+    const validNow = await requireNow();
+
+    if (validNow === null) {
+      // No validated time: no sync now; the next relay connect or the next action tries again.
+      missionSyncRunning.delete(url);
+      return;
+    }
+
+    const startedAt = validNow;
     const windowStart = startedAt - MISSION_TTL_DAYS * 86400;
     const cursor = await getSyncCursor(url);
 
@@ -2683,99 +2728,130 @@
 
     client.connect();
 
-    // Expired records are removed from the database before anything is read from it.
-    await runSweep();
+    // The time-dependent part of the startup runs in the background, after the interface is up.
+    void startTimeDependent();
+  });
 
-    const cached =
-      await loadAllListings();
+  /**
+   * Everything at startup that depends on the time: cleanup, loading the
+   * stored records, the deep link, the mission and tombstone sync. It asks
+   * for a validated time; without one it does nothing and the next submit,
+   * search or delete tries again.
+   */
+  let timeDependentStarted = false;
+  let timeDependentStarting: Promise<void> | null = null;
 
-    const now =
-      Math.floor(Date.now() / 1000);
+  function startTimeDependent(): Promise<void> {
+    if (timeDependentStarted) return Promise.resolve();
 
-    for (const record of cached) {
-      // `createdAt`, `expiresAt` and an explicit participation mode are
-      // required: a cached listing without them (or already expired) is
-      // dropped from the cache.
-      if (
-        typeof record.createdAt !== 'number' ||
-        record.expiresAt <= now ||
-        !isInteractionMode(record.content?.interactionMode)
-      ) {
-        deleteListingPersisted(
-          record.id,
-        ).catch(() => {});
-        continue;
-      }
+    timeDependentStarting ??= (async () => {
+      try {
+        if (!client || destroyed) return;
 
-      cachedListings.set(record.id, record);
-    }
+        if ((await requireNow()) === null) return;
 
-    coverage = await loadCoverage(horizonSecs());
+        timeDependentStarted = true;
 
-    // Only the caller's own listings are on the map after a start; anyone
-    // else's appear through a search.
-    const own: Record<string, ListingRecord> = {};
+        // Expired records are removed from the database before anything is read from it.
+        await runSweep();
+        if (!workTime) return;
 
-    for (const record of cachedListings.values()) {
-      if (record.author === client.pubkey) own[record.id] = record;
-    }
+        const cached =
+          await loadAllListings();
 
-    if (Object.keys(own).length > 0) {
-      appStore.update((s) => ({
-        ...s,
-        listings: { ...s.listings, ...own },
-      }));
-    }
+        const now = nowSecs();
 
-    const cachedMissions =
-      await loadAllMissions();
+        for (const record of cached) {
+          // `createdAt`, `expiresAt` and an explicit participation mode are
+          // required: a cached listing without them (or already expired) is
+          // dropped from the cache.
+          if (
+            typeof record.createdAt !== 'number' ||
+            record.expiresAt <= now ||
+            !isInteractionMode(record.content?.interactionMode)
+          ) {
+            deleteListingPersisted(
+              record.id,
+            ).catch(() => {});
+            continue;
+          }
 
-    if (cachedMissions.length > 0) {
-      const hydratedMissions:
-        Record<string, MissionRecord> = {};
-
-      for (const mission of cachedMissions) {
-        // `createdAt` and `expiresAt` are required: a cached mission
-        // without them (or already expired) is dropped from cache and store.
-        if (
-          typeof mission.createdAt !== 'number' ||
-          typeof mission.expiresAt !== 'number' ||
-          mission.expiresAt <= now
-        ) {
-          deleteMissionPersisted(
-            mission.id,
-          ).catch(() => {});
-          continue;
+          cachedListings.set(record.id, record);
         }
 
-        hydratedMissions[mission.id] =
-          mission;
+        coverage = await loadCoverage(horizonSecs());
+
+        // Only the caller's own listings are on the map after a start; anyone
+        // else's appear through a search.
+        const own: Record<string, ListingRecord> = {};
+
+        for (const record of cachedListings.values()) {
+          if (record.author === client.pubkey) own[record.id] = record;
+        }
+
+        if (Object.keys(own).length > 0) {
+          appStore.update((s) => ({
+            ...s,
+            listings: { ...s.listings, ...own },
+          }));
+        }
+
+        const cachedMissions =
+          await loadAllMissions();
+
+        if (cachedMissions.length > 0) {
+          const hydratedMissions:
+            Record<string, MissionRecord> = {};
+
+          for (const mission of cachedMissions) {
+            // `createdAt` and `expiresAt` are required: a cached mission
+            // without them (or already expired) is dropped from cache and store.
+            if (
+              typeof mission.createdAt !== 'number' ||
+              typeof mission.expiresAt !== 'number' ||
+              mission.expiresAt <= now
+            ) {
+              deleteMissionPersisted(
+                mission.id,
+              ).catch(() => {});
+              continue;
+            }
+
+            hydratedMissions[mission.id] =
+              mission;
+          }
+
+          appStore.update((s) => ({
+            ...s,
+            missions: {
+              ...s.missions,
+              ...hydratedMissions,
+            },
+          }));
+        }
+
+        // Resolve an App.svelte deep link only after the Nostr client exists and
+        // the local records are loaded: what the link fetches is then judged
+        // against what we already hold.
+        if (openDeepLink) {
+          fetchEntityByDeepLink(openDeepLink);
+        }
+
+        startRelaySync();
+
+        startTombstoneWatchers();
+
+
+      } catch (err) {
+        timeDependentStarted = false;
+        console.warn('[Orchestrator] Startup could not finish:', err);
+      } finally {
+        timeDependentStarting = null;
       }
+    })();
 
-      appStore.update((s) => ({
-        ...s,
-        missions: {
-          ...s.missions,
-          ...hydratedMissions,
-        },
-      }));
-    }
-
-    // Resolve an App.svelte deep link only after the Nostr client exists and
-    // the local records are loaded: what the link fetches is then judged
-    // against what we already hold.
-    if (openDeepLink) {
-      fetchEntityByDeepLink(openDeepLink);
-    }
-
-    startRelaySync();
-
-    startTombstoneWatchers();
-
-    sweepTimer = setInterval(runSweep, SWEEP_INTERVAL_MS);
-
-    stopTimeSync = timeSync.start();
-  });
+    return timeDependentStarting;
+  }
 
   onDestroy(() => {
     cancelActiveLiveSession();
@@ -2792,8 +2868,6 @@
 
     missionSyncRetryTimers.clear();
 
-    if (sweepTimer) clearInterval(sweepTimer);
-    stopTimeSync?.();
 
     client?.disconnect();
   });

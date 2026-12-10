@@ -17,7 +17,8 @@
   // The only thing computed here is how the times read: "Updated 2 min ago"
   // is re-rendered on a timer from the fetch time it is given.
 
-  import { createEventDispatcher, onDestroy } from 'svelte';
+  import { createEventDispatcher } from 'svelte';
+  import { getNow } from '../orchestrator/TimeSync';
   import type { ListingViewState } from '../orchestrator/appStore';
   import { INTERACTION_MODE_LABELS } from '../hexmenu/domains';
   import { formatExpiry } from '../shared/formatExpiry';
@@ -27,10 +28,15 @@
 
   const dispatch = createEventDispatcher();
 
-  let now = Date.now();
-  const ticker = setInterval(() => (now = Date.now()), 15_000);
+  // A snapshot of the validated time, taken when the list is shown and again when a new search or submit replaces the view.
+  // It stays as it is until then (no ticker).
+  let now: number | null = null;
+  let snapshotOf: ListingViewState | null = null;
 
-  onDestroy(() => clearInterval(ticker));
+  $: if (view !== snapshotOf) {
+    snapshotOf = view;
+    void getNow().then((secs) => (now = secs));
+  }
 
   function ago(at: number, nowMs: number): string {
     const secs = Math.max(0, Math.floor((nowMs - at) / 1000));
@@ -62,8 +68,8 @@
     <div class="titles">
       <span class="area">{view.areaLabel}</span>
 
-      {#if view.updatedAt !== null}
-        <span class="updated">Updated {ago(view.updatedAt, now)}</span>
+      {#if view.updatedAt !== null && now !== null}
+        <span class="updated">Updated {ago(view.updatedAt, now * 1000)}</span>
       {/if}
     </div>
 
@@ -75,7 +81,7 @@
       {#if row.type === 'listing'}
         <button type="button" class="row" on:click={() => dispatch('open', { id: row.id })}>
           <span class="title">{row.title}</span>
-          <span class="meta">{row.category} · expires {formatExpiry(row.expiresAt)}</span>
+          <span class="meta">{row.category} · expires {formatExpiry(row.expiresAt, now)}</span>
           <span class="badge">{INTERACTION_MODE_LABELS[row.interactionMode]}</span>
         </button>
       {:else}

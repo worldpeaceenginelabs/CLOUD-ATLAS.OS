@@ -3,6 +3,7 @@
   import CloseButton from '../shared/CloseButton.svelte';
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION1_STEPS } from '../onboarding/missionSteps';
+  import { getNow } from '../orchestrator/TimeSync';
 
   const dispatch = createEventDispatcher();
 
@@ -18,6 +19,19 @@
   let stars = 0;
   let lastShareAt = 0;
   let countdownLabel = '';
+
+  // The validated time (getNow) as of the last snapshot, carried forward by a stopwatch. Null: no validated time yet.
+  let clock: { ms: number; perf: number } | null = null;
+
+  async function takeSnapshot(): Promise<number | null> {
+    const secs = await getNow();
+    clock = secs === null ? null : { ms: secs * 1000, perf: performance.now() };
+    return secs === null ? null : secs * 1000;
+  }
+
+  function nowMs(): number | null {
+    return clock ? clock.ms + (performance.now() - clock.perf) : null;
+  }
   let copied = false;
   let pageUrl = '';
 
@@ -34,10 +48,11 @@
     { name: 'VK', href: `https://vk.com/share.php?url=${pageUrl}&title=${encoded}&comment=${encoded}` },
   ];
 
+  // Without a validated time the cooldown cannot be judged: it counts as running, so no star is given.
   $: countdownActive =
     stars > 0 &&
     stars < 3 &&
-    Date.now() - lastShareAt < DAY;
+    (clock === null || clock.ms + (performance.now() - clock.perf) - lastShareAt < DAY);
 
   $: missionStatsText = (() => {
     if (stars >= 3) {
@@ -72,7 +87,7 @@
       lastShareAt = 0;
     }
 
-    updateCountdown();
+    void takeSnapshot().then(updateCountdown);
 
     const interval = setInterval(updateCountdown, 1000);
     const tourId = setTimeout(startTourIfFirstTime, TOUR_DELAY_MS);
@@ -124,7 +139,14 @@
       return;
     }
 
-    const remaining = DAY - (Date.now() - lastShareAt);
+    const current = nowMs();
+
+    if (current === null) {
+      countdownLabel = '';
+      return;
+    }
+
+    const remaining = DAY - (current - lastShareAt);
 
     if (remaining <= 0) {
       countdownLabel = '';
@@ -142,11 +164,16 @@
       `${String(seconds).padStart(2, '0')}`;
   }
 
-  function earnStar() {
-    if (stars >= 3 || countdownActive) return;
+  async function earnStar() {
+    if (stars >= 3) return;
+
+    // A day is judged by the validated time, asked fresh for each share.
+    const now = await takeSnapshot();
+    if (now === null || stars >= 3) return;
+    if (stars > 0 && now - lastShareAt < DAY) return;
 
     stars += 1;
-    lastShareAt = Date.now();
+    lastShareAt = now;
 
     saveState();
     updateCountdown();

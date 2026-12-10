@@ -599,11 +599,12 @@ function checkListingExpiration(event: NostrEvent, policy: ListingModelPolicy, c
 // ═══════════════════════════════════════════════════════════════════════
 
 export interface RuleContext {
-  /** Current unix seconds: the synchronised time if there is one, else the device clock. */
+  /** Current unix seconds, validated by TimeSync (`getNow()`). */
   nowSecs: number;
-  /** True if `nowSecs` comes from TimeSync. Only then may a time-window violation blacklist. */
-  timeTrusted: boolean;
 }
+
+/** A LIVE claim or message this long past its expiration is dropped on arrival. */
+export const EXPIRED_LIVE_GRACE_SECS = 10;
 
 export interface ValidatedListing {
   type: 'listing';
@@ -660,9 +661,7 @@ export function isKnownKind(kind: number): boolean {
  */
 export function validateEvent(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   if (event.created_at > ctx.nowSecs + EVENT_MAX_FUTURE_SECS) {
-    return ctx.timeTrusted
-      ? violation('created_at is too far in the future')
-      : drop('created_at is too far in the future (time not synchronised, nobody blamed)');
+    return violation('created_at is too far in the future');
   }
 
   switch (event.kind) {
@@ -671,9 +670,9 @@ export function validateEvent(event: NostrEvent, ctx: RuleContext): Verdict<Vali
     case MISSION_KIND:
       return isTombstone(event) ? validateTombstone(event) : validateMission(event);
     case LIVE_KIND:
-      return validateLive(event);
+      return validateLive(event, ctx);
     case ENCRYPTED_KIND:
-      return validateDm(event);
+      return validateDm(event, ctx);
     default:
       return drop('unknown kind');
   }
@@ -793,7 +792,7 @@ function validateMission(event: NostrEvent): Verdict<Validated> {
 const GEOHASH = /^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$/;
 const LIVE_T_TAG = /^(need|offer)-(.+)$/;
 
-function validateLive(event: NostrEvent): Verdict<Validated> {
+function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   if (!onlyTagNames(event, ['d', 't', 'g', 'expiration'])) return violation('LIVE claim carries a tag it never has');
 
   const dTag = singleTag(event, 'd');
@@ -815,10 +814,12 @@ function validateLive(event: NostrEvent): Verdict<Validated> {
   const expiration = checkFixedExpiration(event, liveExpiration(event.created_at));
   if (expiration.ok === false) return expiration;
 
+  if (expiration.value + EXPIRED_LIVE_GRACE_SECS < ctx.nowSecs) return drop('LIVE claim is already expired');
+
   return pass({ type: 'live', dTag, expiresAt: expiration.value, content });
 }
 
-function validateDm(event: NostrEvent): Verdict<Validated> {
+function validateDm(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   if (!onlyTagNames(event, ['p', 'expiration'])) return violation('message carries a tag it never has');
 
   const recipient = singleTag(event, 'p');
@@ -828,6 +829,8 @@ function validateDm(event: NostrEvent): Verdict<Validated> {
 
   const expiration = checkFixedExpiration(event, liveExpiration(event.created_at));
   if (expiration.ok === false) return expiration;
+
+  if (expiration.value + EXPIRED_LIVE_GRACE_SECS < ctx.nowSecs) return drop('message is already expired');
 
   return pass({ type: 'dm', recipient, expiresAt: expiration.value });
 }

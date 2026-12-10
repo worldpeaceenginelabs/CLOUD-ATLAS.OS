@@ -90,7 +90,7 @@ import {
   type ValidatedTombstone,
   type Verdict,
 } from './SharedValidationRules';
-import { timeSync } from './TimeSync';
+import { getNow } from './TimeSync';
 
 export type { NostrEvent };
 
@@ -154,10 +154,8 @@ export type IngestResult =
   | { status: 'error'; reason: string };
 
 export interface PipelineDeps {
-  /** Device clock in ms. */
-  now?: () => number;
-  /** The time the rules are judged by; by default the synchronised time. */
-  ruleContext?: () => RuleContext;
+  /** The validated current time in unix seconds, or null if there is none (default: TimeSync's `getNow`). Without it the pipeline does nothing. */
+  getNow?: () => Promise<number | null>;
   computeId?: (event: NostrEvent) => string;
   verifySignature?: (event: NostrEvent) => boolean;
   /** Decrypts a LIVE message; null if it cannot be read. Needs the secret key, so the caller provides it. */
@@ -363,8 +361,7 @@ function rejected(stage: 'receive' | 'verify' | 'apply', reason: string, blackli
 
 export function createPipeline(overrides: PipelineDeps = {}) {
   const deps = {
-    now: overrides.now ?? (() => Date.now()),
-    ruleContext: overrides.ruleContext ?? (() => timeSync.ruleContext()),
+    getNow: overrides.getNow ?? getNow,
     computeId:
       overrides.computeId ??
       ((event: NostrEvent) => {
@@ -403,7 +400,26 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   const runAgain = new Set<string>();
   const background = new Set<Promise<void>>();
 
-  const currentSecs = () => deps.ruleContext().nowSecs;
+  /**
+   * The validated time, as of the last `refreshTime()`, carried forward by a
+   * monotonic stopwatch (no device clock). Every public entry point asks
+   * `getNow()` first, so everything below it works with this one value.
+   * Until a time has been validated it is 0, which keeps blocks and
+   * blacklist entries in force and expires nothing.
+   */
+  let timeBase: { secs: number; perf: number } | null = null;
+
+  const currentSecs = () => (timeBase ? timeBase.secs + Math.floor((performance.now() - timeBase.perf) / 1000) : 0);
+  const ruleContext = (): RuleContext => ({ nowSecs: currentSecs() });
+
+  /** Asks `getNow()`; false if there is no validated time (the caller then does nothing). */
+  async function refreshTime(): Promise<boolean> {
+    const secs = await deps.getNow();
+    if (secs === null) return false;
+
+    timeBase = { secs, perf: performance.now() };
+    return true;
+  }
 
   // ─── blacklist ───────────────────────────────────────────────────────
 
@@ -414,10 +430,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
         const db = await getDb();
         for (const row of await db.getAll<BlacklistRecord>(STORE_BLACKLIST)) blacklist.set(row.pubkey, row.expiresAt);
 
-        const now = currentSecs();
-        for (const row of await db.getAll<RelayBlockRecord>(STORE_RELAY_BLOCKS)) {
-          if (row.expiresAt > now) relayBlocks.set(row.url, row.expiresAt);
-        }
+        // No time is needed here (init reads the database only): every stored block is kept until
+        // `releaseExpiredRelays()` has a validated time to judge it by.
+        for (const row of await db.getAll<RelayBlockRecord>(STORE_RELAY_BLOCKS)) relayBlocks.set(row.url, row.expiresAt);
       })().catch((err) => {
         ready = null;
         throw err;
@@ -513,8 +528,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   }
 
   /** Forgets the blocks that have run out and returns those relays, so the caller can connect to them again. */
-  function releaseExpiredRelays(): string[] {
+  async function releaseExpiredRelays(): Promise<string[]> {
     const released: string[] = [];
+    if (!(await refreshTime())) return released;
 
     for (const [url, until] of relayBlocks) {
       if (until <= currentSecs()) {
@@ -554,7 +570,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   }
 
   /** For a relay fault reported from outside the pipeline (the transport saw a message that is not JSON). */
-  function reportRelayFault(url: string, reason: string): Promise<void> {
+  async function reportRelayFault(url: string, reason: string): Promise<void> {
+    if (!(await refreshTime())) return;
+
     faultRelay(url, reason);
     return Promise.all([...relayBlockWrites]).then(() => undefined);
   }
@@ -612,6 +630,11 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       await init();
     } catch (err) {
       const failure: IngestResult = { status: 'error', reason: `blacklist could not be loaded: ${errorText(err)}` };
+      return items.map(() => failure);
+    }
+
+    if (!(await refreshTime())) {
+      const failure: IngestResult = { status: 'error', reason: 'no validated time' };
       return items.map(() => failure);
     }
 
@@ -777,7 +800,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     }
 
     // APPLY
-    const verdict = validateEvent(event, deps.ruleContext());
+    const verdict = validateEvent(event, ruleContext());
     if (verdict.ok === false) return { result: await reject(event.pubkey, verdict), closes: true };
 
     const validated = verdict.value;
@@ -937,6 +960,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
   /** What a pubkey has active right now, from the database. */
   async function activeNow(pubkey: string): Promise<ActiveEntities> {
+    await refreshTime();
     const db = await getDb();
     const nowSecs = currentSecs();
 
