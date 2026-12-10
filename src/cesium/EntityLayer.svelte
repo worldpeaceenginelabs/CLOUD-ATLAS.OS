@@ -47,8 +47,8 @@
 
   import * as Cesium from 'cesium';
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-  import { camera, entity, pick, location, route } from './api';
-  import type { EntityOptions, RoutePreview } from './api';
+  import { camera, entity, pick, location, route, partnerMarker as partnerMarkerApi } from './api';
+  import type { EntityOptions, RoutePreview, PartnerMarker } from './api';
   import { appStore, type AppState, type EntityRecord, type LiveRecord, type ListingRecord, type MissionRecord, type DeepLink } from '../orchestrator/appStore';
   import EntityDetails from './EntityDetails.svelte';
   import ProfilePanel from '../profile/ProfilePanel.svelte';
@@ -424,6 +424,47 @@
 
   $: if (globeReady) syncDriverRoutePreview($appStore.live);
 
+  // ─── The other side of a match: one marker that follows his position ───
+  //
+  // Shown from the match until a person ends the ride (the record is gone or no longer "matched" then), so both can
+  // find each other at the meeting point. Position is shared every 20 s; older than PARTNER_STALE_SECS the marker is
+  // drawn faded. All drawing lives in cesium/partnerMarker.ts, reached through api.ts.
+  const PARTNER_STALE_SECS = 60;
+  let partnerMarker: PartnerMarker | null = null;
+
+  function ageLabel(now: number, at: number): string {
+    if (!(now > 0)) return '';
+    // Whole 5-second steps, so the label changes only every 5 s.
+    const step = Math.floor(Math.max(0, now - at) / 5) * 5;
+    return step < 60 ? ` · ${step} s ago` : ` · ${Math.floor(step / 60)} min ago`;
+  }
+
+  function syncPartnerMarker(live: LiveRecord | null, now: number) {
+    const partner = live?.status === 'matched' ? live.share?.partner ?? null : null;
+
+    if (!partner) {
+      partnerMarker?.remove();
+      partnerMarker = null;
+      return;
+    }
+
+    const state = {
+      longitude: partner.lon,
+      latitude: partner.lat,
+      label: `${live?.role === 'requester' ? 'Driver' : 'Rider'}${ageLabel(now, partner.at)}`,
+      stale: now > 0 && now - partner.at > PARTNER_STALE_SECS,
+    };
+
+    try {
+      if (partnerMarker) partnerMarker.update(state);
+      else partnerMarker = partnerMarkerApi.show(state);
+    } catch {
+      // Cesium viewer not mounted yet — retried on the next store change.
+    }
+  }
+
+  $: if (globeReady) syncPartnerMarker($appStore.live, $appStore.liveNow);
+
   function enableEntityPicking() {
     try {
       pick.entity.enable((picked) => {
@@ -534,6 +575,9 @@
 
     driverRoutePreview?.remove();
     driverRoutePreview = null;
+
+    partnerMarker?.remove();
+    partnerMarker = null;
   });
 </script>
 

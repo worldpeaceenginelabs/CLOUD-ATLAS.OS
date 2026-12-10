@@ -897,6 +897,8 @@
   const liveClock = setInterval(() => {
     try {
       liveNow = nowSecs();
+      // The map reads the same time for the age of the partner's marker.
+      if (liveState) appStore.update((s) => (s.liveNow === liveNow ? s : { ...s, liveNow }));
     } catch {
       // No validated time yet.
     }

@@ -10,6 +10,8 @@ import { createAreaPicker } from './pickArea';
 import type { AreaPicker, BoundingBox } from './pickArea';
 import { previewRoute } from './route';
 import type { RouteHandle } from './route';
+import { createPartnerMarker } from './partnerMarker';
+import type { PartnerMarkerHandle, PartnerMarkerState } from './partnerMarker';
 import { addEntity, removeEntity } from './entity';
 import type { EntityOptions } from './entity';
 
@@ -217,6 +219,21 @@ export const route = {
 };
 
 /* -------------------------------------------------------------------------- */
+/* Partner marker                                                             */
+/* -------------------------------------------------------------------------- */
+
+/** Public names for the partner marker's state and handle; same shapes as partnerMarker.ts's own. */
+export type PartnerMarker = PartnerMarkerHandle;
+export type PartnerMarkerOptions = PartnerMarkerState;
+
+export const partnerMarker = {
+  /** Draw the marker of the other side of a match; move it later with the returned handle's update(). */
+  show(state: PartnerMarkerOptions): PartnerMarker {
+    return createPartnerMarker(requireViewer(), state);
+  }
+};
+
+/* -------------------------------------------------------------------------- */
 /* Entity (generic add/remove)                                                */
 /* -------------------------------------------------------------------------- */
 
@@ -244,4 +261,4 @@ export const entity = {
 /* -------------------------------------------------------------------------- */
 
 /** Same capabilities, grouped for call sites that prefer `globe.camera...`, `globe.pick...` etc. */
-export const globe = { camera, location, pick, route, entity };
+export const globe = { camera, location, pick, route, partnerMarker, entity };
