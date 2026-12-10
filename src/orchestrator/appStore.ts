@@ -164,6 +164,8 @@ export interface AppState {
   inFlight: boolean;
   /** The current LIVE session's public view, if any (LIVE has no persisted history — one at a time, see §11). */
   live: LiveRecord | null;
+  /** A LIVE session is running in another window of this app; this one can take it over. */
+  liveElsewhere: boolean;
   /** The LISTING records drawn on the map: the caller's own plus the results of the active map search, keyed by `${author}:${dTag}`. Everything ever received lives in the local cache (IndexedDB), not here. */
   listings: Record<string, ListingRecord>;
   /** All known Missions, keyed by `${author}:${dTag}` — logically separate from live/listings (orchestrator-prompt-mission.md §9), a different Store slice entirely, not commingled with either. */
@@ -185,6 +187,7 @@ export interface AppState {
 const initialState: AppState = {
   inFlight: false,
   live: null,
+  liveElsewhere: false,
   listings: {},
   missions: {},
   listingView: null,

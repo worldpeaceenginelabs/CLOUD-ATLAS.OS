@@ -29,6 +29,7 @@ export class Peer {
           const msg = JSON.parse(line);
           if (msg.state) this.states.push(msg.state);
           if (msg.warn) this.warnings.push(msg.warn);
+          if (msg.reloaded) this.reloads = (this.reloads ?? 0) + 1;
         } catch {}
       }
     });
@@ -40,6 +41,12 @@ export class Peer {
   click(label) { this.send({ cmd: 'click', label }); }
   /** Shortens the handshake's waiting times for a test. */
   timings(values) { this.send({ cmd: 'timings', values }); }
+  /** The page is reloaded; resolves once the new instance has been created. */
+  async reload() {
+    const n = this.reloads ?? 0;
+    this.send({ cmd: 'reload' });
+    await this.waitFor((p) => (p.reloads ?? 0) > n, 'reload');
+  }
   submit(action, content) {
     this.send({ cmd: 'submit', action, payload: { tags: [['domain', 'move'], ['model', 'ridehailing']], content: JSON.stringify(content) } });
   }

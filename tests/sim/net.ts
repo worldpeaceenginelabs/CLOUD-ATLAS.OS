@@ -9,6 +9,8 @@ import {
   claimBody,
   claimTags,
   counterTagOf,
+  discoveryCells,
+  restoreLive,
   initLive,
   nextDeadline,
   stepLive,
@@ -173,6 +175,22 @@ export class SimPeer {
     this.run(started.actions);
   }
 
+  /** The page was reloaded: only the stored state survives; subscriptions and timers are set up again from it. */
+  reload() {
+    if (!this.state) return;
+    const stored: LiveState = JSON.parse(JSON.stringify(this.state));
+    this.discovery = null;
+    this.dmListener = false;
+    const step = restoreLive(stored, this.world.now);
+    this.state = step.state;
+    this.history.push(step.state);
+    this.run(step.actions);
+  }
+
+  get listening() {
+    return { discovery: this.discovery !== null, dm: this.dmListener };
+  }
+
   wakeAt(): number | null {
     return this.state ? nextDeadline(this.state) : null;
   }
@@ -204,7 +222,7 @@ export class SimPeer {
           }
           break;
         case 'startDiscovery':
-          this.discovery = { counterTag: counterTagOf(this.state!), cells: [this.state!.geohash] };
+          this.discovery = { counterTag: counterTagOf(this.state!), cells: discoveryCells(this.state!.geohash, this.state!.expandLevel) };
           for (const c of this.world.liveClaims()) this.world.after(this.world.claimDelay(c), () => this.onClaim(c));
           break;
         case 'updateDiscovery':
@@ -238,8 +256,6 @@ export class SimPeer {
           break;
         // The Orchestrator ends the workflow / clears the store here; nothing to do in the simulation.
         case 'syncStore':
-        case 'beginWorkflow':
-        case 'finishWorkflow':
         case 'discard':
           break;
       }

@@ -258,3 +258,83 @@ test('the rider cancels while confirming: the driver is released and drops the r
     await driver.waitFor((p) => p.live && p.live.offer === null && p.live.awaitingConfirmation === false, 'driver released and request dropped', 9000);
   } finally { close(); }
 });
+
+// ─── Step 4: a reload ends nothing ───
+
+test('reload while searching: the session is back, goes on searching and still gets matched', async () => {
+  const { relay, peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    await rider.reload();
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching again after the reload');
+
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+    driver.click('Accept');
+    await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched');
+    await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched');
+  } finally { close(); }
+});
+
+test('reload while the rider is confirming: the attempt goes on and the match stands', async () => {
+  const { relay, peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+
+    relay.faults.handle = (_url, e) => (isMatchedClaim(e) ? 'drop' : 'ok');
+    driver.click('Accept');
+    await rider.waitFor((p) => p.live?.status === 'confirming', 'rider confirming');
+
+    relay.faults.handle = () => 'ok';
+    await rider.reload();
+    await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched after the reload', 12000);
+    await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched');
+  } finally { close(); }
+});
+
+test('reload after the match: both are still matched, nothing ended', async () => {
+  const { relay, peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+    driver.click('Accept');
+    await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched');
+    await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched');
+
+    await rider.reload();
+    await driver.reload();
+    await sleep(2500);
+    assert.equal(rider.live?.status, 'matched');
+    assert.equal(driver.live?.status, 'matched');
+    assert.equal(rider.live.peerPubkey, driver.live.ownPubkey ?? rider.live.peerPubkey);
+  } finally { close(); }
+});
+
+test('a running live ride has precedence: another search is refused with a notice, the ride goes on', async () => {
+  const { peers: [rider], close } = await setup(['rider']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    rider.send({ cmd: 'submitAgain', action: 'search', payload: { tags: [['domain', 'move'], ['model', 'ridehailing']], content: JSON.stringify({ ...RIDER_CONTENT, again: true }) } });
+    await rider.waitFor((p) => /live ride is running/.test(p.states.at(-1)?.lastError ?? ''), 'the notice');
+    assert.equal(rider.live.status, 'searching');
+  } finally { close(); }
+});
+
+test('the session is not ended by a reload even when nobody comes: the rider still searches after it', async () => {
+  const { peers: [rider], close } = await setup(['rider']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    await rider.reload();
+    await sleep(1500);
+    assert.equal(rider.live?.status, 'searching');
+    assert.equal(rider.states.at(-1).inFlight, false);
+  } finally { close(); }
+});

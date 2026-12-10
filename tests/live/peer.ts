@@ -42,7 +42,7 @@ const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
 const { appStore } = await import('../../src/orchestrator/appStore');
 const { setLiveTimings } = await import('../../src/orchestrator/liveCore');
 
-const component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
+let component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
 
 let last = '';
 appStore.subscribe((s: any) => {
@@ -66,6 +66,14 @@ rl.on('line', (line) => {
   if (cmd.cmd === 'submit') component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
   if (cmd.cmd === 'click') click(cmd.label);
   if (cmd.cmd === 'timings') setLiveTimings(cmd.values);
+  if (cmd.cmd === 'reload') {
+    // The page goes away and comes back: only what is on disk (the IndexedDB) survives.
+    component.$destroy();
+    appStore.update((s: any) => ({ ...s, live: null, inFlight: false, lastError: null }));
+    component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
+    log({ reloaded: true });
+  }
+  if (cmd.cmd === 'submitAgain') component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
   if (cmd.cmd === 'exit') process.exit(0);
 });
 

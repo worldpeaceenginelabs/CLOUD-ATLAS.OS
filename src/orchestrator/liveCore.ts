@@ -226,9 +226,6 @@ export type LiveAction =
   | { type: 'closeSubs' }
   /** Send this outbox entry and report back with `sendResult`. */
   | { type: 'send'; entry: OutboxEntry }
-  /** The workflow (busy, abortable) starts again: a match that did not hold put the rider back to searching. */
-  | { type: 'beginWorkflow' }
-  | { type: 'finishWorkflow' }
   | { type: 'discard' };
 
 export interface LiveStep {
@@ -325,7 +322,7 @@ export function endSession(state: LiveState, finalStatus: 'matched' | 'expired' 
 
   // A match keeps listening for messages; everything else is over.
   const stop: LiveAction = finalStatus === 'matched' ? { type: 'closeDiscovery' } : { type: 'closeSubs' };
-  return { state: next, actions: [stop, { type: 'finishWorkflow' }] };
+  return { state: next, actions: [stop, { type: 'syncStore' }] };
 }
 
 /** The last claim of a session that is going away: "withdrawn", so nobody keeps offering or looking for it. */
@@ -384,10 +381,14 @@ export function resumeSearch(state: LiveState, now: number): LiveState {
   return { ...state, deadlines };
 }
 
+/** The cells the search looks at on the given level: the own one, the 3x3, the 5x5 around it, the parent. */
+export function discoveryCells(geohash: string, level: number): string[] {
+  return level <= 0 ? [geohash] : level === 1 ? cells3x3(geohash) : level === 2 ? cells5x5(geohash) : cellsInParent(geohash);
+}
+
 function expand(state: LiveState, now: number): LiveStep {
   const level = (state.expandLevel + 1) as 1 | 2 | 3;
-  const cells =
-    level === 1 ? cells3x3(state.geohash) : level === 2 ? cells5x5(state.geohash) : cellsInParent(state.geohash);
+  const cells = discoveryCells(state.geohash, level);
 
   const deadlines: Deadlines = { ...state.deadlines };
   if (level >= LIVE_MAX_EXPAND_LEVEL) {
@@ -506,4 +507,31 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
     default:
       return none(state);
   }
+}
+
+/**
+ * A session that was stored and is picked up again (after a reload, or in
+ * another window): the deadlines are absolute, so the machine simply goes on.
+ * What the reload interrupted is started again: the subscriptions, the claim
+ * (renewed at once: it may have run out meanwhile), messages that were being
+ * sent. Nothing ends because of the reload.
+ */
+export function restoreLive(state: LiveState, now: number): LiveStep {
+  if (state.status === 'cancelled') return { state, actions: [{ type: 'discard' }] };
+  if (state.status === 'expired') return { state, actions: [{ type: 'syncStore' }] };
+
+  // A message that was on its way when the page went away is sent again.
+  const outbox = state.outbox.map((e) => (e.nextAt === null ? { ...e, nextAt: now } : e));
+  let s: LiveState = { ...state, outbox };
+  const actions: LiveAction[] = [{ type: 'syncStore' }, { type: 'startDmListener' }];
+
+  if (s.status === 'searching') {
+    s = { ...s, deadlines: { ...s.deadlines, heartbeatAt: now } };
+    actions.push({ type: 'startDiscovery' });
+  } else if (s.status === 'confirming') {
+    // The rider's attempt goes on: `matched` is published again at once.
+    s = { ...s, deadlines: { ...s.deadlines, matchRetryAt: now } };
+    actions.push({ type: 'startDiscovery' });
+  }
+  return { state: s, actions };
 }

@@ -22,6 +22,7 @@
  *   coverage    CoverageRecord, key `segment`
  *   sync-cursors SyncCursorRecord, key `relayUrl`
  *   relay-blocks RelayBlockRecord, key `url` (added in version 2)
+ *   live-session LiveSessionRecord, key `id` (added in version 3): the one running LIVE session
  *
  * INDEXES
  *   byEventId    (listings, missions, tombstones; unique) "do we already
@@ -47,10 +48,11 @@ import type { Interval } from './coverage';
 export const DB_NAME = 'cloudatlas';
 /**
  * Version 1: listings, missions, tombstones, blacklist, coverage, sync-cursors.
- * Version 2: relay-blocks. The upgrade only adds what is missing; existing
+ * Version 2: relay-blocks.
+ * Version 3: live-session. The upgrade only adds what is missing; existing
  * stores and their data stay as they are.
  */
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 export const STORE_LISTINGS = 'listings';
 export const STORE_MISSIONS = 'missions';
@@ -59,6 +61,7 @@ export const STORE_BLACKLIST = 'blacklist';
 export const STORE_COVERAGE = 'coverage';
 export const STORE_SYNC_CURSORS = 'sync-cursors';
 export const STORE_RELAY_BLOCKS = 'relay-blocks';
+export const STORE_LIVE_SESSION = 'live-session';
 
 export const IDX_EVENT_ID = 'byEventId';
 export const IDX_EXPIRES_AT = 'byExpiresAt';
@@ -110,6 +113,12 @@ export interface RelayBlockRecord {
   expiresAt: number;
 }
 
+/** The running LIVE session, as the machine's own JSON state. There is at most one: its key is always `current`. */
+export interface LiveSessionRecord {
+  id: 'current';
+  state: unknown;
+}
+
 export interface CoverageRecord {
   segment: string;
   intervals: Interval[];
@@ -150,6 +159,7 @@ const SCHEMA: IdbSchema = {
     { name: STORE_COVERAGE, keyPath: 'segment' },
     { name: STORE_SYNC_CURSORS, keyPath: 'relayUrl' },
     { name: STORE_RELAY_BLOCKS, keyPath: 'url', indexes: [{ name: IDX_EXPIRES_AT, keyPath: 'expiresAt' }] },
+    { name: STORE_LIVE_SESSION, keyPath: 'id' },
   ],
 };
 

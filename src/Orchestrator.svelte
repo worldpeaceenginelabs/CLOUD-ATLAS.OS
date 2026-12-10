@@ -71,6 +71,8 @@
     nextDeadline,
     LIVE_G6_PRECISION,
     LIVE_HEARTBEAT_RETRY_SECS,
+    discoveryCells,
+    restoreLive,
     type LiveState,
     type LiveInput,
     type LiveAction,
@@ -140,6 +142,12 @@
   import { getSyncCursor, saveSyncCursor } from './orchestrator/syncCursorStore';
   import { sweepExpired, SWEEP_INTERVAL_MS } from './orchestrator/dbSweep';
   import { isInteractionMode, type LocationValue } from './hexmenu/domains';
+  import {
+    saveLiveSession as saveStoredLiveSession,
+    clearLiveSession as clearStoredLiveSession,
+    loadLiveSession as loadStoredLiveSession,
+  } from './orchestrator/liveSessionStore';
+  import { acquireLiveLock, releaseLiveLock } from './orchestrator/liveLock';
   import LiveOverlay from './live/LiveOverlay.svelte';
   import ListingResultList from './listing/ListingResultList.svelte';
 
@@ -311,6 +319,19 @@
   }
 
   /**
+   * A LIVE ride that is running (searching, confirming or matched) has
+   * precedence over every other workflow: nothing else is started until it
+   * is over. Looking at the map stays possible.
+   */
+  function liveBusy(): boolean {
+    return !!liveState && (liveState.status === 'searching' || liveState.status === 'confirming' || liveState.status === 'matched');
+  }
+
+  function rejectWhileLive() {
+    appStore.update((s) => ({ ...s, lastError: 'A live ride is running — finish it first.' }));
+  }
+
+  /**
    * Stops whatever workflow is currently running. Network requests already
    * in flight (nostr.ts exposes no cancellation — see its query()/publish
    * primitives) are left to resolve naturally; every workflow function
@@ -322,8 +343,6 @@
     if (!activeWorkflowToken) return;
 
     activeWorkflowToken = null;
-
-    cancelActiveLiveSession();
 
     // A listing search keeps whatever it has loaded so far: its list stays
     // open and shows the partial result, the person can retry from there.
@@ -749,6 +768,11 @@
       return;
     }
 
+    if (liveBusy()) {
+      rejectWhileLive();
+      return;
+    }
+
     if (activeWorkflowToken) {
       rejectWhileBusy('submit');
       return;
@@ -797,7 +821,8 @@
 
     if (policy.mode === 'LIVE') {
       const role = action === 'offer' ? 'provider' : 'requester';
-      await startLiveSession(role, effectiveModel, content);
+      // A LIVE ride is not a workflow: it has its own lane and its own buttons.
+      if (await startLiveSession(role, effectiveModel, content)) endWorkflow();
     } else if (policy.mode === 'LISTING' && action === 'offer') {
       await publishListing(domain, effectiveModel, anypay, content, policy, token);
     } else {
@@ -850,8 +875,13 @@
     role: 'requester' | 'provider',
     model: string,
     content: Record<string, any>,
-  ) {
-    if (!client) return;
+  ): Promise<boolean> {
+    if (!client) return false;
+
+    if (!(await acquireLiveLock(false, onLiveLockLost))) {
+      setError('A live ride is open in another window.');
+      return false;
+    }
 
     const started = initLive({
       role,
@@ -862,14 +892,85 @@
     });
 
     if ('error' in started) {
+      releaseLiveLock();
       setError(started.error);
-      return;
+      return false;
     }
 
     clearTimeout(liveRuntime.timer);
     liveState = started.state;
     liveRuntime = {};
+    void saveStoredLiveSession(liveState);
     runLiveActions(started.state.dTag, started.actions);
+    return true;
+  }
+
+  /** Another window took the session over: this one lets go at once and ends nothing. */
+  function onLiveLockLost() {
+    stopLiveRuntime();
+    liveState = null;
+    appStore.update((s) => ({ ...s, live: null, liveElsewhere: true }));
+  }
+
+  /** Stops the timer and the subscriptions of the session on this window; the session itself, stored, stays as it is. */
+  function stopLiveRuntime() {
+    clearTimeout(liveRuntime.timer);
+    liveRuntime.discoverySub?.close();
+    liveRuntime.dmSub?.close();
+    liveRuntime = {};
+  }
+
+  /** Takes up a stored session: its deadlines are absolute, so it simply goes on. */
+  async function resumeStoredLive(stored: LiveState) {
+    let now = await requireNow();
+    // Without a validated time nothing can be judged: asked again shortly, the session waits.
+    while (now === null && !destroyed) {
+      await new Promise((r) => setTimeout(r, LIVE_HEARTBEAT_RETRY_SECS * 1000));
+      now = await requireNow();
+    }
+    if (now === null || destroyed || liveState) return;
+
+    const step = restoreLive(stored, now);
+    liveState = step.state;
+    liveRuntime = {};
+    appStore.update((s) => ({ ...s, liveElsewhere: false }));
+    void saveStoredLiveSession(liveState);
+    runLiveActions(liveState.dTag, step.actions);
+    armLiveTimer();
+  }
+
+  /** At the start: is there a session that was running? It comes first, before anything else is loaded. */
+  async function restoreLiveSession() {
+    if (!client) return;
+
+    const stored = await loadStoredLiveSession();
+    if (!stored || destroyed) return;
+
+    if (stored.ownPubkey !== client.pubkey) {
+      void clearStoredLiveSession();
+      return;
+    }
+
+    if (!(await acquireLiveLock(false, onLiveLockLost))) {
+      appStore.update((s) => ({ ...s, liveElsewhere: true }));
+      return;
+    }
+
+    await resumeStoredLive(stored);
+  }
+
+  /** "Take over here": the session of the other window comes to this one. */
+  async function takeOverLive() {
+    if (!client) return;
+    if (!(await acquireLiveLock(true, onLiveLockLost))) return;
+
+    const stored = await loadStoredLiveSession();
+    if (!stored || stored.ownPubkey !== client.pubkey) {
+      releaseLiveLock();
+      appStore.update((s) => ({ ...s, liveElsewhere: false }));
+      return;
+    }
+    await resumeStoredLive(stored);
   }
 
   /** Feeds one input to the machine. Inputs of a session that is gone or replaced are dropped. */
@@ -877,6 +978,8 @@
     if (!liveState || liveState.dTag !== dTag) return;
     const step = stepLive(liveState, input, now ?? nowSecs());
     liveState = step.state;
+    // Stored before anything is done: whatever the actions start, a reload finds the state they started from.
+    void saveStoredLiveSession(liveState);
     runLiveActions(dTag, step.actions);
     armLiveTimer();
   }
@@ -942,7 +1045,7 @@
         liveRuntime.discoverySub?.close();
         const filter = buildFilter({
           kinds: [LIVE_KIND],
-          tags: { t: [counterTagOf(liveState)], g: [liveState.geohash] },
+          tags: { t: [counterTagOf(liveState)], g: discoveryCells(liveState.geohash, liveState.expandLevel) },
         });
         liveRuntime.discoverySub = client.subscribe(`live-disc-${dTag}`, filter, (raw, relay) => {
           void ingestRaw([{ raw, relay, source: 'subscription' }], {
@@ -1009,21 +1112,16 @@
         void sendLiveMessage(dTag, action.entry);
         return;
 
-      case 'beginWorkflow':
-        beginWorkflow();
-        return;
-
-      case 'finishWorkflow':
-        if (liveState) endWorkflow({ live: toLiveRecord(liveState) });
-        return;
-
       case 'discard':
         liveRuntime.discoverySub?.close();
         liveRuntime.dmSub?.close();
         // The last claim must not be handed to a relay that connects after the session is gone.
         client?.forgetReplaceable(dTag, LIVE_KIND);
         liveLastCreatedAt.delete(dTag);
+        clearTimeout(liveRuntime.timer);
         liveState = null;
+        void clearStoredLiveSession();
+        releaseLiveLock();
         appStore.update((s) => ({ ...s, live: null }));
         return;
     }
@@ -1833,6 +1931,11 @@
 
     if (!client || !session) return;
 
+    if (liveBusy()) {
+      rejectWhileLive();
+      return;
+    }
+
     if (activeWorkflowToken) {
       rejectWhileBusy('load request');
       return;
@@ -1859,6 +1962,11 @@
     const session = listingSession;
 
     if (!client || !session || session.mode !== 'map' || session.scope === scope) return;
+
+    if (liveBusy()) {
+      rejectWhileLive();
+      return;
+    }
 
     if (activeWorkflowToken) {
       rejectWhileBusy('area change');
@@ -2069,6 +2177,11 @@
   }) {
     if (!client) {
       setError('Not connected yet — try again in a moment.');
+      return;
+    }
+
+    if (liveBusy()) {
+      rejectWhileLive();
       return;
     }
 
@@ -2418,6 +2531,9 @@
 
     client.connect();
 
+    // A LIVE session that was running comes first.
+    await restoreLiveSession();
+
     // The time-dependent part of the startup runs in the background, after the interface is up.
     void startTimeDependent();
   });
@@ -2544,7 +2660,9 @@
   }
 
   onDestroy(() => {
-    cancelActiveLiveSession();
+    // A running LIVE session is not ended by the page going away: it is stored and picked up again.
+    stopLiveRuntime();
+    releaseLiveLock();
 
     missionTombstoneSub?.close();
 
@@ -2630,17 +2748,42 @@
   session has already ended its workflow, inFlight is back to false, but
   the session itself stays on screen until the person dismisses it).
 -->
+{#if $appStore.liveElsewhere && !$appStore.live}
+  <div class="live-elsewhere">
+    <p>A live ride is open in another window.</p>
+    <button type="button" on:click={takeOverLive}>Take over here</button>
+  </div>
+{/if}
+
 {#if $appStore.live}
   <LiveOverlay
     record={$appStore.live}
     on:accept={acceptLiveOffer}
     on:reject={rejectLiveOffer}
-    on:cancel={abortActiveWorkflow}
+    on:cancel={cancelActiveLiveSession}
     on:done={clearLiveSession}
   />
 {/if}
 
 <style>
+  .live-elsewhere {
+    position: fixed;
+    left: 50%;
+    bottom: 5em;
+    transform: translateX(-50%);
+    z-index: 31;
+    display: flex;
+    align-items: center;
+    gap: 1em;
+    padding: 0.7em 1em;
+    border-radius: 12px;
+    background: rgba(20, 24, 32, 0.92);
+    color: #fff;
+  }
+
+  .live-elsewhere p {
+    margin: 0;
+  }
   .orchestrator-status {
     position: fixed;
     left: 50%;

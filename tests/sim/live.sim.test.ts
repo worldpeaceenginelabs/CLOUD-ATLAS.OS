@@ -8,6 +8,7 @@ import {
   stepLive,
   liveTimings,
   setLiveTimings,
+  restoreLive,
   LIVE_OUTBOX_RETRY_SECS,
   type DriverState,
   type LiveState,
@@ -529,4 +530,95 @@ test('11. no validated time for a while: the session does not end, the next rene
   world.advance(3);
   assert.ok(rider.claimsPublished > before);
   assert.equal(rider.status, 'searching');
+});
+
+// ─── Step 4: a reload ends nothing ───
+
+test('R1. reload while searching: the session goes on, the claim is renewed at once, the area grows on time', () => {
+  const { world, rider, driver } = pair();
+  world.advance(10);
+  const before = rider.claimsPublished;
+  rider.deaf = true;
+  world.advance(5);
+  rider.deaf = false;
+  rider.reload();
+
+  assert.equal(rider.status, 'searching');
+  assert.deepEqual(rider.listening, { discovery: true, dm: true });
+  world.advance(1);
+  assert.ok(rider.claimsPublished > before, 'a fresh claim went out right after the reload');
+  assert.equal(r(rider).acceptQueue.length, 0);
+
+  driver.feed({ type: 'userAccept' });
+  world.advance(2);
+  assert.equal(rider.status, 'matched');
+  assert.equal(driver.status, 'matched');
+});
+
+test('R2. reload while the rider is confirming: the attempt goes on and the match comes through', () => {
+  const { world, rider, driver } = pair();
+  let lost = true;
+  rider.claimFate = (purpose) => (purpose === 'match' && lost ? 'lost' : 'ok');
+  driver.feed({ type: 'userAccept' });
+  world.advance(3);
+  assert.equal(rider.status, 'confirming');
+
+  lost = false;
+  rider.reload();
+  world.advance(2);
+  assert.equal(rider.status, 'matched');
+  assert.equal(driver.status, 'matched');
+});
+
+test('R3. reload of a driver who waits for the confirmation: he goes on waiting and is matched', () => {
+  const { world, rider, driver } = pair();
+  world.claimDelay = (c) => (c.author === 'rider' && JSON.parse(c.content).status === 'matched' ? 5 : 0);
+  driver.feed({ type: 'userAccept' });
+  world.advance(2);
+  driver.reload();
+  assert.equal(d(driver).awaitingConfirmation, true);
+  world.advance(6);
+  assert.equal(driver.status, 'matched');
+  assert.equal(rider.status, 'matched');
+});
+
+test('R4. reload after the match: both stay matched and keep listening for messages', () => {
+  const { world, rider, driver } = pair();
+  driver.feed({ type: 'userAccept' });
+  world.advance(2);
+  rider.reload();
+  driver.reload();
+  world.advance(120);
+  assert.equal(rider.status, 'matched');
+  assert.equal(driver.status, 'matched');
+  assert.deepEqual(rider.listening, { discovery: false, dm: true });
+  assert.deepEqual(driver.listening, { discovery: false, dm: true });
+});
+
+test('R5. the search ran out while the page was gone: after the reload it shows "expired", it does not just vanish', () => {
+  const { world, rider } = pair();
+  rider.deaf = true;
+  world.advance(100);
+  rider.reload();
+  world.advance(1);
+  assert.equal(rider.status, 'expired');
+  assert.ok(rider.state);
+});
+
+test('R6. a message that was on its way when the page went away is sent again', () => {
+  const started = initLive({ role: 'provider', model: 'ridehailing', content: DRIVER, ownPubkey: 'd', dTag: 'live-provider-d' });
+  assert.ok('state' in started);
+  const entry: OutboxEntry = { id: 'm0', type: 'accept', to: 'r', requestId: 'req', offerId: 'live-provider-d', attempts: 1, maxAttempts: 3, nextAt: null, expiresAt: 1000 + 60 };
+  const stored = JSON.parse(JSON.stringify({ ...started.state, outbox: [entry] }));
+
+  const step = restoreLive(stored, 1010);
+  assert.equal(step.state.outbox[0].nextAt, 1010);
+  const tick = stepLive(step.state, { type: 'tick' }, 1010);
+  assert.ok(tick.actions.some((a) => a.type === 'send'));
+});
+
+test('R7. a stored session that was cancelled is discarded, not shown', () => {
+  const { rider } = pair();
+  const stored = JSON.parse(JSON.stringify({ ...rider.state, status: 'cancelled' }));
+  assert.deepEqual(restoreLive(stored, 1000).actions, [{ type: 'discard' }]);
 });

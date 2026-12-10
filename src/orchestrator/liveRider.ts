@@ -108,7 +108,7 @@ function failAttempt(
   s = resumeSearch(s, now) as RiderState;
 
   const actions: LiveAction[] = [{ type: 'syncStore' }];
-  if (options.fromMatch) actions.push({ type: 'beginWorkflow' }, { type: 'startDiscovery' });
+  if (options.fromMatch) actions.push({ type: 'startDiscovery' });
 
   if (options.tellDriver && attempt) {
     const queued = queueMessage(s, { type: 'abort', to: attempt.driver, requestId: s.dTag, offerId: attempt.offerId, kind: 'technical' }, now);
@@ -191,7 +191,7 @@ function onMatchResult(state: RiderState, input: Extract<LiveInput, { type: 'cla
   return {
     state: { ...state, status: 'matched', expiresAt: input.expiresAt, acceptQueue: [], notice: null, deadlines: {} },
     // The driver's offers are of no interest any more; messages still are.
-    actions: [{ type: 'closeDiscovery' }, { type: 'finishWorkflow' }],
+    actions: [{ type: 'closeDiscovery' }, { type: 'syncStore' }],
   };
 }
 
