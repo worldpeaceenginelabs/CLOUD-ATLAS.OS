@@ -1,12 +1,13 @@
 // Bundles the tests with esbuild (already a dependency of vite) and runs them with node's test runner.
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-const dir = mkdtempSync(join(tmpdir(), 'caos-tests-'));
-const entries = ['tests/time.test.ts', 'tests/sim/live.sim.test.ts', 'tests/liveView.test.ts'];
+// Inside the project, so that packages kept external (ws) are found from the bundles.
+const dir = join('tests', '.build');
+mkdirSync(dir, { recursive: true });
+const entries = ['tests/time.test.ts', 'tests/sim/live.sim.test.ts', 'tests/liveView.test.ts', 'tests/nostr.confirm.test.ts'];
 const outs = [];
 
 for (const entry of entries) {
@@ -17,7 +18,7 @@ for (const entry of entries) {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    external: ['node:*'],
+    external: ['node:*', 'ws'],
     define: { 'import.meta.dirname': JSON.stringify(new URL('.', import.meta.url).pathname) },
     logLevel: 'error',
   });

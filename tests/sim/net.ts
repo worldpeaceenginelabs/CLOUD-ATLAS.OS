@@ -114,10 +114,12 @@ export class SimWorld {
     return [...this.claims.values()].filter((c) => c.expiresAt > this.now);
   }
 
-  sendDm(dm: Dm) {
-    if (this.dropDm(dm)) return;
+  /** Hands a message to the relay; false = it was lost and no relay confirmed it. */
+  sendDm(dm: Dm): boolean {
+    if (this.dropDm(dm)) return false;
     const target = this.peers.find((p) => p.name === dm.to);
     if (target) this.after(this.delay, () => target.onDm(dm));
+    return true;
   }
 }
 
@@ -181,8 +183,8 @@ export class SimPeer {
           if (this.noClock) {
             this.feed({ type: 'sendResult', id: a.entry.id, ok: false });
           } else {
-            this.world.sendDm({ from: this.name, to: a.entry.to, body: { type: a.entry.type, requestId: a.entry.requestId } });
-            this.feed({ type: 'sendResult', id: a.entry.id, ok: true });
+            const delivered = this.world.sendDm({ from: this.name, to: a.entry.to, body: { type: a.entry.type, requestId: a.entry.requestId } });
+            this.feed({ type: 'sendResult', id: a.entry.id, ok: delivered });
           }
           break;
         // The Orchestrator ends the workflow / clears the store here; nothing to do in the simulation.

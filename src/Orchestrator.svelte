@@ -986,6 +986,9 @@
         return;
 
       case 'discard':
+        // The last claim must not be handed to a relay that connects after the session is gone.
+        client?.forgetReplaceable(dTag, LIVE_KIND);
+        liveLastCreatedAt.delete(dTag);
         liveState = null;
         appStore.update((s) => ({ ...s, live: null }));
         return;
@@ -1005,17 +1008,16 @@
       liveLastCreatedAt.set(dTag, createdAt);
       const expiresAt = liveExpiration(createdAt);
 
-      const published = await client.publishReplaceableWithVerify({
+      // Delivered = at least two distinct relays answered OK. Fewer: the claim is not reliably out there.
+      const published = await client.publishReplaceableConfirmed({
         dTag,
         kind: LIVE_KIND,
         tags: claimTags(liveState, expiresAt),
         content: claimBody(liveState),
         createdAt,
-        verifyFilter: { kinds: [LIVE_KIND], authors: [client.pubkey], '#d': [dTag] },
-        query: { timeoutMs: 8000, retries: 1 },
       });
 
-      return { ok: published.status !== 'failed', expiresAt };
+      return { ok: published.delivered, expiresAt };
     })();
 
     feedLive(dTag, { type: 'claimResult', purpose, ok: result.ok, expiresAt: result.expiresAt });
@@ -1031,12 +1033,14 @@
       return;
     }
 
-    client.sendEncrypted(entry.to, JSON.stringify({ type: entry.type, requestId: entry.requestId }), createdAt, [
-      ['expiration', String(liveMessageExpiration(entry.type, createdAt))],
-    ]);
+    const sent = await client.sendEncryptedConfirmed(
+      entry.to,
+      JSON.stringify({ type: entry.type, requestId: entry.requestId }),
+      createdAt,
+      [['expiration', String(liveMessageExpiration(entry.type, createdAt))]],
+    );
 
-    // heutiges Verhalten, wird in Schritt 1 geändert: sending is fire and forget, so "sent" counts as delivered.
-    feedLive(dTag, { type: 'sendResult', id: entry.id, ok: true });
+    feedLive(dTag, { type: 'sendResult', id: entry.id, ok: sent.delivered });
   }
 
   function acceptLiveOffer() {

@@ -189,6 +189,26 @@ import {
     onMetrics?: (meta: RelayQueryMeta & { status: RelaySyncStatus }) => void;
   }
   
+  /** An event counts as delivered once this many DISTINCT relays have answered `OK true` for it. */
+  export const PUBLISH_CONFIRM_MIN_RELAYS = 2;
+  /** How long to wait for those answers; later ones are ignored. */
+  export const PUBLISH_CONFIRM_TIMEOUT_MS = 5000;
+
+  export interface ConfirmOptions {
+    /** Distinct relays that must confirm. */
+    minRelays?: number;
+    timeoutMs?: number;
+  }
+
+  /** The outcome of a publish that waited for the relays' `OK` answers. */
+  export interface DeliveryResult {
+    event: NostrEvent;
+    /** At least `minRelays` distinct relays answered `OK true`. */
+    delivered: boolean;
+    /** The relays that answered `OK true` while we waited (never more than `minRelays`: the wait ends at the last one needed). */
+    confirmedBy: string[];
+  }
+
   export interface PublishOptions {
     /** Event kind for a one-off (non-replaceable) publish. */
     kind: number;
@@ -325,6 +345,8 @@ import {
     private relayCountCallback: ((connected: number, total: number) => void) | null = null;
     private relayConnectCallback: ((url: string) => void) | null = null;
     private relayQueryCounter = 0;
+    /** Publishes that wait for relay `OK` answers, by event id. */
+    private pendingAcks = new Map<string, { confirmed: Set<string>; need: number; done: () => void }>();
     private closed = false;
   
     constructor(secretKey: Uint8Array, options: NostrClientOptions = {}) {
@@ -429,6 +451,7 @@ import {
       this.subscriptions.clear();
       this.publishReplayBuffer.clear();
       this.conversationKeys.clear();
+      for (const pending of [...this.pendingAcks.values()]) pending.done();
       this.log('info', 'Disconnected from all relays');
     }
   
@@ -577,6 +600,13 @@ import {
           const sub = this.subscriptions.get(data[1] as string);
           sub?.onEoseRelay?.(relayUrl);
           sub?.onEose?.();
+        } else if (data[0] === 'OK' && typeof data[1] === 'string') {
+          // A relay's answer to an event we sent: only `true` counts, and each relay counts once.
+          const pending = this.pendingAcks.get(data[1]);
+          if (pending && data[2] === true) {
+            pending.confirmed.add(relayUrl);
+            if (pending.confirmed.size >= pending.need) pending.done();
+          }
         }
       } catch {
         // A handler failed; that is not the relay's doing.
@@ -615,21 +645,68 @@ import {
      * Returns the signed event.
      */
     publishReplaceable(input: ReplaceableEventInput): NostrEvent {
-      const kind = input.kind ?? this.replaceableKind;
+      const event = this.signReplaceable(input);
+      this.sendReplaceable(event, input);
+      return event;
+    }
+
+    private signReplaceable(input: ReplaceableEventInput): NostrEvent {
       const template: EventTemplate = {
-        kind,
+        kind: input.kind ?? this.replaceableKind,
         created_at: input.createdAt,
         tags: [['d', input.dTag], ...(input.tags ?? [])],
         content: input.content,
       };
-  
-      const event = finalizeEvent(template, this.sk);
+      return finalizeEvent(template, this.sk);
+    }
+
+    private sendReplaceable(event: NostrEvent, input: ReplaceableEventInput): void {
+      const kind = input.kind ?? this.replaceableKind;
       const msg = JSON.stringify(['EVENT', event]);
       this.publishReplayBuffer.set(`rep:${kind}:${input.dTag}`, msg);
       this.broadcast(msg);
-  
+
       this.log('info', `Published replaceable event (kind=${kind}, d=${input.dTag})`);
-      return event;
+    }
+
+    /**
+     * `publishReplaceable`, then waits for the relays' `OK` answers: the event
+     * is delivered once `minRelays` distinct relays said `OK true`. A relay
+     * that connects while we wait gets the event from the replay buffer and
+     * can still count. Answers that come after the wait are ignored.
+     */
+    async publishReplaceableConfirmed(input: ReplaceableEventInput, options: ConfirmOptions = {}): Promise<DeliveryResult> {
+      const event = this.signReplaceable(input);
+      const need = options.minRelays ?? PUBLISH_CONFIRM_MIN_RELAYS;
+      const confirmedBy = await this.awaitConfirmations(event.id, need, options.timeoutMs ?? PUBLISH_CONFIRM_TIMEOUT_MS, () =>
+        this.sendReplaceable(event, input),
+      );
+      return { event, delivered: confirmedBy.length >= need, confirmedBy };
+    }
+
+    /** Takes a replaceable event out of the replay buffer: a relay that connects from now on is not given it again. */
+    forgetReplaceable(dTag: string, kind?: number): void {
+      this.publishReplayBuffer.delete(`rep:${kind ?? this.replaceableKind}:${dTag}`);
+    }
+
+    /** Registers for the `OK` answers BEFORE sending, so no answer can slip by; ends at the last one needed or at the timeout. */
+    private awaitConfirmations(eventId: string, need: number, timeoutMs: number, send: () => void): Promise<string[]> {
+      return new Promise((resolve) => {
+        const confirmed = new Set<string>();
+        const timer = setTimeout(() => pending.done(), timeoutMs);
+        const pending = {
+          confirmed,
+          need,
+          done: () => {
+            clearTimeout(timer);
+            this.pendingAcks.delete(eventId);
+            resolve([...confirmed]);
+          },
+        };
+
+        this.pendingAcks.set(eventId, pending);
+        send();
+      });
     }
   
     /**
@@ -937,17 +1014,50 @@ import {
      * `p` is always added automatically per NIP-44 convention.
      */
     sendEncrypted(toPubkey: string, plaintext: string, createdAt: number, tags: string[][] = [], kind?: number): NostrEvent {
-      const ciphertext = this.encrypt(toPubkey, plaintext);
+      const event = this.signEncrypted(toPubkey, plaintext, createdAt, tags, kind);
+      this.broadcast(JSON.stringify(['EVENT', event]));
+      this.log('info', `Encrypted event sent to ${toPubkey.slice(0, 8)}`);
+      return event;
+    }
+
+    private signEncrypted(toPubkey: string, plaintext: string, createdAt: number, tags: string[][], kind?: number): NostrEvent {
       const template: EventTemplate = {
         kind: kind ?? this.encryptedKind,
         created_at: createdAt,
         tags: [['p', toPubkey], ...tags],
-        content: ciphertext,
+        content: this.encrypt(toPubkey, plaintext),
       };
-      const event = finalizeEvent(template, this.sk);
-      this.broadcast(JSON.stringify(['EVENT', event]));
-      this.log('info', `Encrypted event sent to ${toPubkey.slice(0, 8)}`);
-      return event;
+      return finalizeEvent(template, this.sk);
+    }
+
+    /**
+     * `sendEncrypted`, then waits for the relays' `OK` answers (see
+     * `publishReplaceableConfirmed`). A one-off event is not replayed to relays
+     * that connect later, so with fewer connected relays than needed it is
+     * sent and reported as not delivered at once.
+     */
+    async sendEncryptedConfirmed(
+      toPubkey: string,
+      plaintext: string,
+      createdAt: number,
+      tags: string[][] = [],
+      kind?: number,
+      options: ConfirmOptions = {},
+    ): Promise<DeliveryResult> {
+      const event = this.signEncrypted(toPubkey, plaintext, createdAt, tags, kind);
+      const msg = JSON.stringify(['EVENT', event]);
+      const need = options.minRelays ?? PUBLISH_CONFIRM_MIN_RELAYS;
+
+      if (this.getConnectedRelayCount() < need) {
+        this.broadcast(msg);
+        return { event, delivered: false, confirmedBy: [] };
+      }
+
+      const confirmedBy = await this.awaitConfirmations(event.id, need, options.timeoutMs ?? PUBLISH_CONFIRM_TIMEOUT_MS, () =>
+        this.broadcast(msg),
+      );
+      this.log('info', `Encrypted event sent to ${toPubkey.slice(0, 8)} (${confirmedBy.length} relays confirmed)`);
+      return { event, delivered: confirmedBy.length >= need, confirmedBy };
     }
   }
   

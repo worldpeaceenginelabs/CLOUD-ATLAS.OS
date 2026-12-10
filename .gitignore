@@ -44,3 +44,4 @@ src-tauri/gen/android/keystore.properties
 src-tauri/gen/android/local.properties
 
 .env
+tests/.build/

@@ -115,15 +115,20 @@ test('no validated time while accepting: nothing is sent and the driver can acce
   assert.equal(driver.state!.outbox.length, 0);
 });
 
-test('KNOWN FLAW (step 3): an accept message that is lost leaves the driver waiting without end', () => {
+test('an accept message that no relay confirms: the driver is released and can accept again', () => {
   const { world, rider, driver } = pair();
   world.advance(1);
   world.dropDm = () => true;
   driver.feed({ type: 'userAccept' });
-  world.advance(30);
 
-  assert.equal(driverState(driver).awaitingConfirmation, true, 'today nothing ever releases the driver');
+  assert.equal(driverState(driver).awaitingConfirmation, false);
+  assert.ok(driverState(driver).currentOffer, 'the rider is still offered');
   assert.equal(rider.status, 'searching');
+
+  world.dropDm = () => false;
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(rider.status, 'matched');
 });
 
 test('the outbox: a failed send is tried again after the pause, and given up when the message has run out', () => {
