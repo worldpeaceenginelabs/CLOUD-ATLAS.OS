@@ -479,6 +479,8 @@
     flex-direction: column;
     gap: 10px;
     padding: 14px 14px 12px;
+    /* Dark glass: the blur of the rest of the app, but dark enough to read in sunlight. */
+    background: rgba(14, 18, 25, 0.85);
     border-radius: 22px;
     max-height: calc(50dvh - 10px);
     overflow-y: auto;
