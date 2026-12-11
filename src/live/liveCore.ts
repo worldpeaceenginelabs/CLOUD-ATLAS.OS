@@ -35,6 +35,7 @@ import {
   LIVE_MESSAGES,
   LIVE_PILLS,
   liveExpiration,
+  liveMatchValues,
   type LiveAbortKind,
   type LiveDmMessage,
   type LiveMessageType,
@@ -376,8 +377,7 @@ function filterTags(s: LiveState): string[][] {
   return [
     ['t', ownTagOf(s)],
     ['g', s.geohash],
-    ...categoriesOf(s.content).map((c) => ['c', c]),
-    ...anypayOf(s.content).map((p) => ['y', p]),
+    ...liveMatchValues(categoriesOf(s.content), anypayOf(s.content)).map((v) => ['m', v]),
   ];
 }
 

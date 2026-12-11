@@ -855,16 +855,30 @@ function validateMission(event: NostrEvent): Verdict<Validated> {
 const GEOHASH = /^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$/;
 const LIVE_T_TAG = /^(need|offer)-(.+)$/;
 
-/** The tags with this name, as a set that must equal `expected` (known values, at least one, no doubles). */
-function tagsMatchContent(event: NostrEvent, name: string, expected: unknown, known: readonly string[]): boolean {
-  if (!Array.isArray(expected) || expected.length === 0) return false;
+/**
+ * The values of a LIVE claim's `m` tags: every pair of one of its categories and one of its AnyPay methods
+ * ("person:money"). One tag for both, because relays commonly allow only 3 tag filters per request
+ * (`t`, `g`, `m`). Asking for one's own pairs finds exactly those with a common category AND a common method.
+ */
+export function liveMatchValues(categories: readonly string[], anypay: readonly string[]): string[] {
+  return categories.flatMap((c) => anypay.map((p) => `${c}:${p}`));
+}
+
+/** The tags with this name, as a set that must equal `expected` (at least one, no doubles). */
+function tagsMatchContent(event: NostrEvent, name: string, expected: readonly string[]): boolean {
+  if (expected.length === 0) return false;
   const values = event.tags.filter((t) => t[0] === name).map((t) => t[1]);
   if (values.length !== expected.length || new Set(values).size !== values.length) return false;
-  return values.every((v) => known.includes(v) && expected.includes(v));
+  return values.every((v) => expected.includes(v));
+}
+
+/** Only known ids, at least one, no doubles. */
+function knownIds(ids: unknown, known: readonly string[]): ids is string[] {
+  return Array.isArray(ids) && ids.length > 0 && new Set(ids).size === ids.length && ids.every((id) => known.includes(id));
 }
 
 function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
-  if (!onlyTagNames(event, ['d', 't', 'g', 'c', 'y', 'expiration'])) return violation('LIVE claim carries a tag it never has');
+  if (!onlyTagNames(event, ['d', 't', 'g', 'm', 'expiration'])) return violation('LIVE claim carries a tag it never has');
 
   const dTag = singleTag(event, 'd');
   if (!dTag) return violation('LIVE claim has no single d tag');
@@ -882,8 +896,12 @@ function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   const content = parseJsonObject(event.content);
   if (!content) return violation('LIVE claim content is not a JSON object');
 
-  if (!tagsMatchContent(event, 'c', categoryIdsOf(content), LIVE_CATEGORY_IDS)) return violation('LIVE claim c tags do not name its categories');
-  if (!tagsMatchContent(event, 'y', content.anypay, LIVE_ANYPAY_IDS)) return violation('LIVE claim y tags do not name its AnyPay methods');
+  const categories = categoryIdsOf(content);
+  if (!knownIds(categories, LIVE_CATEGORY_IDS)) return violation('LIVE claim has no known category');
+  if (!knownIds(content.anypay, LIVE_ANYPAY_IDS)) return violation('LIVE claim has no known AnyPay method');
+  if (!tagsMatchContent(event, 'm', liveMatchValues(categories, content.anypay))) {
+    return violation('LIVE claim m tags do not name its categories and AnyPay methods');
+  }
 
   let expiresAt: number;
   if (content.status === 'matched') {

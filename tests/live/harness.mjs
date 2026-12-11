@@ -117,7 +117,7 @@ export function stranger(port) {
     claim: ({ d, t, g, body }) => {
       const created_at = now();
       const full = { categoryId: 'person', anypay: ['money'], ...body };
-      return publish({ kind: 30079, created_at, content: JSON.stringify(full), tags: [['d', d], ['t', t], ['g', g], ['c', 'person'], ['y', 'money'], ['expiration', String(created_at + LIVE_TTL)]] });
+      return publish({ kind: 30079, created_at, content: JSON.stringify(full), tags: [['d', d], ['t', t], ['g', g], ['m', 'person:money'], ['expiration', String(created_at + LIVE_TTL)]] });
     },
     dm: ({ to, body }) => {
       const created_at = now();

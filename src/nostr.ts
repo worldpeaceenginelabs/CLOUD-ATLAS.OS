@@ -61,9 +61,9 @@ import {
     'wss://nos.lol',
     'wss://nostr.mom',
     'wss://relay.damus.io',
-    'wss://relay.nostromo.social',
+    'wss://relay.primal.net',
     'wss://nostr.data.haus',
-    'wss://relay.fountain.fm',
+    'wss://relay.ditto.pub',
     'wss://nostr.vulpem.com',
   ];
   

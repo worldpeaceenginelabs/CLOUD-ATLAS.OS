@@ -26,7 +26,7 @@ import {
   type LiveState,
   type LiveOrder,
 } from '../../src/live/liveMatch';
-import { liveMessageExpiration, type LiveDmMessage, type LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
+import { liveMessageExpiration, liveMatchValues, type LiveDmMessage, type LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
 import { LIVE_END_TTL_SECS, LIVE_TTL_SECS } from '../../src/live/liveTimings';
 
 export interface Claim {
@@ -34,8 +34,7 @@ export interface Claim {
   d: string;
   t: string;
   g: string;
-  c: string[];
-  y: string[];
+  m: string[];
   content: string;
   createdAt: number;
   expiresAt: number;
@@ -357,7 +356,7 @@ export class SimPeer {
 
   private publishRaw(d: string, tags: string[][], content: string, createdAt: number, expiresAt: number) {
     const all = (name: string) => tags.filter((t) => t[0] === name).map((t) => t[1]);
-    this.world.publishClaim({ author: this.name, d, t: all('t')[0], g: all('g')[0], c: all('c'), y: all('y'), content, createdAt, expiresAt });
+    this.world.publishClaim({ author: this.name, d, t: all('t')[0], g: all('g')[0], m: all('m'), content, createdAt, expiresAt });
   }
 
   private publish(purpose: ClaimPurpose, attempt?: number) {
@@ -391,8 +390,7 @@ export class SimPeer {
       l.discovery &&
       c.t === counterTagOf(s) &&
       searchCells(s).includes(c.g) &&
-      c.c.some((v) => categoriesOf(s.content).includes(v)) &&
-      c.y.some((v) => anypayOf(s.content).includes(v));
+      c.m.some((v) => liveMatchValues(categoriesOf(s.content), anypayOf(s.content)).includes(v));
     if (!found && l.peer !== c.author) return;
     this.deliver(c);
   }

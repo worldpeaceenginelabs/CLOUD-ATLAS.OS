@@ -149,10 +149,10 @@ test('only claims with a common category and a common way to pay are seen', () =
 
 test('every claim, the withdrawn one included, names category and way to pay', () => {
   const { world, rider } = pair();
-  assert.deepEqual(claimOf(world, 'rider', 'requester').c, ['person']);
-  assert.deepEqual(claimTags(rider.state!, 1).filter((t) => t[0] === 'y'), [['y', 'money']]);
+  assert.deepEqual(claimOf(world, 'rider', 'requester').m, ['person:money']);
+  assert.deepEqual(claimTags(rider.state!, 1).filter((t) => t[0] === 'm'), [['m', 'person:money']]);
   rider.feed({ type: 'cancel' });
-  assert.deepEqual(claimOf(world, 'rider', 'requester').y, ['money']);
+  assert.deepEqual(claimOf(world, 'rider', 'requester').m, ['person:money']);
 });
 
 test('a session without category or AnyPay does not start', () => {

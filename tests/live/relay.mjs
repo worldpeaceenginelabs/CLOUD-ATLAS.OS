@@ -62,6 +62,11 @@ export function startRelay() {
         if (fault !== 'silent') ws.send(JSON.stringify(['OK', e.id, accepted, accepted ? '' : 'duplicate: replaced']));
       } else if (msg[0] === 'REQ') {
         const [, id, ...filters] = msg;
+        // strfry's default (relay.maxTagsPerFilter): at most 3 tag filters.
+        if (filters.some((f) => Object.keys(f).filter((k) => k[0] === '#').length > 3)) {
+          ws.send(JSON.stringify(['CLOSED', id, 'ERROR: bad req: too many tags in filter']));
+          return;
+        }
         if (hold.promise && filters.some((f) => f.limit === 500 && f.kinds?.includes(30080))) {
           hold.held++;
           await hold.promise;

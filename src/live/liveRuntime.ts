@@ -54,6 +54,7 @@ import {
   LIVE_KIND,
   POSITION_KIND,
   liveMessageExpiration,
+  liveMatchValues,
 } from '../orchestrator/SharedValidationRules';
 import { appStore } from '../orchestrator/appStore';
 import {
@@ -459,7 +460,7 @@ export function createLiveRuntime(host: LiveHost) {
     // Claims and messages older than a minute are of no use any more.
     const recent = () => nowSecs() - LIVE_DM_TTL_SECS;
 
-    const tags = looking ? { t: [counterTagOf(s)], g: searchCells(s), c: categoriesOf(s.content), y: anypayOf(s.content) } : null;
+    const tags = looking ? { t: [counterTagOf(s)], g: searchCells(s), m: liveMatchValues(categoriesOf(s.content), anypayOf(s.content)) } : null;
     liveRuntime.discovery = syncLiveSub(liveRuntime.discovery, `live-disc-${s.dTag}`, tags && JSON.stringify(tags), () =>
       buildFilter({ kinds: [LIVE_KIND], tags: tags!, since: recent() }),
     );

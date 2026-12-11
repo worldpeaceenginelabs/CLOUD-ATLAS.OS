@@ -169,12 +169,12 @@ test('claim rules: category and AnyPay tags are required and match the content; 
   }) as any;
   const judge = (e: any) => validateEvent(e, { nowSecs: created }).ok;
   const content = { status: 'searching', categoryId: 'person', anypay: ['money', 'swap'] };
-  const tags = [['c', 'person'], ['y', 'money'], ['y', 'swap']];
+  const tags = [['m', 'person:money'], ['m', 'person:swap']];
 
   assert.equal(judge(claim(content, tags, 30)), true);
-  assert.equal(judge(claim(content, [['y', 'money'], ['y', 'swap']], 30)), false, 'no category tag');
-  assert.equal(judge(claim(content, [['c', 'person'], ['y', 'money']], 30)), false, 'a way to pay is missing');
-  assert.equal(judge(claim({ ...content, categoryId: 'car' }, [['c', 'car'], ['y', 'money'], ['y', 'swap']], 30)), false, 'unknown category');
+  assert.equal(judge(claim(content, [], 30)), false, 'no m tag');
+  assert.equal(judge(claim(content, [['m', 'person:money']], 30)), false, 'a way to pay is missing');
+  assert.equal(judge(claim({ ...content, categoryId: 'car' }, [['m', 'car:money'], ['m', 'car:swap']], 30)), false, 'unknown category');
   assert.equal(judge(claim(content, tags, 45)), false);
   assert.equal(judge(claim({ ...content, status: 'matched' }, tags, 45)), true);
   assert.equal(judge(claim({ ...content, status: 'matched' }, tags, 61)), false);

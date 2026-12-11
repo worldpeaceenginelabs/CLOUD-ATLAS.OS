@@ -2,7 +2,7 @@
 // and every line marked DIAG (liveRuntime.ts, nostr.ts, App.svelte).
 import { writable, get } from 'svelte/store';
 
-export const DIAG_VERSION = 'Diagnose 1';
+export const DIAG_VERSION = 'Diagnose 2';
 const MAX_LINES = 60;
 
 export interface RelayDiag {
