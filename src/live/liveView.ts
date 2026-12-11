@@ -136,9 +136,12 @@ function seen(record: LiveRecord, now: number): string | null {
   return age ? `seen ${age}` : null;
 }
 
-/** The way there in Google Maps, which opens its app on a phone. */
+/**
+ * A pin at exactly this point in Google Maps; the route is one tap there.
+ * Asking for directions right away lets Maps put a nearby place instead.
+ */
 function mapsUrl(lat: number, lon: number): string {
-  return `https://www.google.com/maps/dir/?api=1&destination=${lat}%2C${lon}`;
+  return `https://www.google.com/maps/search/?api=1&query=${lat}%2C${lon}`;
 }
 
 /** What a person can do while a match stands. Neither button does anything to the other side before it is confirmed. */

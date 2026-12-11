@@ -75,7 +75,7 @@ test('driver matched keeps the ride in view; no riders found', () => {
   const matched = liveView(record({ role: 'provider', status: 'matched', offer }))!;
   assert.equal(matched.title, 'Rider Matched!');
   assert.deepEqual(matched.navigate.map((n) => n.label), ['Pickup', 'Drop']);
-  assert.match(matched.navigate[1].url, /destination=10\.33%2C123\.9$/);
+  assert.match(matched.navigate[1].url, /search\/\?api=1&query=10\.33%2C123\.9$/);
   assert.equal(matched.safety, true);
 
   assert.equal(liveView(record({ role: 'provider', status: 'expired' }))!.title, 'No Riders Found');
@@ -142,7 +142,7 @@ test('matched: no position yet, then the position with its age from the validate
   const offer = { requestId: 'live-requester-1', content: { location: route, categoryId: 'person' } };
   const moved = liveView(record({ role: 'provider', status: 'matched', offer, share: { own: null, partner: { lat: 10.32, lon: 123.89, at: 986 }, pill: null, partnerPill: null } }), 1000)!;
   assert.equal(moved.info, 'Person · seen 14 s ago');
-  assert.match(moved.navigate[0].url, /destination=10\.32%2C123\.89$/);
+  assert.match(moved.navigate[0].url, /search\/\?api=1&query=10\.32%2C123\.89$/);
 
 });
 
