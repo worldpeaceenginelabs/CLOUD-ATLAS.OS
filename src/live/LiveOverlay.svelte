@@ -479,7 +479,6 @@
     flex-direction: column;
     gap: 10px;
     padding: 14px 14px 12px;
-    background: #141922;
     border-radius: 22px;
     max-height: calc(50dvh - 10px);
     overflow-y: auto;
@@ -505,20 +504,20 @@
   .matched .message {
     margin-top: -8px;
     font-size: 14px;
-    color: #a7b0bf;
+    color: rgba(255, 255, 255, 0.75);
   }
 
   .matched .hint {
     margin: 0;
     font-size: 12px;
-    color: #a7b0bf;
+    color: rgba(255, 255, 255, 0.75);
   }
 
   .bubble {
     margin: 0;
     padding: 9px 14px;
     border-radius: 14px;
-    background: #232a36;
+    background: rgba(255, 255, 255, 0.1);
     font-size: 16px;
   }
 
@@ -546,7 +545,7 @@
     gap: 2px;
     min-height: 60px;
     border-radius: 16px;
-    background: #232a36;
+    background: rgba(255, 255, 255, 0.1);
     color: #fff;
     font-size: 16px;
     font-weight: 600;
@@ -572,7 +571,7 @@
   .matched .pill {
     min-height: 44px;
     padding: 0 8px;
-    border-color: #3a4352;
+    border-color: rgba(255, 255, 255, 0.25);
     background: transparent;
     color: #e6e9ef;
     font-size: 15px;
@@ -581,7 +580,7 @@
 
   .matched .pill.sent {
     border-color: #2ae9c9;
-    background: rgba(42, 233, 201, 0.12);
+    background: rgba(0, 0, 0, 0.55);
     color: #2ae9c9;
   }
 
@@ -596,7 +595,7 @@
   }
 
   .match-actions .btn.finish {
-    background: #232a36;
+    background: rgba(255, 255, 255, 0.1);
     color: #fff;
   }
 </style>
