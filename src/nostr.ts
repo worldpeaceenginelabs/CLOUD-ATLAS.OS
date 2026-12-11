@@ -60,11 +60,11 @@ import {
   export const DEFAULT_RELAYS: readonly string[] = [
     'wss://nos.lol',
     'wss://nostr.mom',
-    'wss://relay.damus.io',
+    'wss://relay.nostr.wirednet.jp',
     'wss://relay.primal.net',
     'wss://nostr.data.haus',
     'wss://relay.ditto.pub',
-    'wss://nostr.oxtr.dev',
+    'wss://relay.nostr.net',
   ];
   
   /**
