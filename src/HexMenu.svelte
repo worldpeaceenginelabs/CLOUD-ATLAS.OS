@@ -662,6 +662,41 @@
   // way to tell them apart.
   $: locationSchema = effectiveModel ? locationFor(effectiveModel, selAction) : null;
 
+  // Preselection. Must stay above `detailsDone`: Svelte does not see what these functions assign,
+  // so only the source order makes the checks below run after them.
+  let presetKey = '';
+  $: applyPreselect(effectiveModel, selAction, detailsSchema);
+
+  function applyPreselect(model, action, schema) {
+    const preset = model?.preselect;
+    const key = preset && action && schema?.category ? `${model.id}:${action}` : '';
+    if (key === presetKey) return;
+    presetKey = key;
+    if (!key) return;
+
+    if (!selAnypay.length) selAnypay = [...preset.anypay];
+    const { multi } = schema.category;
+    const field = multi ? 'categoryIds' : 'categoryId';
+    const current = detailsValues[field] as string | string[] | undefined;
+    if (!current?.length) detailsValues = { ...detailsValues, [field]: multi ? [preset.category] : preset.category };
+  }
+
+  let liveWasOpen = false;
+  $: resetAfterLive(liveOpen);
+
+  function resetAfterLive(open) {
+    const closed = liveWasOpen && !open;
+    liveWasOpen = open;
+    if (!closed || !effectiveModel?.preselect) return;
+
+    selAnypay = [];
+    detailsValues = {};
+    selLocation = null;
+    deviceLocationStatus = 'idle';
+    presetKey = '';
+    applyPreselect(effectiveModel, selAction, detailsSchema);
+  }
+
   // Every field group in the schema is optional and independent —
   // isDetailsComplete() only checks the groups the current schema
   // actually declares, so a shortcut mode's smaller field set (no
@@ -701,39 +736,6 @@
     anypayModalOpen = false;
     detailsModalOpen = false;
     locationModalOpen = false;
-  }
-
-  let presetKey = '';
-  $: applyPreselect(effectiveModel, selAction, detailsSchema);
-
-  function applyPreselect(model, action, schema) {
-    const preset = model?.preselect;
-    const key = preset && action && schema?.category ? `${model.id}:${action}` : '';
-    if (key === presetKey) return;
-    presetKey = key;
-    if (!key) return;
-
-    if (!selAnypay.length) selAnypay = [...preset.anypay];
-    const { multi } = schema.category;
-    const field = multi ? 'categoryIds' : 'categoryId';
-    const current = detailsValues[field] as string | string[] | undefined;
-    if (!current?.length) detailsValues = { ...detailsValues, [field]: multi ? [preset.category] : preset.category };
-  }
-
-  let liveWasOpen = false;
-  $: resetAfterLive(liveOpen);
-
-  function resetAfterLive(open) {
-    const closed = liveWasOpen && !open;
-    liveWasOpen = open;
-    if (!closed || !effectiveModel?.preselect) return;
-
-    selAnypay = [];
-    detailsValues = {};
-    selLocation = null;
-    deviceLocationStatus = 'idle';
-    presetKey = '';
-    applyPreselect(effectiveModel, selAction, detailsSchema);
   }
 
   $: anypayDone = !showAnypayHex || selAnypay.length > 0;
