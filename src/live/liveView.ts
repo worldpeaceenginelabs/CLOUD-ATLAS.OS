@@ -25,8 +25,10 @@ export interface LiveView {
   indicator: { tone: 'rider' | 'driver' | 'busy'; text: string } | null;
   /** One grey line, for example the route while searching. */
   hint: string | null;
-  /** Pickup and drop as two rows. */
-  route: { pickup: string; drop: string } | null;
+  /** One line under the title while a match stands: what is carried and how fresh the other side's position is. */
+  info: string | null;
+  /** Buttons that open the maps app with the way there (driver only). */
+  navigate: { label: string; url: string }[];
   /** Labelled lines ("Carrying: …"). */
   details: { label: string; value: string }[];
   /** The ride request a driver decides on; its buttons sit inside the card. */
@@ -35,12 +37,10 @@ export interface LiveView {
   notice: string | null;
   /** A standing reminder while the match is not yet made. */
   reminder: string | null;
-  /** While a match stands: where the other side is, what he said, and the quick replies. */
+  /** While a match stands: what the other side said, and the quick replies. `mark`: how far the own reply has got. */
   share: {
-    position: string;
     partnerPill: string | null;
-    pills: { id: string; label: string }[];
-    pillStatus: string | null;
+    pills: { id: string; label: string; mark: string | null }[];
   } | null;
   /** The safety notes shown while a match stands. */
   safety: boolean;
@@ -86,7 +86,7 @@ const NOTICES: Record<string, string> = {
   not_selected: 'The rider did not take your offer.',
 };
 
-const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, notice: null, reminder: null, share: null, safety: false, buttons: [], confirm: null };
+const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, info: null, navigate: [], details: [], card: null, notice: null, reminder: null, share: null, safety: false, buttons: [], confirm: null };
 
 const SAFETY = true;
 
@@ -100,7 +100,7 @@ const PILL_LABELS: Record<string, string> = {
   different_spot: "I'm at a different spot",
 };
 
-const PILL_STATUS = { sending: 'Sending…', sent: '✓ Sent', arrived: '✓✓ Delivered' } as const;
+const PILL_MARKS = { sending: '…', sent: '✓', arrived: '✓✓' } as const;
 
 /** "40 s ago" from the validated time; nothing while that is not known yet. */
 function ago(now: number, at: number): string {
@@ -109,18 +109,36 @@ function ago(now: number, at: number): string {
   return secs < 60 ? ` · ${secs} s ago` : ` · ${Math.floor(secs / 60)} min ago`;
 }
 
-function shareView(record: LiveRecord, other: string, now: number): LiveView['share'] {
+function shareView(record: LiveRecord, now: number): LiveView['share'] {
   const share = record.share;
   if (!share) return null;
-  const Other = other[0].toUpperCase() + other.slice(1);
-  const p = share.partner;
+  const own = record.status === 'matched' ? share.pill : null;
 
   return {
-    position: p ? `${Other} position: ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}${ago(now, p.at)}` : `No position from the ${other} yet.`,
-    partnerPill: share.partnerPill ? `The ${other}: ${PILL_LABELS[share.partnerPill.id] ?? share.partnerPill.id}${ago(now, share.partnerPill.at)}` : null,
-    pills: record.status !== 'matched' ? [] : LIVE_PILLS[record.role === 'requester' ? 'requester' : 'provider'].map((id) => ({ id, label: PILL_LABELS[id] })),
-    pillStatus: share.pill && record.status === 'matched' ? `${PILL_LABELS[share.pill.id] ?? share.pill.id} — ${PILL_STATUS[share.pill.status]}` : null,
+    partnerPill: share.partnerPill ? `“${PILL_LABELS[share.partnerPill.id] ?? share.partnerPill.id}”${ago(now, share.partnerPill.at)}` : null,
+    pills:
+      record.status !== 'matched'
+        ? []
+        : LIVE_PILLS[record.role === 'requester' ? 'requester' : 'provider'].map((id) => ({
+            id,
+            label: PILL_LABELS[id],
+            mark: own?.id === id ? PILL_MARKS[own.status] : null,
+          })),
   };
+}
+
+/** How old the other side's position is; the position itself is on the map. */
+function seen(record: LiveRecord, now: number): string | null {
+  if (!record.share) return null;
+  const p = record.share.partner;
+  if (!p) return 'no position yet';
+  const age = ago(now, p.at).replace(' · ', '');
+  return age ? `seen ${age}` : null;
+}
+
+/** The way there in Google Maps, which opens its app on a phone. */
+function mapsUrl(lat: number, lon: number): string {
+  return `https://www.google.com/maps/dir/?api=1&destination=${lat}%2C${lon}`;
 }
 
 /** What a person can do while a match stands. Neither button does anything to the other side before it is confirmed. */
@@ -140,26 +158,31 @@ function matchedControls(record: LiveRecord): Pick<LiveView, 'buttons' | 'confir
 /** The match as a screen: used while it stands and, frozen, after it is over. */
 function matchView(record: LiveRecord, now: number): LiveView {
   if (record.role === 'requester') {
-    const own = asRoute(record.content?.location);
     return {
       ...EMPTY,
       title: 'Driver Accepted!',
-      message: 'A driver has accepted your ride — connected directly, peer-to-peer.',
-      route: own ? { pickup: fmt(own.from), drop: fmt(own.to) } : null,
-      share: shareView(record, 'driver', now),
+      info: seen(record, now),
+      share: shareView(record, now),
       safety: SAFETY,
     };
   }
 
   const offered = asRoute(record.offer?.content?.location);
   const carrying = categoryLabel(record, record.offer?.content?.categoryId);
+  // Pickup leads to where the rider is now, which may not be where he asked from.
+  const rider = record.share?.partner;
+  const pickup = rider ? { latitude: rider.lat, longitude: rider.lon } : offered?.from;
   return {
     ...EMPTY,
     title: 'Rider Matched!',
-    message: 'Connected directly, peer-to-peer.',
-    details: carrying ? [{ label: 'Carrying', value: carrying }] : [],
-    route: offered ? { pickup: fmt(offered.from), drop: fmt(offered.to) } : null,
-    share: shareView(record, 'rider', now),
+    info: [carrying, seen(record, now)].filter(Boolean).join(' · ') || null,
+    navigate: offered && pickup
+      ? [
+          { label: 'Pickup', url: mapsUrl(pickup.latitude, pickup.longitude) },
+          { label: 'Drop', url: mapsUrl(offered.to.latitude, offered.to.longitude) },
+        ]
+      : [],
+    share: shareView(record, now),
     safety: SAFETY,
   };
 }
@@ -181,6 +204,8 @@ function endedView(record: LiveRecord): LiveView {
     ...matchView(record, 0),
     title: cancelled ? 'Ride cancelled' : 'Ride ended',
     message,
+    info: null,
+    navigate: [],
     safety: false,
     notice: record.partnerNotInformed ? 'Partner not informed yet' : null,
     buttons: rider ? [DONE] : [AGAIN('Offer Again'), DONE],
@@ -201,7 +226,10 @@ export function liveView(record: LiveRecord, now = 0): LiveView | null {
   const view = viewOf(record, now);
   if (!view) return view;
 
-  if (record.role === 'provider' && (record.status === 'searching' || record.status === 'matched')) {
+  if (record.role === 'provider' && record.status === 'matched') {
+    return { ...view, reminder: 'Keep the app open to share your position.' };
+  }
+  if (record.role === 'provider' && record.status === 'searching') {
     // The driver's position is what the search and the rider's map live from.
     return { ...view, reminder: 'Keep the app open — your position is only shared while it is.' };
   }

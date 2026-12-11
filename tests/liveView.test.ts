@@ -39,7 +39,7 @@ test('rider matched, expired; a cancelled session shows nothing', () => {
   const matched = liveView(record({ status: 'matched' }))!;
   assert.equal(matched.title, 'Driver Accepted!');
   assert.equal(matched.safety, true);
-  assert.deepEqual(matched.route, { pickup: '10.31570, 123.88540', drop: '10.33000, 123.90000' });
+  assert.deepEqual(matched.navigate, [], 'the rider does not navigate');
   assert.deepEqual(labels(matched), ['abort:Cancel', 'finish:Match Code']);
 
   const expired = liveView(record({ status: 'expired' }))!;
@@ -74,7 +74,8 @@ test('driver matched keeps the ride in view; no riders found', () => {
   const offer = { requestId: 'live-requester-1', content: { location: route } };
   const matched = liveView(record({ role: 'provider', status: 'matched', offer }))!;
   assert.equal(matched.title, 'Rider Matched!');
-  assert.equal(matched.route?.drop, '10.33000, 123.90000');
+  assert.deepEqual(matched.navigate.map((n) => n.label), ['Pickup', 'Drop']);
+  assert.match(matched.navigate[1].url, /destination=10\.33%2C123\.9$/);
   assert.equal(matched.safety, true);
 
   assert.equal(liveView(record({ role: 'provider', status: 'expired' }))!.title, 'No Riders Found');
@@ -92,9 +93,9 @@ test('ended: the match screen stays, frozen; only the driver can offer again', (
   assert.equal(rider.title, 'Ride cancelled');
   assert.equal(rider.message, 'The driver cancelled the ride.');
   assert.deepEqual(labels(rider), ['done:Close']);
-  assert.equal(rider.share!.position, 'Driver position: 10.30000, 123.90000', 'no age that would go on counting');
+  assert.equal(rider.info, null, 'no age that would go on counting');
   assert.deepEqual(rider.share!.pills, []);
-  assert.ok(rider.route);
+  assert.deepEqual(rider.navigate, []);
   assert.equal(rider.confirm, null);
 
   const driver = liveView(record({ role: 'provider', status: 'ended', endReason: 'partner_done', share }))!;
@@ -120,22 +121,28 @@ test('the driver is told why a request is gone', () => {
 
 test('matched: no position yet, then the position with its age from the validated time; the quick replies are the own side\'s', () => {
   const none = liveView(record({ status: 'matched', share: { own: null, partner: null, pill: null, partnerPill: null } }), 1000)!;
-  assert.equal(none.share!.position, 'No position from the driver yet.');
+  assert.equal(none.info, 'no position yet');
   assert.deepEqual(none.share!.pills.map((p) => p.id), ['waiting_here', 'be_there_shortly', 'different_spot']);
 
   const seen = liveView(record({ status: 'matched', share: { own: null, partner: { lat: 10.3, lon: 123.9, at: 960 }, pill: { id: 'waiting_here', status: 'sent' }, partnerPill: { id: 'on_my_way', at: 900 } } }), 1000)!;
-  assert.equal(seen.share!.position, 'Driver position: 10.30000, 123.90000 · 40 s ago');
-  assert.equal(seen.share!.partnerPill, 'The driver: On my way · 1 min ago');
-  assert.equal(seen.share!.pillStatus, 'Waiting here — ✓ Sent');
+  assert.equal(seen.info, 'seen 40 s ago');
+  assert.equal(seen.share!.partnerPill, '“On my way” · 1 min ago');
+  assert.deepEqual(seen.share!.pills.map((p) => p.mark), ['✓', null, null]);
 
   const arrived = liveView(record({ status: 'matched', share: { own: null, partner: null, pill: { id: 'waiting_here', status: 'arrived' }, partnerPill: null } }), 1000)!;
-  assert.equal(arrived.share!.pillStatus, 'Waiting here — ✓✓ Delivered');
+  assert.equal(arrived.share!.pills[0].mark, '✓✓');
 
   const driver = liveView(record({ role: 'provider', status: 'matched', share: { own: null, partner: null, pill: null, partnerPill: null } }), 0)!;
   assert.deepEqual(driver.share!.pills.map((p) => p.id), ['on_my_way', 'stuck_in_traffic', 'almost_there', 'i_am_here']);
 
   const noTime = liveView(record({ status: 'matched', share: { own: null, partner: { lat: 1, lon: 2, at: 960 }, pill: null, partnerPill: null } }), 0)!;
-  assert.equal(noTime.share!.position, 'Driver position: 1.00000, 2.00000');
+  assert.equal(noTime.info, null);
+
+  // Pickup leads to where the rider is now, not to where he asked from.
+  const offer = { requestId: 'live-requester-1', content: { location: route, categoryId: 'person' } };
+  const moved = liveView(record({ role: 'provider', status: 'matched', offer, share: { own: null, partner: { lat: 10.32, lon: 123.89, at: 986 }, pill: null, partnerPill: null } }), 1000)!;
+  assert.equal(moved.info, 'Person · seen 14 s ago');
+  assert.match(moved.navigate[0].url, /destination=10\.32%2C123\.89$/);
 
 });
 

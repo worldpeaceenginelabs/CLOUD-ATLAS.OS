@@ -65,7 +65,7 @@
     {#if view.notice}
       <p class="notice">{view.notice}</p>
     {/if}
-    {#if view.reminder}
+    {#if view.reminder && !view.share}
       <p class="hint">{view.reminder}</p>
     {/if}
 
@@ -85,26 +85,31 @@
       {#each view.details as detail}
         <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
       {/each}
-      {#if view.route}
-        <div class="route">
-          <div class="stop"><span class="label">Pickup</span><span class="coords">{view.route.pickup}</span></div>
-          <div class="stop"><span class="label">Drop</span><span class="coords">{view.route.drop}</span></div>
-        </div>
+      {#if view.info}
+        <p class="message">{view.info}</p>
       {/if}
       {#if view.share}
-        <p class="detail">{view.share.position}</p>
         {#if view.share.partnerPill}
-          <p class="detail">{view.share.partnerPill}</p>
+          <p class="bubble">{view.share.partnerPill}</p>
         {/if}
-        {#if view.share.pillStatus}
-          <p class="hint">{view.share.pillStatus}</p>
+        {#if view.navigate.length}
+          <div class="navigate">
+            {#each view.navigate as target}
+              <a class="nav" href={target.url} target="_blank" rel="noopener noreferrer">➤ {target.label}</a>
+            {/each}
+          </div>
         {/if}
         {#if view.share.pills.length}
           <div class="pills">
             {#each view.share.pills as pill}
-              <button class="pill" on:click={() => dispatch('pill', pill.id)}>{pill.label}</button>
+              <button class="pill" class:sent={pill.mark} on:click={() => dispatch('pill', pill.id)}>
+                {pill.label}{pill.mark ? ` ${pill.mark}` : ''}
+              </button>
             {/each}
           </div>
+        {/if}
+        {#if view.reminder}
+          <p class="hint">{view.reminder}</p>
         {/if}
       {/if}
       {#if view.safety}
@@ -164,6 +169,7 @@
     color: #fff;
     font: 0.85em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    text-align: center;
   }
 
   @media (max-width: 700px) {
@@ -193,8 +199,39 @@
   .pills {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.4em;
-    margin: 0.4em 0 0.8em;
+    justify-content: center;
+    gap: 0.5em;
+    margin: 0 0 0.8em;
+  }
+
+  .pill.sent {
+    border-color: #2ae9c9;
+  }
+
+  .bubble {
+    margin: 0 0 0.8em;
+    padding: 0.6em 0.9em;
+    border-radius: 0.8em;
+    background: rgba(255, 255, 255, 0.1);
+    font-size: 1.1em;
+  }
+
+  .navigate {
+    display: flex;
+    justify-content: center;
+    gap: 0.7em;
+    margin: 0 0 0.9em;
+  }
+
+  .nav {
+    flex: 1;
+    max-width: 11em;
+    border-radius: 999px;
+    padding: 0.7em 1em;
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
+    color: #0b0b0d;
+    font-weight: 600;
+    text-decoration: none;
   }
 
   .pill {
@@ -215,6 +252,7 @@
   .status-indicator {
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 0.6em;
     margin-bottom: 1em;
   }
@@ -255,24 +293,6 @@
     margin-right: 0.4em;
   }
 
-  .route {
-    display: flex;
-    flex-direction: column;
-    gap: 0.6em;
-    margin-bottom: 1em;
-  }
-
-  .stop {
-    display: flex;
-    justify-content: space-between;
-    gap: 1em;
-  }
-
-  .coords {
-    font-variant-numeric: tabular-nums;
-    color: rgba(255, 255, 255, 0.8);
-  }
-
   .safety {
     background: rgba(255, 107, 107, 0.08);
     border: 1px solid rgba(255, 107, 107, 0.25);
@@ -307,21 +327,16 @@
     cursor: pointer;
   }
 
-  /* Cancel far left, the match code in the middle. */
+  /* Both in the middle, as wide as each other. */
   .match-actions {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
-    align-items: center;
+    display: flex;
+    justify-content: center;
     gap: 0.7em;
   }
 
-  .match-actions .abort {
-    grid-column: 1;
-    justify-self: start;
-  }
-
-  .match-actions .finish {
-    grid-column: 2;
+  .match-actions .btn {
+    flex: 1;
+    max-width: 11em;
   }
 
   .backdrop {
