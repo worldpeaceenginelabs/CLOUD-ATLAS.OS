@@ -5,7 +5,7 @@
 // A rider publishes a request and waits. The first driver's accept he can
 // verify starts the handshake (see liveCore.ts); every other accept is
 // rejected. Nothing in here knows a timer, a relay or the clock: the
-// Orchestrator feeds in what happens (and the current time) and carries out
+// liveRuntime.ts feeds in what happens (and the current time) and carries out
 // the actions.
 
 import {

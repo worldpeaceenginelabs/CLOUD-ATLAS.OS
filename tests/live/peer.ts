@@ -52,7 +52,7 @@ console.warn = (...args: unknown[]) => log({ warn: args.map(String).join(' ') })
 
 const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
 const { appStore } = await import('../../src/orchestrator/appStore');
-const { setLiveTimings } = await import('../../src/live/liveCore');
+const { setLiveTimings } = await import('../../src/live/liveTimings');
 
 let component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
 

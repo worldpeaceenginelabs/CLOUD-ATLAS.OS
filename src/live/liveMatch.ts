@@ -6,7 +6,7 @@
 // own (liveRider.ts, liveDriver.ts); what they share is in liveCore.ts. This
 // file starts a session and hands every input to the machine of the role.
 //
-// No timers, no relay, no clock, no randomness in here: the Orchestrator
+// No timers, no relay, no clock, no randomness in here: liveRuntime.ts
 // feeds every happening in (with the current time `now`, unix seconds) and
 // carries out the returned actions in order.
 //

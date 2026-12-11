@@ -26,7 +26,8 @@ import {
   type LiveState,
   type LiveOrder,
 } from '../../src/live/liveMatch';
-import { LIVE_END_TTL_SECS, LIVE_TTL_SECS, liveMessageExpiration, type LiveDmMessage, type LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
+import { liveMessageExpiration, type LiveDmMessage, type LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
+import { LIVE_END_TTL_SECS, LIVE_TTL_SECS } from '../../src/live/liveTimings';
 
 export interface Claim {
   author: string;

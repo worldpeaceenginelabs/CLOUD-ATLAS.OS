@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { liveView } from '../src/live/liveView';
 import type { LiveRecord } from '../src/orchestrator/appStore';
-import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND, LIVE_POSITION_TTL_SECS } from '../src/orchestrator/SharedValidationRules';
+import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
+import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
 

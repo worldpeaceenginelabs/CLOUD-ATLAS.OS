@@ -3,7 +3,7 @@
   //
   // Presentational-only Rider/Driver UI for the currently active LIVE
   // session. It draws what liveView() (liveView.ts) returns for the record
-  // the Orchestrator publishes ($appStore.live, passed straight through) and
+  // liveRuntime.ts publishes ($appStore.live, passed straight through) and
   // decides nothing itself: no texts per state, no logic about who sees what.
   // It never touches the Store and knows nothing about Nostr, workflows or
   // matching. Same "dumb component, Store flows down, events flow up"
@@ -11,11 +11,10 @@
   //
   // All state changes are dispatched as events, never called directly:
   // 'accept' / 'reject' (driver decision on the current offer), 'cancel'
-  // (stop a still-running session), 'done' (dismiss a session that has
-  // already reached a terminal status). Orchestrator wires these to
-  // acceptLiveOffer/rejectLiveOffer/cancelActiveLiveSession/clearLiveSession, and
-  // 'abort' / 'finish' (end a match). Those two are only dispatched after the
-  // person confirmed them here; "Back" changes nothing.
+  // (stop a still-running session), 'done' (the "Close" of a session that is
+  // over), 'again', 'pill', and 'abort' / 'finish' (end a match; only
+  // dispatched after the person confirmed here, "Back" changes nothing).
+  // The Orchestrator passes each one on to liveRuntime.ts (tap).
 
   import { slide } from 'svelte/transition';
   import { createEventDispatcher } from 'svelte';

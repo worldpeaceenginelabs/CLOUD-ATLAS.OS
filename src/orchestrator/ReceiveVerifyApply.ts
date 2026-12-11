@@ -74,7 +74,6 @@ import {
   LIMITS,
   LISTING_KIND,
   LIVE_KIND,
-  LIVE_END_TTL_SECS,
   MISSION_KIND,
   isKnownKind,
   limitViolation,
@@ -95,6 +94,9 @@ import {
   type ValidatedTombstone,
   type Verdict,
 } from './SharedValidationRules';
+import {
+  LIVE_END_TTL_SECS,
+} from '../live/liveTimings';
 import { getNow } from './TimeSync';
 
 export type { NostrEvent };

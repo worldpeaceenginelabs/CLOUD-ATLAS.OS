@@ -2,7 +2,7 @@
 // the state, the inputs and actions, the deadlines and the outbox.
 //
 // Time: a deadline is an ABSOLUTE point in time (unix seconds, as getNow()
-// returns them) that lives in the state. One timer in the Orchestrator only
+// returns them) that lives in the state. One timer in liveRuntime.ts only
 // wakes the machine up; the machine itself compares the deadlines with the
 // `now` it is given. A timer that fires late (throttled, device asleep) or a
 // state that is loaded later therefore needs no special handling.
@@ -10,7 +10,7 @@
 // Sending: a message of the running session (accept, rejection) goes into
 // `outbox` and is sent once. What has to arrive even when the session is
 // already gone (a cancel, a rider's broken handshake) leaves the machine as a
-// send ORDER, which the Orchestrator keeps until two relays confirmed it.
+// send ORDER, which liveRuntime.ts keeps until two relays confirmed it.
 //
 // THE HANDSHAKE (what rider and driver do, in this order). All of it has to
 // happen within 60 s counted from the accept's created_at:
@@ -32,10 +32,8 @@ import type { LiveRecord } from '../orchestrator/appStore';
 import { cells3x3, cells5x5, cellsInParent, encode } from '../orchestrator/geohash';
 import {
   LIVE_ANYPAY_IDS,
-  LIVE_HANDSHAKE_SECS,
   LIVE_MESSAGES,
   LIVE_PILLS,
-  LIVE_POSITION_INTERVAL_SECS,
   liveExpiration,
   type LiveAbortKind,
   type LiveDmMessage,
@@ -43,40 +41,24 @@ import {
   type LivePositionMessage,
 } from '../orchestrator/SharedValidationRules';
 import { categoryIdsOf } from '../orchestrator/listingView';
+import {
+  LIVE_HEARTBEAT_LEAD_SECS,
+  LIVE_HEARTBEAT_RETRY_SECS,
+  LIVE_EXPAND_EMPTY_INTERVAL_SECS,
+  LIVE_EXPAND_NOMATCH_INTERVAL_SECS,
+  LIVE_OLD_CELL_SECS,
+  LIVE_MATCH_RETRY_SECS,
+  LIVE_POSITION_RETRY_SECS,
+  LIVE_POSITION_INTERVAL_SECS,
+  LIVE_HANDSHAKE_SECS,
+} from './liveTimings';
 
-/** The claim is renewed this long before it ends. */
-export const LIVE_HEARTBEAT_LEAD_SECS = 10;
-/** A failed renewal is tried again after this pause. */
-export const LIVE_HEARTBEAT_RETRY_SECS = 2;
-export const LIVE_EXPAND_EMPTY_INTERVAL_SECS = 15;
-export const LIVE_EXPAND_NOMATCH_INTERVAL_SECS = 20;
 export const LIVE_MAX_EXPAND_LEVEL = 3;
 export const LIVE_G6_PRECISION = 6;
-/** Pause before a position that did not get through is sent again. */
-export const LIVE_POSITION_RETRY_SECS = 5;
-/** Pause before a failed publish of a `matched` claim is tried again. */
-export const LIVE_MATCH_RETRY_SECS = 2;
 /** Accepts a rider keeps while their offers are being looked up. */
 export const LIVE_PENDING_MAX = 8;
 /** Accept events a rider remembers having dealt with. */
 export const LIVE_HANDLED_MAX = 200;
-/** After the own position moved into another cell, the old search area is watched this much longer. */
-export const LIVE_OLD_CELL_SECS = 30;
-
-/**
- * The waiting times of the handshake. A development tool may shorten them for
- * a test (setLiveTimings); the app never does.
- */
-export const liveTimings = {
-  /** The whole handshake, counted from the accept. */
-  handshakeSecs: LIVE_HANDSHAKE_SECS,
-  /** The rider waits this long to learn about an offer he does not know yet. */
-  offerCheckSecs: 10,
-};
-
-export function setLiveTimings(values: Partial<typeof liveTimings>): void {
-  Object.assign(liveTimings, values);
-}
 
 export type LiveStatus = 'searching' | 'confirming' | 'matched' | 'ended' | 'expired' | 'cancelled';
 
@@ -792,7 +774,7 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
       return onTick(state, now, hooks);
 
     case 'clockLost':
-      // Without a validated time nothing can be published or judged; the Orchestrator asks again shortly.
+      // Without a validated time nothing can be published or judged; liveRuntime.ts asks again shortly.
       return none(state);
 
     case 'sendResult': {
@@ -854,3 +836,6 @@ export function restoreLive(state: LiveState, now: number): LiveStep {
   }
   return { state: s, actions };
 }
+
+// The times themselves are in liveTimings.ts.
+export * from './liveTimings';

@@ -50,6 +50,7 @@
   import { camera, entity, pick, location, route, liveMarker as liveMarkerApi } from './api';
   import type { EntityOptions, RoutePreview, LiveMarker, LiveMarkerOptions } from './api';
   import { appStore, type AppState, type EntityRecord, type LiveRecord, type ListingRecord, type MissionRecord, type DeepLink } from '../orchestrator/appStore';
+  import { LIVE_PARTNER_STALE_SECS } from '../live/liveTimings';
   import EntityDetails from './EntityDetails.svelte';
   import ProfilePanel from '../profile/ProfilePanel.svelte';
   import { waitForGlobeLoaded } from './viewer';
@@ -440,10 +441,9 @@
   // Both are shown from the match on, so both can find each other at the meeting point. The driver is drawn as a car,
   // the rider as a person. Your own marker follows this device's position (watched only while matched), independent of
   // the "Your Location!" marker; the other side's position arrives every 20 s and is drawn faded once it is older than
-  // PARTNER_STALE_SECS. After the ride is over both stay where they were, until "Close". The labels never change text
+  // LIVE_PARTNER_STALE_SECS. After the ride is over both stay where they were, until "Close". The labels never change text
   // (the age is shown in the live overlay).
   // All drawing lives in cesium/liveMarker.ts, reached through api.ts.
-  const PARTNER_STALE_SECS = 60;
   let ownMarker: LiveMarker | null = null;
   let partnerMarker: LiveMarker | null = null;
   let ownPosition: { longitude: number; latitude: number } | null = null;
@@ -514,7 +514,7 @@
             longitude: partner.lon,
             latitude: partner.lat,
             label: ownIsDriver ? 'Rider' : 'Driver',
-            stale: isMatched(live) && now > 0 && now - partner.at > PARTNER_STALE_SECS,
+            stale: isMatched(live) && now > 0 && now - partner.at > LIVE_PARTNER_STALE_SECS,
           }
         : null
     );

@@ -6,7 +6,7 @@
 // on one rider at a time. Accepting sends the rider an accept message with the
 // match code; the rider's `matched` claim then says that this driver was
 // taken, and the driver confirms it with his own (see liveCore.ts). Nothing in
-// here knows a timer, a relay or the clock: the Orchestrator feeds in what
+// here knows a timer, a relay or the clock: liveRuntime.ts feeds in what
 // happens (and the current time) and carries out the actions.
 
 import type { LocationValue } from '../hexmenu/domains';

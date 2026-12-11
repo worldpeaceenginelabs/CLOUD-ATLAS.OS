@@ -42,6 +42,13 @@
  * violation.
  */
 
+import {
+  LIVE_DM_TTL_SECS,
+  LIVE_END_TTL_SECS,
+  LIVE_HANDSHAKE_SECS,
+  LIVE_POSITION_TTL_SECS,
+  LIVE_TTL_SECS,
+} from '../live/liveTimings';
 import { encode } from './geohash';
 import { categoryIdsOf } from './listingView';
 import { isInteractionMode, ANYPAY_OPTIONS, RIDE_CARGO_CATEGORIES } from '../hexmenu/domains';
@@ -63,10 +70,6 @@ export const ENCRYPTED_KIND = 14;
  * relays only ever keep the latest one.
  */
 export const POSITION_KIND = 30081;
-/** A position is shared this often while a match stands. */
-export const LIVE_POSITION_INTERVAL_SECS = 20;
-/** Lifetime of a position event: well over the interval, so one lost update does not make the partner's picture vanish. */
-export const LIVE_POSITION_TTL_SECS = 120;
 
 /** The quick replies, by id (the texts belong to the view). Each side has its own set. */
 export const LIVE_PILLS = {
@@ -82,17 +85,6 @@ export const DELETION_TAG_VALUE = 'DELETE';
 export const ABSOLUTE_MAX_VALIDITY_DAYS = 14;
 /** A mission stays visible this long after its last publish. */
 export const MISSION_TTL_DAYS = 30;
-/** LIVE claim lifetime. The heartbeat renews it 10 s before it ends; a failed renewal is tried again within that margin. */
-export const LIVE_TTL_SECS = 30;
-/** Lifetime of an accept and of a rejection. */
-export const LIVE_DM_TTL_SECS = 60;
-/**
- * The whole handshake has this long, counted from the accept's created_at.
- * A claim that says `matched` may live until the end of this window.
- */
-export const LIVE_HANDSHAKE_SECS = 60;
-/** Lifetime of what ends a match or breaks a handshake that had gone that far. Nothing in LIVE lives longer. */
-export const LIVE_END_TTL_SECS = 30 * 60;
 /** The AnyPay methods a LIVE claim can name (tag `y`). */
 export const LIVE_ANYPAY_IDS: readonly string[] = ANYPAY_OPTIONS.map((o) => o.id);
 /** The categories a LIVE claim can name (tag `c`). */
