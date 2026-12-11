@@ -682,19 +682,20 @@
   }
 
   let liveWasOpen = false;
-  $: resetAfterLive(liveOpen);
-
-  function resetAfterLive(open) {
-    const closed = liveWasOpen && !open;
-    liveWasOpen = open;
-    if (!closed || !effectiveModel?.preselect) return;
-
-    selAnypay = [];
-    detailsValues = {};
-    selLocation = null;
-    deviceLocationStatus = 'idle';
-    presetKey = '';
-    applyPreselect(effectiveModel, selAction, detailsSchema);
+  // The values are reset right here, not in a function: Svelte only sees
+  // assignments made in the block itself, and has to see them to work out
+  // locationDone, detailsDone and the GPS fetch again afterwards.
+  $: {
+    const closed = liveWasOpen && !liveOpen;
+    liveWasOpen = liveOpen;
+    if (closed && effectiveModel?.preselect) {
+      selAnypay = [];
+      detailsValues = {};
+      selLocation = null;
+      deviceLocationStatus = 'idle';
+      presetKey = '';
+      applyPreselect(effectiveModel, selAction, detailsSchema);
+    }
   }
 
   // Every field group in the schema is optional and independent —
