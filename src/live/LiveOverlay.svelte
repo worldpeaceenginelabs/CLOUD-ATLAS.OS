@@ -33,6 +33,42 @@
   let asking: 'abort' | 'finish' | null = null;
   $: if (record.status !== 'matched') asking = null;
 
+  // Before the first trip to Maps a driver on Android is told how to keep this
+  // app in front: in the background his position may stop being shared.
+  // Remembered per device.
+  const GUIDE_SEEN = 'live.mapsGuideSeen';
+  // A tablet that asks for desktop sites calls itself Linux, with a touch screen.
+  const isAndroid =
+    /Android/i.test(navigator.userAgent) || (/Linux/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+  /** The maps link the guide is shown for; null while it is closed. */
+  let guideFor: string | null = null;
+  $: if (record.status !== 'matched') guideFor = null;
+
+  function guideSeen(): boolean {
+    try {
+      return localStorage.getItem(GUIDE_SEEN) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function openMaps(event: MouseEvent, url: string) {
+    if (!isAndroid || guideSeen()) return;
+    event.preventDefault();
+    guideFor = url;
+  }
+
+  function guideDone() {
+    try {
+      localStorage.setItem(GUIDE_SEEN, '1');
+    } catch {
+      // Without storage the guide simply comes again.
+    }
+    // Closed a moment later, so that the tapped link is still there to be followed.
+    setTimeout(() => (guideFor = null));
+  }
+
   function press(id: string) {
     if (view?.confirm && (id === 'abort' || id === 'finish')) asking = id;
     else dispatch(id);
@@ -95,7 +131,9 @@
         {#if view.navigate.length}
           <div class="navigate">
             {#each view.navigate as target}
-              <a class="nav" href={target.url} target="_blank" rel="noopener noreferrer">➤ {target.label}</a>
+              <a class="nav" href={target.url} target="_blank" rel="noopener noreferrer" on:click={(e) => openMaps(e, target.url)}>
+                ➤ {target.label}
+              </a>
             {/each}
           </div>
         {/if}
@@ -135,6 +173,24 @@
       {/if}
     {/if}
   </div>
+
+  {#if guideFor}
+    <!-- A tap beside the dialog closes it. -->
+    <div class="backdrop" role="presentation" on:click|self={() => (guideFor = null)}>
+      <div class="dialog" role="dialog" aria-modal="true" aria-label="Keep your position shared">
+        <h3>Keep your position shared</h3>
+        <ol class="steps">
+          <li>In Maps tap <b>Directions</b>, then <b>Start</b></li>
+          <li>Press the <b>Home</b> button. Maps shrinks into a small window</li>
+          <li>Open this app again</li>
+        </ol>
+        <p class="hint">No small window? Allow picture-in-picture for Google Maps in your phone settings.</p>
+        <div class="actions">
+          <a class="btn primary" href={guideFor} target="_blank" rel="noopener noreferrer" on:click={guideDone}>Open Maps</a>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   {#if asking && view.confirm?.[asking]}
     <div class="backdrop">
@@ -220,7 +276,7 @@
     display: flex;
     justify-content: center;
     gap: 0.7em;
-    margin: 0 0 0.9em;
+    margin: 0 0 1.8em;
   }
 
   .nav {
@@ -372,6 +428,22 @@
     font-weight: 700;
     letter-spacing: 0.15em;
     font-variant-numeric: tabular-nums;
+  }
+
+  .steps {
+    margin: 1em 0;
+    padding-left: 1.4em;
+    text-align: left;
+    line-height: 1.5;
+  }
+
+  .steps li {
+    margin-bottom: 0.5em;
+  }
+
+  a.btn {
+    text-align: center;
+    text-decoration: none;
   }
 
   .btn.back {
