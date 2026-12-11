@@ -209,6 +209,30 @@ export function createLiveRuntime(host: LiveHost) {
     return true;
   }
 
+  /**
+   * The position is read when a ride starts, not when it was chosen in the
+   * menu: the rider's pickup and the driver's position. The destination stays.
+   * Null without a position.
+   */
+  async function withCurrentPosition(content: Record<string, any>): Promise<Record<string, any> | null> {
+    const pos = await devicePosition();
+    if (!pos) return null;
+    const here = { latitude: pos.lat, longitude: pos.lon };
+    const location =
+      content.location?.geometry === 'route' ? { ...content.location, from: here } : { geometry: 'point', point: here };
+    return { ...content, location };
+  }
+
+  /** A new ride from the menu. */
+  async function start(role: 'requester' | 'provider', model: string, content: Record<string, any>): Promise<boolean> {
+    const current = await withCurrentPosition(content);
+    if (!current) {
+      fail('Your position is not available.');
+      return false;
+    }
+    return startLiveSession(role, model, current);
+  }
+
   /** Another window took the session over: this one lets go at once and ends nothing. */
   function onLiveLockLost() {
     stopLiveRuntime();
@@ -820,7 +844,7 @@ export function createLiveRuntime(host: LiveHost) {
 
   let liveRestarting = false;
 
-  /** "Search again" / "Offer again": a plain new session with the inputs of the last one; the driver's position is read afresh. */
+  /** "Search again" / "Offer again": a plain new session with the inputs of the last one; the position is read afresh. */
   async function liveAgain() {
     const s = liveState;
     if (!s || liveRestarting || (s.status !== 'expired' && s.status !== 'ended')) return;
@@ -828,15 +852,10 @@ export function createLiveRuntime(host: LiveHost) {
 
     try {
       const { role, model } = s;
-      let content = s.content;
-
-      if (role === 'provider') {
-        const pos = await devicePosition();
-        if (!pos) {
-          fail('Your position is not available.');
-          return;
-        }
-        content = { ...content, location: { geometry: 'point', point: { latitude: pos.lat, longitude: pos.lon } } };
+      const content = await withCurrentPosition(s.content);
+      if (!content) {
+        fail('Your position is not available.');
+        return;
       }
       if ((await requireNow()) === null) {
         fail(host.timeUnavailable);
@@ -882,7 +901,7 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   return {
-    start: startLiveSession,
+    start,
     restore,
     takeOver: takeOverLive,
     tap,

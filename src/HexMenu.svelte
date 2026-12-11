@@ -682,19 +682,29 @@
   }
 
   let liveWasOpen = false;
+  // How the ride ended is only known while it is still on screen.
+  let lastRideDone = false;
+  // After a ride that was not completed (cancelled, nobody found, connection
+  // lost) the person still wants it: everything stays as chosen. A driver's
+  // position is read again after every ride.
   // The values are reset right here, not in a function: Svelte only sees
   // assignments made in the block itself, and has to see them to work out
   // locationDone, detailsDone and the GPS fetch again afterwards.
   $: {
     const closed = liveWasOpen && !liveOpen;
     liveWasOpen = liveOpen;
+    if (liveOpen) lastRideDone = rideDone;
     if (closed && effectiveModel?.preselect) {
-      selAnypay = [];
-      detailsValues = {};
-      selLocation = null;
-      deviceLocationStatus = 'idle';
-      presetKey = '';
-      applyPreselect(effectiveModel, selAction, detailsSchema);
+      if (lastRideDone || locationSchema?.source === 'device') {
+        selLocation = null;
+        deviceLocationStatus = 'idle';
+      }
+      if (lastRideDone) {
+        selAnypay = [];
+        detailsValues = {};
+        presetKey = '';
+        applyPreselect(effectiveModel, selAction, detailsSchema);
+      }
     }
   }
 
@@ -732,6 +742,8 @@
   export let locked = false;
   /** Whether a live ride is open: after its "Close" the form starts afresh. */
   export let liveOpen = false;
+  /** Whether that ride was completed ("Done" by either side). */
+  export let rideDone = false;
 
   $: if (locked) {
     anypayModalOpen = false;

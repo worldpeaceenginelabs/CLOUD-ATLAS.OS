@@ -75,7 +75,12 @@ const click = (label: string | null) => {
 const rl = createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   const cmd = JSON.parse(line);
-  if (cmd.cmd === 'submit') component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
+  if (cmd.cmd === 'submit') {
+    // A device that has not been moved by the test stands where its form says.
+    const location = JSON.parse(cmd.payload.content).location;
+    devicePosition ??= location?.from ?? location?.point ?? null;
+    component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
+  }
   if (cmd.cmd === 'click') click(cmd.label);
   if (cmd.cmd === 'missionSubmit') component.$set({ missionSubmit: cmd.value });
   if (cmd.cmd === 'position') devicePosition = cmd.value;

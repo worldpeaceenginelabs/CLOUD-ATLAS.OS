@@ -437,11 +437,12 @@ test('after the match both see the other\'s position, with a time', async () => 
   const { relay, peers: [rider, driver], close } = await setup(['rider', 'driver']);
   try {
     rider.position(10.3157, 123.8854);
-    driver.position(10.32, 123.89);
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
     driver.submit('offer', DRIVER_CONTENT);
     await driver.waitFor((p) => p.live?.offer, 'offer');
+    // The driver has driven on since he made the offer.
+    driver.position(10.32, 123.89);
     driver.click('Accept');
 
     await rider.waitFor((p) => p.live?.share?.partner, 'the rider sees the driver');
@@ -472,11 +473,12 @@ test('a quick reply: sent, seen by the other side, and acknowledged', async () =
 test('a reload during the match keeps the other side\'s last position', async () => {
   const { peers: [rider, driver], close } = await setup(['rider', 'driver']);
   try {
-    driver.position(10.32, 123.89);
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
     driver.submit('offer', DRIVER_CONTENT);
     await driver.waitFor((p) => p.live?.offer, 'offer');
+    // The driver has driven on since he made the offer.
+    driver.position(10.32, 123.89);
     driver.click('Accept');
     await rider.waitFor((p) => p.live?.share?.partner, 'the rider sees the driver');
 
@@ -574,3 +576,20 @@ async function sleepUntil(check, what, ms = 8000) {
   }
   throw new Error('timed out waiting for ' + what);
 }
+
+test('after a cancel, the next search keeps the destination and takes the pickup from where the rider is now', async () => {
+  const { peers: [rider], close } = await setup(['rider']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    assert.deepEqual(rider.live.content.location.from, RIDER_CONTENT.location.from);
+    rider.click(null);
+    await rider.waitFor((p) => p.live === null, 'rider session gone');
+
+    rider.position(10.3161, 123.886);
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching again');
+    assert.deepEqual(rider.live.content.location.from, { latitude: 10.3161, longitude: 123.886 });
+    assert.deepEqual(rider.live.content.location.to, RIDER_CONTENT.location.to);
+  } finally { close(); }
+});
