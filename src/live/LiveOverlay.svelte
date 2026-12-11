@@ -14,7 +14,8 @@
   // (stop a still-running session), 'done' (dismiss a session that has
   // already reached a terminal status). Orchestrator wires these to
   // acceptLiveOffer/rejectLiveOffer/cancelActiveLiveSession/clearLiveSession, and
-  // 'abort' / 'finish' / 'retry' (end a match, tell the other side).
+  // 'abort' / 'finish' (end a match). Those two are only dispatched after the
+  // person confirmed them here; "Back" changes nothing.
 
   import { slide } from 'svelte/transition';
   import { createEventDispatcher } from 'svelte';
@@ -28,6 +29,21 @@
   const dispatch = createEventDispatcher();
 
   $: view = liveView(record, now);
+
+  /** The question that is open. It closes by itself when the other side's end arrives. */
+  let asking: 'abort' | 'finish' | null = null;
+  $: if (record.status !== 'matched') asking = null;
+
+  function press(id: string) {
+    if (view?.confirm && (id === 'abort' || id === 'finish')) asking = id;
+    else dispatch(id);
+  }
+
+  function sure() {
+    const id = asking;
+    asking = null;
+    if (id) dispatch(id);
+  }
 </script>
 
 {#if view}
@@ -100,11 +116,36 @@
           <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
         </div>
       {/if}
-      {#each view.buttons as button}
-        <button class="btn {button.style}" on:click={() => dispatch(button.id)}>{button.label}</button>
-      {/each}
+      {#if view.confirm}
+        <div class="match-actions">
+          {#each view.buttons as button}
+            <button class="btn {button.style} {button.id}" on:click={() => press(button.id)}>{button.label}</button>
+          {/each}
+        </div>
+      {:else}
+        <div class="actions">
+          {#each view.buttons as button}
+            <button class="btn {button.style}" on:click={() => dispatch(button.id)}>{button.label}</button>
+          {/each}
+        </div>
+      {/if}
     {/if}
   </div>
+
+  {#if asking && view.confirm?.[asking]}
+    <div class="backdrop">
+      <div class="dialog" role="dialog" aria-modal="true" aria-label={view.confirm[asking]?.title}>
+        <h3>{view.confirm[asking]?.title}</h3>
+        {#if view.confirm[asking]?.code}
+          <p class="code">{view.confirm[asking]?.code}</p>
+        {/if}
+        <div class="actions">
+          <button class="btn back" on:click={() => (asking = null)}>Back</button>
+          <button class="btn {asking === 'abort' ? 'danger' : 'primary'}" on:click={sure}>Sure</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 {/if}
 
 <style>
@@ -265,6 +306,64 @@
     font-weight: 600;
     font-size: 1em;
     cursor: pointer;
+  }
+
+  /* Cancel far left, the match code in the middle. */
+  .match-actions {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 0.7em;
+  }
+
+  .match-actions .abort {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .match-actions .finish {
+    grid-column: 2;
+  }
+
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1em;
+    background: rgba(0, 0, 0, 0.65);
+  }
+
+  .dialog {
+    width: min(24em, 100%);
+    padding: 1.4em;
+    border-radius: 1.2em;
+    background: #14181f;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #fff;
+    text-align: center;
+    font: 1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+
+  .dialog h3 {
+    margin: 0;
+    font-size: 1.15em;
+  }
+
+  .code {
+    margin: 0.4em 0 0.2em;
+    font-size: 4.5em;
+    font-weight: 700;
+    letter-spacing: 0.15em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .btn.back {
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    color: #fff;
   }
 
   .btn.primary {

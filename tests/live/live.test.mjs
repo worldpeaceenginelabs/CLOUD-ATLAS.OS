@@ -123,7 +123,7 @@ test('a stranger\'s accept without a current offer does not take over the rider\
     const riderKey = (await claimOnRelay(relay, 'need-')).pubkey;
 
     const fake = stranger(relay.port);
-    await fake.dm({ to: riderKey, body: { type: 'accept', requestId: rider.live.id, offerId: 'live-provider-fake' } });
+    await fake.dm({ to: riderKey, body: { type: 'accept', requestId: rider.live.id, offerId: 'live-provider-fake', code: '0000' } });
 
     await sleep(4000);
     assert.equal(rider.live.status, 'searching');
@@ -141,7 +141,12 @@ test('KNOWN RISK: somebody with a valid offer who accepts and then never shows u
 
     const fake = stranger(relay.port);
     await fake.claim({ d: 'live-provider-fake', t: 'offer-ridehailing', g: cell, body: { status: 'searching', location: DRIVER_CONTENT.location } });
-    await fake.dm({ to: mine.pubkey, body: { type: 'accept', requestId: rider.live.id, offerId: 'live-provider-fake' } });
+    await fake.dm({ to: mine.pubkey, body: { type: 'accept', requestId: rider.live.id, offerId: 'live-provider-fake', code: '0000' } });
+
+    // The match stands only when the other side confirmed it with its own claim.
+    await rider.waitFor((p) => p.live?.status === 'confirming', 'rider confirming');
+    await sleep(1100); // a newer created_at, or the relay keeps the older claim
+    await fake.claim({ d: 'live-provider-fake', t: 'offer-ridehailing', g: cell, body: { status: 'matched', categoryIds: ['person'], winnerPubkey: mine.pubkey, winnerRequestId: rider.live.id, location: DRIVER_CONTENT.location } });
 
     await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched');
     assert.equal(rider.live.peerPubkey, fake.pubkey);
@@ -181,7 +186,7 @@ test('an accept message that is lost: after the wait the driver can accept again
 
     relay.faults.handle = (_url, e) => (e.kind === 14 ? 'drop' : 'ok');
     driver.click('Accept');
-    await driver.waitFor((p) => p.live?.awaitingConfirmation === true, 'waiting');
+    await driver.waitFor((p) => p.states.some((st) => st.live?.awaitingConfirmation === true), 'waiting');
     await driver.waitFor((p) => p.live?.awaitingConfirmation === false, 'released after the wait', 9000);
     assert.ok(driver.live.offer, 'the rider is still offered');
     assert.equal(rider.live.status, 'searching');
@@ -218,8 +223,8 @@ test('`matched` is lost for a while: the rider shows "confirming" until relays c
 test('`matched` never comes through: driver lets go, rider is back to searching with a notice', async () => {
   const { relay, peers: [rider, driver], close } = await setup(['rider', 'driver']);
   try {
-    rider.timings({ attemptSecs: 4 });
-    driver.timings({ acceptWaitSecs: 3 });
+    rider.timings({ handshakeSecs: 5 });
+    driver.timings({ handshakeSecs: 5 });
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
     driver.submit('offer', DRIVER_CONTENT);
@@ -233,8 +238,8 @@ test('`matched` never comes through: driver lets go, rider is back to searching 
     assert.ok(driver.live.offer, 'the rider stays offered');
 
     relay.faults.handle = () => 'ok';
-    driver.timings({ acceptWaitSecs: 30 });
-    rider.timings({ attemptSecs: 30 });
+    driver.timings({ handshakeSecs: 60 });
+    rider.timings({ handshakeSecs: 60 });
     driver.click('Accept');
     await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched on the second attempt', 9000);
     await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched');
@@ -356,10 +361,20 @@ async function matchedPeers(count = ['rider', 'driver']) {
   return env;
 }
 
-test('the rider cancels the ride: both end, each with its own reason, and "Search Again" starts a new search', async () => {
+test('the rider cancels the ride: asked first, then both end on a frozen screen; the driver can offer again', async () => {
   const { peers: [rider, driver], close } = await matchedPeers();
   try {
-    rider.click('Cancel Ride');
+    driver.position(10.32, 123.89);
+    rider.click('Cancel');
+    await sleep(300);
+    rider.click('Back');
+    await sleep(300);
+    assert.equal(rider.live.status, 'matched', '"Back" changes nothing');
+    assert.equal(driver.live.status, 'matched');
+
+    rider.click('Cancel');
+    await sleep(300);
+    rider.click('Sure');
     await rider.waitFor((p) => p.live?.status === 'ended' && p.live?.endReason === 'self_aborted', 'rider ended');
     await driver.waitFor((p) => p.live?.status === 'ended' && p.live?.endReason === 'partner_aborted', 'driver told');
 
@@ -372,43 +387,47 @@ test('the rider cancels the ride: both end, each with its own reason, and "Searc
   } finally { close(); }
 });
 
-test('the driver says the ride is complete: the rider sees it', async () => {
+test('both see the same match code; confirming it ends the ride on both sides', async () => {
   const { peers: [rider, driver], close } = await matchedPeers();
   try {
-    driver.click('Ride Complete');
+    assert.match(rider.live.matchCode, /^\d{4}$/);
+    assert.equal(rider.live.matchCode, driver.live.matchCode);
+    driver.click('Match Code');
+    await sleep(300);
+    driver.click('Sure');
     await driver.waitFor((p) => p.live?.endReason === 'self_done', 'driver done');
     await rider.waitFor((p) => p.live?.endReason === 'partner_done', 'rider told');
   } finally { close(); }
 });
 
-test('an ending that cannot be delivered ends nothing; "Try Again" brings it through', async () => {
+test('a cancel that cannot be delivered ends here at once, survives a reload and arrives later', async () => {
   const { relay, peers: [rider, driver], close } = await matchedPeers();
   try {
-    relay.faults.handle = (_url, e) => (e.kind === 14 ? 'drop' : 'ok');
-    rider.click('Cancel Ride');
-    await rider.waitFor((p) => p.live?.ending?.failed === true, 'delivery failed', 45000);
-    assert.equal(rider.live.status, 'matched');
+    relay.faults.handle = (_url, e) => (e.kind === 30081 ? 'drop' : 'ok');
+    rider.click('Cancel');
+    await sleep(300);
+    rider.click('Sure');
+    await rider.waitFor((p) => p.live?.status === 'ended' && p.live?.partnerNotInformed === true, 'ended, partner not informed');
     assert.equal(driver.live.status, 'matched');
 
+    // The frozen picture is gone after a reload; the order to tell the driver is not.
+    await rider.reload();
+    await sleep(1000);
+    assert.equal(rider.live, null);
     relay.faults.handle = () => 'ok';
-    rider.click('Try Again');
-    await rider.waitFor((p) => p.live?.status === 'ended', 'rider ended after the retry');
-    await driver.waitFor((p) => p.live?.endReason === 'partner_aborted', 'driver told');
+    await driver.waitFor((p) => p.live?.endReason === 'partner_aborted', 'driver told', 40000);
   } finally { close(); }
 });
 
-test('reload after the end message was lost: the ending is still pending afterwards and still goes out', async () => {
-  const { relay, peers: [rider, driver], close } = await matchedPeers();
+test('somebody who pays differently is not seen', async () => {
+  const { peers: [rider, driver], close } = await setup(['rider', 'driver']);
   try {
-    relay.faults.handle = (_url, e) => (e.kind === 14 ? 'drop' : 'ok');
-    rider.click('Cancel Ride');
-    await rider.waitFor((p) => p.live?.ending?.failed === true, 'delivery failed', 45000);
-
-    await rider.reload();
-    relay.faults.handle = () => 'ok';
-    await rider.waitFor((p) => p.live?.status === 'matched' && p.live?.ending, 'still matched with the pending ending');
-    rider.click('Try Again');
-    await driver.waitFor((p) => p.live?.endReason === 'partner_aborted', 'driver told');
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.send({ cmd: 'submit', action: 'offer', payload: { tags: [['domain', 'move'], ['model', 'ridehailing'], ['anypay', 'swap']], content: JSON.stringify(DRIVER_CONTENT) } });
+    await driver.waitFor((p) => p.live?.status === 'searching', 'driver searching');
+    await sleep(2500);
+    assert.equal(driver.live.offer, null);
   } finally { close(); }
 });
 

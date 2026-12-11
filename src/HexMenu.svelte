@@ -325,6 +325,10 @@
   // (selDomain/selModel/selAction/selAnypay/detailsValues/selLocation
   // already match its parameter-free reads 1:1).
   function buildPayload() {
+    // Only the category field the current schema asks for: a value left over from the other action must not travel along.
+    const values = { ...detailsValues };
+    if (detailsSchema?.category) delete values[detailsSchema.category.multi ? 'categoryId' : 'categoryIds'];
+
     return {
       tags: [
         ['domain', selDomain],
@@ -336,14 +340,15 @@
         // A model without the in-person/online/both selector is in person by
         // definition — but every listing states it explicitly.
         ...(inPersonOnlyModel ? { interactionMode: 'in_person' } : {}),
-        ...detailsValues,
+        ...values,
         location: selLocation,
       }),
     };
   }
 
   function go(id) {
-    if (didDrag) return;
+    // While something is being submitted or a live ride is open, nothing here reacts.
+    if (locked || didDrag) return;
     if (MODES.some(m => m.id === id && m.noop)) return; // inert placeholder hex (today: BBQ)
 
     dispatch('interaction');
@@ -687,6 +692,50 @@
     previousLocationDone = locationDone;
   }
 
+  /** Set while a submit is dealt with or a live ride is open. */
+  export let locked = false;
+  /** Whether a live ride is open: after its "Close" the form starts afresh. */
+  export let liveOpen = false;
+
+  $: if (locked) {
+    anypayModalOpen = false;
+    detailsModalOpen = false;
+    locationModalOpen = false;
+  }
+
+  let presetKey = '';
+  $: applyPreselect(effectiveModel, selAction, detailsSchema);
+
+  function applyPreselect(model, action, schema) {
+    const preset = model?.preselect;
+    const key = preset && action && schema?.category ? `${model.id}:${action}` : '';
+    if (key === presetKey) return;
+    presetKey = key;
+    if (!key) return;
+
+    if (!selAnypay.length) selAnypay = [...preset.anypay];
+    const { multi } = schema.category;
+    const field = multi ? 'categoryIds' : 'categoryId';
+    const current = detailsValues[field] as string | string[] | undefined;
+    if (!current?.length) detailsValues = { ...detailsValues, [field]: multi ? [preset.category] : preset.category };
+  }
+
+  let liveWasOpen = false;
+  $: resetAfterLive(liveOpen);
+
+  function resetAfterLive(open) {
+    const closed = liveWasOpen && !open;
+    liveWasOpen = open;
+    if (!closed || !effectiveModel?.preselect) return;
+
+    selAnypay = [];
+    detailsValues = {};
+    selLocation = null;
+    deviceLocationStatus = 'idle';
+    presetKey = '';
+    applyPreselect(effectiveModel, selAction, detailsSchema);
+  }
+
   $: anypayDone = !showAnypayHex || selAnypay.length > 0;
 
   $: submitReady = locationDone && detailsDone && anypayDone;
@@ -864,6 +913,7 @@
     <!-- Menu nodes -->
     {#each nodePositions as node}
       <g
+        class:menu-locked={locked}
         data-node-id={node.id}
         style="
           pointer-events:{(node.noop || (node.blockClicks ?? node.locked)) ? 'none' : 'all'};
@@ -1013,4 +1063,10 @@
     -webkit-user-select: none;
   }
 
+
+  /* Locked: visible, but clearly not to be tapped. */
+  .menu-locked {
+    filter: grayscale(1) brightness(0.55);
+    cursor: default !important;
+  }
 </style>

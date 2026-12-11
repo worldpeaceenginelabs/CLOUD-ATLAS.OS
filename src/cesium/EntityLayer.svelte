@@ -299,12 +299,23 @@
     return !!record.location;
   }
 
+  let drawnLivePlace = '';
+
   function syncMarkers(state: AppState) {
     const wanted = new Map<string, EntityRecord>();
 
-    if (state.live?.location) {
+    // A search that has run out leaves nothing on the map.
+    if (state.live?.location && state.live.status !== 'expired') {
       wanted.set(state.live.id, state.live);
     }
+
+    // A driver's own place moves while he searches: the marker is drawn anew there.
+    const livePlace = state.live?.location ? `${state.live.location.latitude},${state.live.location.longitude}` : '';
+    if (state.live && livePlace !== drawnLivePlace && activeMarkerIds.has(state.live.id)) {
+      entity.remove(state.live.id);
+      activeMarkerIds.delete(state.live.id);
+    }
+    drawnLivePlace = livePlace;
 
     for (const listing of Object.values(state.listings)) {
       if (listing.location) {
@@ -426,10 +437,11 @@
 
   // ─── Markers of a LIVE ride: yourself and the other side ───
   //
-  // Both are shown from the match until a person ends the ride (the record is gone or no longer "matched" then), so
-  // both can find each other at the meeting point. The driver is drawn as a car, the rider as a person. Your own
-  // marker follows this device's position (watched only while matched), independent of the "Your Location!" marker;
-  // the other side's position arrives every 20 s and is drawn faded once it is older than PARTNER_STALE_SECS. The labels never change text (the age is shown in the live overlay).
+  // Both are shown from the match on, so both can find each other at the meeting point. The driver is drawn as a car,
+  // the rider as a person. Your own marker follows this device's position (watched only while matched), independent of
+  // the "Your Location!" marker; the other side's position arrives every 20 s and is drawn faded once it is older than
+  // PARTNER_STALE_SECS. After the ride is over both stay where they were, until "Close". The labels never change text
+  // (the age is shown in the live overlay).
   // All drawing lives in cesium/liveMarker.ts, reached through api.ts.
   const PARTNER_STALE_SECS = 60;
   let ownMarker: LiveMarker | null = null;
@@ -459,25 +471,30 @@
 
   const isMatched = (live: LiveRecord | null) => live?.status === 'matched';
 
-  // Own position: watched only while the ride is matched.
+  /** The ride is over and its picture is still on screen. */
+  const isFrozen = (live: LiveRecord | null) => live?.status === 'ended' && !!live.share;
+
+  // Own position: watched only while the ride is matched; what was last seen stays for the frozen picture.
   $: if (globeReady) {
     if (isMatched($appStore.live) && !stopWatching) {
       stopWatching = location.watch((position) => (ownPosition = position));
-    } else if (!isMatched($appStore.live) && stopWatching) {
-      stopWatching();
+    } else if (!isMatched($appStore.live)) {
+      stopWatching?.();
       stopWatching = null;
-      ownPosition = null;
+      if (!isFrozen($appStore.live)) ownPosition = null;
     }
   }
 
   $: if (globeReady) {
     const live = $appStore.live;
     const ownIsDriver = live?.role === 'provider';
+    const sent = live?.share?.own;
+    const position = ownPosition ?? (sent ? { longitude: sent.lon, latitude: sent.lat } : null);
 
     ownMarker = syncLiveMarker(
       ownMarker,
-      isMatched(live) && ownPosition
-        ? { kind: ownIsDriver ? 'car' : 'person', own: true, ...ownPosition, label: 'You', stale: false }
+      (isMatched(live) || isFrozen(live)) && position
+        ? { kind: ownIsDriver ? 'car' : 'person', own: true, ...position, label: 'You', stale: false }
         : null
     );
   }
@@ -485,7 +502,7 @@
   $: if (globeReady) {
     const live = $appStore.live;
     const now = $appStore.liveNow;
-    const partner = isMatched(live) ? live?.share?.partner ?? null : null;
+    const partner = isMatched(live) || isFrozen(live) ? live?.share?.partner ?? null : null;
     const ownIsDriver = live?.role === 'provider';
 
     partnerMarker = syncLiveMarker(
@@ -497,7 +514,7 @@
             longitude: partner.lon,
             latitude: partner.lat,
             label: ownIsDriver ? 'Rider' : 'Driver',
-            stale: now > 0 && now - partner.at > PARTNER_STALE_SECS,
+            stale: isMatched(live) && now > 0 && now - partner.at > PARTNER_STALE_SECS,
           }
         : null
     );

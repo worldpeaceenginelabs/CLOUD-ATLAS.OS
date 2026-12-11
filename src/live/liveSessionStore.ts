@@ -7,9 +7,11 @@
  */
 
 import { getDb, STORE_LIVE_SESSION, type LiveSessionRecord } from '../orchestrator/appDb';
-import type { LiveState } from './liveMatch';
+import type { LiveOrder, LiveState } from './liveMatch';
 
 const KEY = 'current';
+/** The send orders: they outlive the session that gave them. */
+const ORDERS_KEY = 'orders';
 
 let chain: Promise<void> = Promise.resolve();
 
@@ -45,6 +47,7 @@ function looksLikeLiveState(value: any): value is LiveState {
     typeof value.status === 'string' &&
     typeof value.geohash === 'string' &&
     Array.isArray(value.outbox) &&
+    Array.isArray(value.oldCells) &&
     typeof value.deadlines === 'object'
   );
 }
@@ -59,4 +62,35 @@ export async function loadLiveSession(): Promise<LiveState | null> {
   } catch {
     return null;
   }
+}
+
+/** An order that has not been delivered yet, with what the sender needs to build the event later. */
+export interface StoredLiveOrder extends LiveOrder {
+  id: string;
+  /** The pubkey that gave the order: it is only sent while that key is in use. */
+  from: string;
+  /** The d tag of the session that gave it: its frozen picture says that the partner is not informed yet. */
+  session: string;
+  /** The end event has to be newer than the position it replaces. */
+  notBefore: number;
+}
+
+export async function loadLiveOrders(): Promise<StoredLiveOrder[]> {
+  await chain;
+  try {
+    const db = await getDb();
+    const row = await db.get<LiveSessionRecord>(STORE_LIVE_SESSION, ORDERS_KEY);
+    return Array.isArray(row?.state) ? (row.state as StoredLiveOrder[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLiveOrders(orders: StoredLiveOrder[]): Promise<void> {
+  const copy = JSON.parse(JSON.stringify(orders));
+  return enqueue(async () => {
+    const db = await getDb();
+    const record: LiveSessionRecord = { id: ORDERS_KEY, state: copy };
+    await db.set(STORE_LIVE_SESSION, record);
+  });
 }

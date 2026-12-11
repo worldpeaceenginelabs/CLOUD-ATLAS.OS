@@ -67,11 +67,15 @@
     toLiveRecord,
     claimBody,
     claimTags,
+    claimExpiry,
     counterTagOf,
+    searchCells,
+    watchedPeer,
+    categoriesOf,
+    anypayOf,
     nextDeadline,
     LIVE_G6_PRECISION,
     LIVE_HEARTBEAT_RETRY_SECS,
-    discoveryCells,
     restoreLive,
     partnerOf,
     type LiveState,
@@ -90,9 +94,10 @@
     ENCRYPTED_KIND,
     MISSION_KIND,
     MISSION_TTL_DAYS,
-    liveExpiration,
     liveMessageExpiration,
     LIVE_END_TTL_SECS,
+    LIVE_TTL_SECS,
+    LIVE_DM_TTL_SECS,
     LIVE_POSITION_TTL_SECS,
     POSITION_KIND,
     listingExpiration,
@@ -151,6 +156,9 @@
     saveLiveSession as saveStoredLiveSession,
     clearLiveSession as clearStoredLiveSession,
     loadLiveSession as loadStoredLiveSession,
+    loadLiveOrders,
+    saveLiveOrders,
+    type StoredLiveOrder,
   } from './live/liveSessionStore';
   import { acquireLiveLock, releaseLiveLock } from './live/liveLock';
   import { createLiveWakeLock } from './live/wakeLock';
@@ -345,6 +353,7 @@
     if (!activeWorkflowToken) return;
 
     activeWorkflowToken = null;
+    releaseSubmitLock();
 
     // A listing search keeps whatever it has loaded so far: its list stays
     // open and shows the partial result, the person can retry from there.
@@ -769,7 +778,20 @@
     }
   }
 
+  /** HexMenu locked itself with the tap (App.svelte); this lets go once the submit is dealt with. */
+  function releaseSubmitLock() {
+    appStore.update((s) => (s.submitting ? { ...s, submitting: false } : s));
+  }
+
   async function handleSubmit(payload: HexMenuPayload, action: 'offer' | 'search') {
+    try {
+      await runSubmit(payload, action);
+    } finally {
+      releaseSubmitLock();
+    }
+  }
+
+  async function runSubmit(payload: HexMenuPayload, action: 'offer' | 'search') {
     if (!client) {
       setError('Not connected yet — try again in a moment.');
       return;
@@ -779,6 +801,15 @@
       rejectWhileBusy('submit');
       return;
     }
+
+    // A ride, running or still on screen, is closed first.
+    if (liveState) {
+      console.warn('[Orchestrator] Ignoring submit — a live ride is open.');
+      return;
+    }
+
+    // What is still to be told to an earlier ride's partner goes first.
+    void flushLiveOrders();
 
     const domain = tagValue(payload.tags, 'domain');
     const model = tagValue(payload.tags, 'model');
@@ -824,7 +855,7 @@
     if (policy.mode === 'LIVE') {
       const role = action === 'offer' ? 'provider' : 'requester';
       // A LIVE ride is not a workflow: it has its own lane and its own buttons.
-      if (await startLiveSession(role, effectiveModel, content)) endWorkflow();
+      if (await startLiveSession(role, effectiveModel, { ...content, anypay })) endWorkflow();
     } else if (policy.mode === 'LISTING' && action === 'offer') {
       await publishListing(domain, effectiveModel, anypay, content, policy, token);
     } else {
@@ -862,8 +893,10 @@
    */
   interface LiveRuntime {
     timer?: ReturnType<typeof setTimeout>;
-    discoverySub?: SubscriptionHandle;
-    dmSub?: SubscriptionHandle;
+    /** The three subscriptions a session can have; which are open follows from its state (syncLiveSubs). */
+    discovery?: { key: string; sub: SubscriptionHandle };
+    peer?: { key: string; sub: SubscriptionHandle };
+    inbox?: { key: string; sub: SubscriptionHandle };
   }
 
   /** The validated time for the overlay's "40 s ago": refreshed every few seconds, never read from the device clock. */
@@ -903,6 +936,7 @@
       content,
       ownPubkey: client.pubkey,
       dTag: `live-${role}-${crypto.randomUUID()}`,
+      matchCode: String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, '0'),
     });
 
     if ('error' in started) {
@@ -931,8 +965,9 @@
   /** Stops the timer and the subscriptions of the session on this window; the session itself, stored, stays as it is. */
   function stopLiveRuntime() {
     clearTimeout(liveRuntime.timer);
-    liveRuntime.discoverySub?.close();
-    liveRuntime.dmSub?.close();
+    liveRuntime.discovery?.sub.close();
+    liveRuntime.peer?.sub.close();
+    liveRuntime.inbox?.sub.close();
     liveRuntime = {};
   }
 
@@ -953,6 +988,7 @@
     void saveStoredLiveSession(liveState);
     syncBackgroundWithLive();
     runLiveActions(liveState.dTag, step.actions);
+    syncLiveSubs();
     armLiveTimer();
   }
 
@@ -996,8 +1032,10 @@
     const step = stepLive(liveState, input, now ?? nowSecs());
     liveState = step.state;
     // Stored before anything is done: whatever the actions start, a reload finds the state they started from.
-    void saveStoredLiveSession(liveState);
+    // A session that is over is not stored: it is destroyed (action 'destroy').
+    if (liveBusy()) void saveStoredLiveSession(liveState);
     runLiveActions(dTag, step.actions);
+    syncLiveSubs();
     armLiveTimer();
     syncBackgroundWithLive();
   }
@@ -1036,7 +1074,11 @@
 
   function syncLiveStore() {
     if (!liveState) return;
-    const record = toLiveRecord(liveState);
+    const dTag = liveState.dTag;
+    const record = {
+      ...toLiveRecord(liveState),
+      partnerNotInformed: liveOrders.some((o) => o.kind === 'cancel' && o.session === dTag),
+    };
     appStore.update((s) => ({ ...s, live: record }));
   }
 
@@ -1047,6 +1089,8 @@
         return;
 
       case 'publishClaim':
+        // A new handshake with a driver replaces what was still to be told to him about an earlier one.
+        if (action.purpose === 'match' && liveState?.role === 'requester') dropFailedOrders(liveState.attempt?.driver, dTag);
         void publishLiveClaim(dTag, action.purpose, action.attempt);
         return;
 
@@ -1058,112 +1102,165 @@
         void sendLiveFinal(action);
         return;
 
-      case 'startDiscovery': {
-        if (!client || !liveState) return;
-        liveRuntime.discoverySub?.close();
-        const filter = buildFilter({
-          kinds: [LIVE_KIND],
-          tags: { t: [counterTagOf(liveState)], g: discoveryCells(liveState.geohash, liveState.expandLevel) },
-        });
-        liveRuntime.discoverySub = client.subscribe(`live-disc-${dTag}`, filter, (raw, relay) => {
-          void ingestRaw([{ raw, relay, source: 'subscription' }], {
-            live: ({ event, claim }) =>
-              feedLive(dTag, {
-                type: 'counterpartClaim',
-                pubkey: event.pubkey,
-                requestId: dTagOf(event),
-                content: event.content,
-                expiresAt: claim.expiresAt,
-              }),
-          });
-        });
+      case 'order':
+        addLiveOrder(dTag, action.order);
         return;
-      }
+
+      case 'sendEnd':
+        void sendLiveEnd(action, livePositionCreatedAt.get(dTag) ?? 0);
+        return;
 
       case 'fetchOffer':
         void fetchLiveOffer(dTag, action.pubkey, action.offerId);
         return;
 
-      case 'startDmListener': {
-        if (!client) return;
-        // Two minutes back from the validated time: absorbs clock skew between the two phones.
-        const filter = buildFilter({
-          kinds: [DEFAULT_ENCRYPTED_KIND, POSITION_KIND],
-          tags: { p: [client.pubkey] },
-          since: nowSecs() - LIVE_END_TTL_SECS,
-        });
-        liveRuntime.dmSub = client.subscribe(`live-dm-${dTag}`, filter, (raw, relay) => {
-          void ingestRaw([{ raw, relay, source: 'subscription' }], {
-            message: ({ event, message }) =>
-              feedLive(dTag, {
-                type: 'dm',
-                sender: event.pubkey,
-                eventId: event.id,
-                createdAt: event.created_at,
-                expiresAt: Number(event.tags.find((t) => t[0] === 'expiration')?.[1]),
-                message,
-              }),
-            position: ({ event, matchId, position }) =>
-              feedLive(dTag, { type: 'position', sender: event.pubkey, matchId, createdAt: event.created_at, message: position }),
-          });
-        });
-        return;
-      }
-
       case 'sendPosition':
         void publishLivePosition(dTag);
-        return;
-
-      case 'updateDiscovery':
-        liveRuntime.discoverySub?.update(
-          buildFilter({ kinds: [LIVE_KIND], tags: { t: [action.counterTag], g: action.cells } }),
-        );
-        return;
-
-      case 'closeDiscovery':
-        liveRuntime.discoverySub?.close();
-        liveRuntime.discoverySub = undefined;
-        return;
-
-      case 'closeSubs':
-        liveRuntime.discoverySub?.close();
-        liveRuntime.dmSub?.close();
-        liveRuntime.discoverySub = undefined;
-        liveRuntime.dmSub = undefined;
         return;
 
       case 'send':
         void sendLiveMessage(dTag, action.entry);
         return;
 
+      case 'destroy':
+        destroyLiveSession(dTag);
+        return;
+
       case 'discard':
-        liveRuntime.discoverySub?.close();
-        liveRuntime.dmSub?.close();
-        // The last claim must not be handed to a relay that connects after the session is gone.
-        client?.forgetReplaceable(dTag, LIVE_KIND);
-        liveLastCreatedAt.delete(dTag);
-        livePositionCreatedAt.delete(dTag);
-        clearTimeout(liveRuntime.timer);
+        stopLiveRuntime();
         liveState = null;
-        void clearStoredLiveSession();
-        releaseLiveLock();
         appStore.update((s) => ({ ...s, live: null }));
         return;
     }
   }
 
+  /** Ids of the events the session's subscriptions brought in: forgotten with it. */
+  const liveSeenIds = new Set<string>();
+
+  /**
+   * The session is over: everything it collected goes. What stays is the
+   * machine's stripped state, shown as a frozen picture until "Close".
+   */
+  function destroyLiveSession(dTag: string) {
+    stopLiveRuntime();
+    // The last claim must not be followed by an older one handed to a relay that connects later.
+    client?.forgetReplaceable(dTag, LIVE_KIND);
+    liveLastCreatedAt.delete(dTag);
+    livePositionCreatedAt.delete(dTag);
+    pipeline.forget(liveSeenIds);
+    liveSeenIds.clear();
+    void clearStoredLiveSession();
+    releaseLiveLock();
+  }
+
+  /** Opens, changes and closes the subscriptions so that they fit the state. */
+  function syncLiveSubs() {
+    if (!client || !liveState) return;
+    const s = liveState;
+    // Nothing is listened for before the own claim is out.
+    const looking = (s.status === 'searching' || s.status === 'confirming') && s.expiresAt > 0;
+    const partner = s.status === 'matched' ? partnerOf(s)?.pubkey : undefined;
+    const peer = watchedPeer(s);
+    // Claims and messages older than a minute are of no use any more.
+    const recent = () => nowSecs() - LIVE_DM_TTL_SECS;
+
+    const tags = looking ? { t: [counterTagOf(s)], g: searchCells(s), c: categoriesOf(s.content), y: anypayOf(s.content) } : null;
+    liveRuntime.discovery = syncLiveSub(liveRuntime.discovery, `live-disc-${s.dTag}`, tags && JSON.stringify(tags), () =>
+      buildFilter({ kinds: [LIVE_KIND], tags: tags!, since: recent() }),
+    );
+
+    liveRuntime.peer = syncLiveSub(liveRuntime.peer, `live-peer-${s.dTag}`, peer, () =>
+      buildFilter({ kinds: [LIVE_KIND], authors: [peer!], since: recent() }),
+    );
+
+    // Before the match: messages to me. From the match: the partner's messages and positions, nothing else.
+    const inbox = partner ? `partner:${partner}` : looking ? 'me' : null;
+    liveRuntime.inbox = syncLiveSub(liveRuntime.inbox, `live-dm-${s.dTag}`, inbox, () =>
+      partner
+        ? buildFilter({ kinds: [DEFAULT_ENCRYPTED_KIND, POSITION_KIND], authors: [partner], tags: { p: [client!.pubkey] }, since: nowSecs() - LIVE_END_TTL_SECS })
+        : buildFilter({ kinds: [DEFAULT_ENCRYPTED_KIND], tags: { p: [client!.pubkey] }, since: recent() }),
+    );
+  }
+
+  function syncLiveSub(
+    open: { key: string; sub: SubscriptionHandle } | undefined,
+    id: string,
+    key: string | null,
+    filter: () => NostrFilter,
+  ): { key: string; sub: SubscriptionHandle } | undefined {
+    if (open?.key === key) return open;
+    if (key === null || !client) {
+      open?.sub.close();
+      return undefined;
+    }
+    if (open) {
+      open.sub.update(filter());
+      return { key, sub: open.sub };
+    }
+
+    const dTag = liveState!.dTag;
+    return { key, sub: client.subscribe(id, filter(), (raw, relay) => ingestLive(dTag, [{ raw, relay, source: 'subscription' }])) };
+  }
+
+  /** What the relays hand over for the running session goes through the pipeline and into the machine. */
+  async function ingestLive(dTag: string, raw: Parameters<typeof ingestRaw>[0]) {
+    const counter = liveState?.dTag === dTag ? counterTagOf(liveState) : null;
+    if (!counter) return;
+    const seen = (id: string) => liveSeenIds.add(id);
+
+    await ingestRaw(raw, {
+      live: ({ event, claim }) => {
+        seen(event.id);
+        // Only a claim of the kind a counterpart publishes.
+        if (!event.tags.some((t) => t[0] === 't' && t[1] === counter)) return;
+        feedLive(dTag, {
+          type: 'counterpartClaim',
+          pubkey: event.pubkey,
+          requestId: dTagOf(event),
+          content: event.content,
+          createdAt: event.created_at,
+          expiresAt: claim.expiresAt,
+        });
+      },
+      message: ({ event, message }) => {
+        seen(event.id);
+        feedLive(dTag, {
+          type: 'dm',
+          sender: event.pubkey,
+          eventId: event.id,
+          createdAt: event.created_at,
+          expiresAt: Number(event.tags.find((t) => t[0] === 'expiration')?.[1]),
+          message,
+        });
+      },
+      position: ({ event, matchId, position }) => {
+        seen(event.id);
+        if (position.end) feedLive(dTag, { type: 'partnerEnd', sender: event.pubkey, matchId, end: position.end });
+        else feedLive(dTag, { type: 'position', sender: event.pubkey, matchId, createdAt: event.created_at, message: position });
+      },
+    });
+  }
+
   /** Publishes the session's claim. Body and tags are built from the state as it is AFTER the time check. */
   async function publishLiveClaim(dTag: string, purpose: ClaimPurpose, attempt?: number) {
-    const result = await (async (): Promise<{ ok: boolean; expiresAt: number }> => {
+    // The driver's search area moves with him: his position is read afresh for a renewal.
+    if (purpose === 'heartbeat' && liveState?.dTag === dTag && liveState.role === 'provider') {
+      const pos = await devicePosition();
+      if (pos && liveState?.dTag === dTag && liveState.status === 'searching') feedLive(dTag, { type: 'moved', ...pos });
+    }
+
+    const result = await (async (): Promise<{ ok: boolean; expiresAt: number } | null> => {
       if (!client) return { ok: false, expiresAt: 0 };
 
       const now = await publishTime();
       if (now === null) return { ok: false, expiresAt: 0 };
-      if (!liveState || liveState.dTag !== dTag) return { ok: false, expiresAt: 0 };
+      // Nothing is sent from a session that is over.
+      if (!liveState || liveState.dTag !== dTag || !liveBusy()) return null;
 
       const createdAt = Math.max(now, (liveLastCreatedAt.get(dTag) ?? 0) + 1);
+      const expiresAt = claimExpiry(liveState, createdAt);
+      if (expiresAt === null) return null;
       liveLastCreatedAt.set(dTag, createdAt);
-      const expiresAt = liveExpiration(createdAt);
 
       // Delivered = at least two distinct relays answered OK. Fewer: the claim is not reliably out there.
       const published = await client.publishReplaceableConfirmed({
@@ -1177,7 +1274,7 @@
       return { ok: published.delivered, expiresAt };
     })();
 
-    feedLive(dTag, { type: 'claimResult', purpose, ok: result.ok, expiresAt: result.expiresAt, attempt });
+    if (result) feedLive(dTag, { type: 'claimResult', purpose, ok: result.ok, expiresAt: result.expiresAt, attempt });
   }
 
   /**
@@ -1196,7 +1293,7 @@
     await client.publishReplaceableConfirmed({
       dTag: action.dTag,
       kind: LIVE_KIND,
-      tags: [['t', action.t], ['g', action.g], ['expiration', String(liveExpiration(createdAt))]],
+      tags: [...action.tags, ['expiration', String(createdAt + LIVE_TTL_SECS)]],
       content: action.body,
       createdAt,
     });
@@ -1222,32 +1319,17 @@
   async function fetchLiveOffer(dTag: string, pubkey: string, offerId: string) {
     if (!client || !liveState || liveState.dTag !== dTag) return;
 
-    const counter = counterTagOf(liveState);
     const answer = await client.query(
       { kinds: [LIVE_KIND], authors: [pubkey], '#d': [offerId], limit: 1 },
       { timeoutMs: 5000, retries: 0 },
     );
 
-    await ingestRaw(fromQuery(answer, 'query'), {
-      live: ({ event, claim }) => {
-        // Only a claim of the kind a counterpart publishes.
-        if (!event.tags.some((t) => t[0] === 't' && t[1] === counter)) return;
-        feedLive(dTag, {
-          type: 'counterpartClaim',
-          pubkey: event.pubkey,
-          requestId: dTagOf(event),
-          content: event.content,
-          expiresAt: claim.expiresAt,
-        });
-      },
-    });
+    await ingestLive(dTag, fromQuery(answer, 'query'));
   }
 
   /** Sends one entry of the machine's outbox and reports back. */
   async function sendLiveMessage(dTag: string, entry: OutboxEntry) {
-    const createdAt = await publishTime();
-
-    if (createdAt === null || !client) {
+    if ((await publishTime()) === null || !client) {
       // Without a checked time nothing is sent.
       feedLive(dTag, { type: 'sendResult', id: entry.id, ok: false });
       return;
@@ -1255,12 +1337,113 @@
 
     const sent = await client.sendEncryptedConfirmed(
       entry.to,
-      JSON.stringify({ type: entry.type, requestId: entry.requestId, offerId: entry.offerId, ...(entry.kind ? { kind: entry.kind } : {}) }),
-      createdAt,
-      [['expiration', String(liveMessageExpiration(entry.type, createdAt))]],
+      JSON.stringify({
+        type: entry.type,
+        requestId: entry.requestId,
+        offerId: entry.offerId,
+        ...(entry.kind ? { kind: entry.kind } : {}),
+        ...(entry.code ? { code: entry.code } : {}),
+      }),
+      // The accept's created_at starts the handshake window: it is the machine's own time of it.
+      entry.createdAt,
+      [['expiration', String(liveMessageExpiration(entry.type, entry.createdAt))]],
     );
 
     feedLive(dTag, { type: 'sendResult', id: entry.id, ok: sent.delivered });
+  }
+
+  // ─── what has to arrive although its session is gone ────────────────
+
+  /** Pause between two tries while an order is waiting. */
+  const LIVE_ORDER_RETRY_MS = 10_000;
+  let liveOrders: StoredLiveOrder[] = [];
+  let liveOrdersTimer: ReturnType<typeof setTimeout> | undefined;
+  let liveOrdersRunning = false;
+  /** Something was added while a run was under way: it goes right after. */
+  let liveOrdersAgain = false;
+
+  function addLiveOrder(dTag: string, order: Extract<LiveAction, { type: 'order' }>['order']) {
+    if (!client) return;
+    const entry: StoredLiveOrder = {
+      ...order,
+      id: `${order.kind}:${order.requestId}:${order.to}`,
+      from: client.pubkey,
+      session: dTag,
+      // Newer than the position it replaces, or the relays would keep the position.
+      notBefore: (livePositionCreatedAt.get(dTag) ?? 0) + 1,
+    };
+    liveOrders = [...liveOrders.filter((o) => o.id !== entry.id), entry];
+    void saveLiveOrders(liveOrders);
+    void flushLiveOrders();
+  }
+
+  function dropFailedOrders(to: string | undefined, requestId: string) {
+    const left = liveOrders.filter((o) => !(o.kind === 'failed' && o.to === to && o.requestId === requestId));
+    if (left.length === liveOrders.length) return;
+    liveOrders = left;
+    void saveLiveOrders(liveOrders);
+  }
+
+  /** The end of a match as a position event: it replaces the sender's last position. */
+  async function sendEndEvent(to: string, requestId: string, end: 'cancel' | 'done', createdAt: number): Promise<boolean> {
+    if (!client) return false;
+    const sent = await client.sendEncryptedConfirmed(
+      to,
+      JSON.stringify({ pos: null, end }),
+      createdAt,
+      [['d', `pos-${requestId}`], ['expiration', String(createdAt + LIVE_END_TTL_SECS)]],
+      POSITION_KIND,
+    );
+    return sent.delivered;
+  }
+
+  /** "Done" is sent once. */
+  async function sendLiveEnd(action: Extract<LiveAction, { type: 'sendEnd' }>, lastCreatedAt: number) {
+    const now = await publishTime();
+    if (now !== null) await sendEndEvent(action.to, action.requestId, action.end, Math.max(now, lastCreatedAt + 1));
+  }
+
+  /** Sends the waiting orders; each stays until two relays confirmed it. The event is built and signed now, with the validated time of now. */
+  async function flushLiveOrders() {
+    clearTimeout(liveOrdersTimer);
+    if (!client || destroyed) return;
+    if (liveOrdersRunning) {
+      liveOrdersAgain = true;
+      return;
+    }
+    liveOrdersRunning = true;
+    liveOrdersAgain = false;
+
+    try {
+      for (const order of liveOrders.filter((o) => o.from === client!.pubkey)) {
+        const now = await publishTime();
+        if (now === null || !client) break;
+        const createdAt = Math.max(now, order.notBefore);
+
+        const delivered =
+          order.kind === 'cancel'
+            ? await sendEndEvent(order.to, order.requestId, 'cancel', createdAt)
+            : (
+                await client.sendEncryptedConfirmed(
+                  order.to,
+                  JSON.stringify({ type: 'failed', requestId: order.requestId, offerId: order.offerId, kind: order.abortKind }),
+                  createdAt,
+                  [['expiration', String(liveMessageExpiration('failed', createdAt))]],
+                )
+              ).delivered;
+
+        if (delivered) {
+          liveOrders = liveOrders.filter((o) => o !== order);
+          void saveLiveOrders(liveOrders);
+          syncLiveStore();
+        }
+      }
+    } finally {
+      liveOrdersRunning = false;
+      if (!destroyed && liveOrders.some((o) => o.from === client?.pubkey)) {
+        liveOrdersTimer = setTimeout(() => void flushLiveOrders(), liveOrdersAgain ? 0 : LIVE_ORDER_RETRY_MS);
+      }
+    }
   }
 
   /** `created_at` of the last position event per match: every one is newer than the one before, or the relays would keep the old one. */
@@ -1319,7 +1502,7 @@
       POSITION_KIND,
     );
 
-    feedLive(dTag, { type: 'positionResult', ok: sent.delivered, pillSeq: pill?.seq });
+    feedLive(dTag, { type: 'positionResult', ok: sent.delivered, pillSeq: pill?.seq, ...(pos ? { pos } : {}) });
   }
 
   function sendLivePill(id: string) {
@@ -1338,23 +1521,46 @@
     if (liveState) feedLive(liveState.dTag, { type: 'cancel' });
   }
 
-  /** After a match: the ride is over (cancelled or done). The other side is told; only when that is delivered the ride ends here. */
+  /** After a match: the ride is cancelled, or the match code was confirmed. It is over here at once. */
   function endLiveMatch(kind: 'abort' | 'done') {
     if (liveState) feedLive(liveState.dTag, { type: 'userEnd', kind });
   }
 
-  /** "Search again" / "Offer again": a plain new session with the inputs of the last one. */
+  let liveRestarting = false;
+
+  /** "Search again" / "Offer again": a plain new session with the inputs of the last one; the driver's position is read afresh. */
   async function liveAgain() {
     const s = liveState;
-    if (!s || (s.status !== 'expired' && s.status !== 'ended')) return;
-    const { role, model, content } = s;
+    if (!s || liveRestarting || (s.status !== 'expired' && s.status !== 'ended')) return;
+    liveRestarting = true;
 
-    feedLive(s.dTag, { type: 'dismiss' });
-    if ((await requireNow()) === null) {
-      setError(TIME_UNAVAILABLE);
-      return;
+    try {
+      const { role, model } = s;
+      let content = s.content;
+
+      if (role === 'provider') {
+        const pos = await devicePosition();
+        if (!pos) {
+          setError('Your position is not available.');
+          return;
+        }
+        content = { ...content, location: { geometry: 'point', point: { latitude: pos.lat, longitude: pos.lon } } };
+      }
+      if ((await requireNow()) === null) {
+        setError(TIME_UNAVAILABLE);
+        return;
+      }
+      if (liveState !== s) return;
+
+      // The menu stays locked across the change from the old session to the new one.
+      appStore.update((st) => ({ ...st, submitting: true }));
+      feedLive(s.dTag, { type: 'dismiss' });
+      void flushLiveOrders();
+      await startLiveSession(role, model, content);
+    } finally {
+      liveRestarting = false;
+      releaseSubmitLock();
     }
-    await startLiveSession(role, model, content);
   }
 
   function clearLiveSession() {
@@ -2668,6 +2874,10 @@
     // A LIVE session that was running comes first.
     await restoreLiveSession();
 
+    liveOrders = await loadLiveOrders();
+    void flushLiveOrders();
+    if (liveState) syncLiveStore();
+
     // The time-dependent part of the startup runs in the background, after the interface is up.
     void startTimeDependent();
   });
@@ -2795,6 +3005,7 @@
   onDestroy(() => {
     // A running LIVE session is not ended by the page going away: it is stored and picked up again.
     stopLiveRuntime();
+    clearTimeout(liveOrdersTimer);
     releaseLiveLock();
     clearInterval(liveClock);
 
@@ -2910,7 +3121,6 @@
     on:again={liveAgain}
     on:abort={() => endLiveMatch('abort')}
     on:finish={() => endLiveMatch('done')}
-    on:retry={() => endLiveMatch($appStore.live?.ending?.kind ?? 'abort')}
   />
 {/if}
 

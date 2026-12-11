@@ -10,14 +10,13 @@
 // feeds every happening in (with the current time `now`, unix seconds) and
 // carries out the returned actions in order.
 //
-// What is written down here is TODAY's behaviour, flaws included.
-// Places that later steps change on purpose are marked "heutiges Verhalten".
-
 import type { LocationValue } from '../hexmenu/domains';
 import { encode } from '../orchestrator/geohash';
 import {
   LIVE_G6_PRECISION,
   LIVE_EXPAND_EMPTY_INTERVAL_SECS,
+  anypayOf,
+  categoriesOf,
   type DriverState,
   type LiveInput,
   type LiveState,
@@ -48,6 +47,8 @@ export function initLive(args: {
   content: Record<string, any>;
   ownPubkey: string;
   dTag: string;
+  /** Four random digits (the driver's are used). */
+  matchCode: string;
 }): { error: string } | LiveStep {
   const raw = args.content.location as LocationValue | undefined;
 
@@ -59,6 +60,8 @@ export function initLive(args: {
 
   const location = startCoordinate(raw);
   if (!location) return { error: 'LIVE requires a location.' };
+  if (categoriesOf(args.content).length === 0) return { error: 'LIVE requires a category.' };
+  if (anypayOf(args.content).length === 0) return { error: 'LIVE requires an AnyPay method.' };
 
   const base = {
     ownPubkey: args.ownPubkey,
@@ -74,8 +77,8 @@ export function initLive(args: {
     seen: [],
     notice: null,
     endReason: null,
-    ending: null,
     share: null,
+    oldCells: [],
     attemptSeq: 0,
     deadlines: {},
     outbox: [],
@@ -84,8 +87,8 @@ export function initLive(args: {
 
   const state: LiveState =
     args.role === 'requester'
-      ? ({ ...base, role: 'requester', offers: {}, acceptQueue: [], handled: [], attempt: null } satisfies RiderState)
-      : ({ ...base, role: 'provider', candidateQueue: [], currentOffer: null, awaitingConfirmation: false, accepting: null, abortsSent: [] } satisfies DriverState);
+      ? ({ ...base, role: 'requester', offers: {}, pending: [], handled: [], attempt: null } satisfies RiderState)
+      : ({ ...base, role: 'provider', matchCode: args.matchCode, candidateQueue: [], currentOffer: null, awaitingConfirmation: false, accepting: null, declined: [], abortsSent: [] } satisfies DriverState);
 
   return { state, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'start' }] };
 }

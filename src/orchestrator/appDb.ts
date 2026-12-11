@@ -113,9 +113,9 @@ export interface RelayBlockRecord {
   expiresAt: number;
 }
 
-/** The running LIVE session, as the machine's own JSON state. There is at most one: its key is always `current`. */
+/** `current`: the running LIVE session, as the machine's own JSON state (at most one). `orders`: messages of LIVE still to be delivered. */
 export interface LiveSessionRecord {
-  id: 'current';
+  id: 'current' | 'orders';
   state: unknown;
 }
 

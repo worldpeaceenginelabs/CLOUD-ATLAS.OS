@@ -122,11 +122,19 @@
   // no controller layer.
   let submit: { payload: { tags: string[][]; content: string }; action: "offer" | "search" } | null = null;
 
+  // The menu locks with the tap itself, before anything is awaited; the
+  // Orchestrator releases it once the submit is dealt with.
+  function lockMenu() {
+    appStore.update((s) => ({ ...s, submitting: true }));
+  }
+
   function handleOfferSubmit(e) {
+    lockMenu();
     submit = { payload: e.detail, action: "offer" };
   }
 
   function handleSearchSubmit(e) {
+    lockMenu();
     submit = { payload: e.detail, action: "search" };
   }
 
@@ -220,6 +228,8 @@
 
     <div class="background-layer" class:hidden={fullGlobe}>
       <HexMenu
+        locked={$appStore.submitting || $appStore.inFlight || !!$appStore.live}
+        liveOpen={!!$appStore.live}
         on:tooltip={(e) => (tooltip = e.detail)}
         on:offerSubmit={handleOfferSubmit}
         on:searchSubmit={handleSearchSubmit}

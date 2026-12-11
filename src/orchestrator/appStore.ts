@@ -44,10 +44,13 @@ export interface LiveRecord {
   notice: string | null;
   /** Why a session that is over is over (a code the view turns into a text). */
   endReason: string | null;
-  /** After a match: the person ended it and the other side is being told. `failed`: it could not be delivered (yet). */
-  ending: { kind: 'abort' | 'done'; failed: boolean } | null;
-  /** While a match stands: the other side's last position and quick reply, and the state of the own last quick reply. */
+  /** While a match stands: the four digits both sides compare. */
+  matchCode: string | null;
+  /** The ride was cancelled here and the other side has not been reached yet (set by the Orchestrator). */
+  partnerNotInformed?: boolean;
+  /** The match: both positions and quick replies. After the end it stays as it was. */
   share: {
+    own: { lat: number; lon: number } | null;
     partner: { lat: number; lon: number; at: number } | null;
     pill: { id: string; status: 'sending' | 'sent' | 'arrived' } | null;
     partnerPill: { id: string; at: number } | null;
@@ -171,6 +174,8 @@ export interface OpenRequest {
 
 export interface AppState {
   /** True while a discovery/synchronization cycle for the most recent payload is still running (orchestrator-prompt.md §7). */
+  /** Set with the tap on submit, before anything else happens; HexMenu is locked while it is. */
+  submitting: boolean;
   inFlight: boolean;
   /** The current LIVE session's public view, if any (LIVE has no persisted history — one at a time, see §11). */
   live: LiveRecord | null;
@@ -197,6 +202,7 @@ export interface AppState {
 }
 
 const initialState: AppState = {
+  submitting: false,
   inFlight: false,
   live: null,
   liveNow: 0,

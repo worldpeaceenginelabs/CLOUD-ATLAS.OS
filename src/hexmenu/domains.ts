@@ -91,7 +91,8 @@ export interface DetailsConfig {
   title?: { label: string; placeholder: string };
   category?: { options: CategoryOption[]; multi: boolean };
   date?: { label?: string; required: boolean };
-  description?: { placeholder: string };
+  /** `optional`: shown, but nothing has to be typed to submit. */
+  description?: { placeholder: string; optional?: boolean };
   contact?: { hint: string };
 }
 
@@ -125,6 +126,8 @@ export interface ModelConfig {
   // HexMenu filters these out when building the Listings model row, so
   // they never appear as a selectable hexagon there.
   internalOnly?: true;
+  /** What the form starts with. */
+  preselect?: { category: string; anypay: string[] };
 }
 
 // Resolves a model's Location schema for the action currently in effect.
@@ -183,7 +186,7 @@ export function isDetailsComplete(schema: DetailsConfig | null, values: Record<s
   if (!schema) return true;
   return (
     (!schema.title || !!values.title) &&
-    (!schema.description || !!values.description) &&
+    (!schema.description || !!schema.description.optional || !!values.description) &&
     (!schema.contact || !!values.contact) &&
     (!schema.category || (schema.category.multi
       ? (values.categoryIds || []).length > 0
@@ -431,7 +434,7 @@ const SOCIAL_TIME_CATEGORIES: CategoryOption[] = [
 // "What's being transported" — the minimal category vocabulary for the
 // 'live' ride-matching flow (need_ride / offer_ride). No verticals.ts
 // source, defined fresh from the transport-matching spec.
-const RIDE_CARGO_CATEGORIES: CategoryOption[] = [
+export const RIDE_CARGO_CATEGORIES: CategoryOption[] = [
   { id: 'person', name: 'Person' },
   { id: 'food', name: 'Food' },
   { id: 'package', name: 'Package' },
@@ -510,6 +513,8 @@ export const DOMAINS: DomainConfig[] = [
         description: 'Real-time matching between someone who needs a ride and someone driving right now.',
         examples: 'Person or package pickup, on-demand — no listing, no browsing.',
         internalOnly: true,
+        // Chosen already when the form opens; can be changed as usual.
+        preselect: { category: 'person', anypay: ['money'] },
         location: {
           search: { geometry: 'route' },
           offer: { geometry: 'point', source: 'device' },
@@ -517,7 +522,7 @@ export const DOMAINS: DomainConfig[] = [
         details: {
           search: {
             category: { options: RIDE_CARGO_CATEGORIES, multi: false },
-            description: { placeholder: 'Anything the driver should know — pickup details, luggage, timing, etc.' },
+            description: { placeholder: 'Anything the driver should know — pickup details, luggage, timing, etc.', optional: true },
           },
           offer: {
             category: { options: RIDE_CARGO_CATEGORIES, multi: true },

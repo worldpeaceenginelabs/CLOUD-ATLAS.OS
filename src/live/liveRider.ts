@@ -2,21 +2,23 @@
 //
 // stepRider(state, input, now) → { state, actions }
 //
-// A rider publishes a request and waits. A driver's accept message starts a
-// handshake (see liveCore.ts); the rider's own `matched` claim is its last
-// step. Nothing in here knows a timer, a relay or the clock: the Orchestrator
-// feeds in what happens (and the current time) and carries out the actions.
+// A rider publishes a request and waits. The first driver's accept he can
+// verify starts the handshake (see liveCore.ts); every other accept is
+// rejected. Nothing in here knows a timer, a relay or the clock: the
+// Orchestrator feeds in what happens (and the current time) and carries out
+// the actions.
 
 import {
-  LIVE_ACCEPT_QUEUE_MAX,
   LIVE_HANDLED_MAX,
-  finalClaim,
+  LIVE_MATCH_RETRY_SECS,
+  LIVE_PENDING_MAX,
+  backToSearching,
+  endSession,
+  fits,
   liveTimings,
   none,
   noteSighting,
-  onMatchEnd,
   queueMessage,
-  resumeSearch,
   startSharing,
   stepShared,
   type AcceptEntry,
@@ -28,25 +30,30 @@ import {
   type RiderState,
 } from './liveCore';
 
-// ─── accepts: one at a time ────────────────────────────────────────────
+// ─── accepts: the first one that holds ─────────────────────────────────
+
+/** Tells a driver that his accept is not taken. */
+function reject(state: RiderState, entry: AcceptEntry, now: number): { state: RiderState; actions: LiveAction[] } {
+  const queued = queueMessage(state, { type: 'abort', to: entry.sender, requestId: state.dTag, offerId: entry.offerId, kind: 'technical' }, now);
+  return { state: queued.state as RiderState, actions: [queued.action] };
+}
 
 /**
- * Takes the next accept from the queue, if the rider is free for one. The
- * sender must have a current offer with the id he names: the rider knows it
- * from a claim he has seen, or asks the relays for it and waits a short while.
+ * Looks at the accepts whose offer is being verified. The sender must have a
+ * current offer with the id he names: the rider knows it from a claim he has
+ * seen, or asks the relays for it and waits a short while.
  */
-function proceedQueue(state: RiderState, now: number): LiveStep {
+function checkPending(state: RiderState, now: number): LiveStep {
   if (state.status !== 'searching') return { state, actions: [] };
 
   let s = state;
   const actions: LiveAction[] = [];
 
-  for (;;) {
-    const [entry, ...rest] = s.acceptQueue;
-    if (!entry) return { state: s, actions };
+  for (const entry of state.pending) {
+    const without = s.pending.filter((e) => e !== entry && e.eventId !== entry.eventId);
 
     if (entry.expiresAt <= now) {
-      s = { ...s, acceptQueue: rest };
+      s = { ...s, pending: without };
       continue;
     }
 
@@ -55,74 +62,70 @@ function proceedQueue(state: RiderState, now: number): LiveStep {
     const offer = seen && seen.expiresAt > now ? seen : undefined;
 
     if (offer) {
-      const valid = offer.offerId === entry.offerId && offer.status === 'searching';
-      if (!valid) {
-        s = { ...s, acceptQueue: rest };
-        continue;
+      if (offer.offerId === entry.offerId && offer.status === 'searching') {
+        return startAttempt({ ...s, pending: without }, entry, now, actions);
       }
-      return startAttempt(s, entry, rest, now, actions);
+      const turnedDown = reject({ ...s, pending: without }, entry, now);
+      s = turnedDown.state;
+      actions.push(...turnedDown.actions);
+    } else if (entry.checkUntil === undefined) {
+      const checking = { ...entry, checkUntil: now + liveTimings.offerCheckSecs };
+      s = { ...s, pending: s.pending.map((e) => (e.eventId === entry.eventId ? checking : e)) };
+      actions.push({ type: 'fetchOffer', pubkey: entry.sender, offerId: entry.offerId });
+    } else if (entry.checkUntil <= now) {
+      // Nothing to be seen of this sender: he gets no answer.
+      s = { ...s, pending: without };
     }
-
-    // The offer is not known (yet).
-    if (entry.checkUntil !== undefined) {
-      if (entry.checkUntil <= now) {
-        s = { ...s, acceptQueue: rest };
-        continue;
-      }
-      return { state: s, actions };
-    }
-
-    s = { ...s, acceptQueue: [{ ...entry, checkUntil: now + liveTimings.offerCheckSecs }, ...rest] };
-    actions.push({ type: 'fetchOffer', pubkey: entry.sender, offerId: entry.offerId });
-    return { state: s, actions };
   }
+
+  return { state: s, actions };
 }
 
-function startAttempt(state: RiderState, entry: AcceptEntry, rest: AcceptEntry[], now: number, before: LiveAction[]): LiveStep {
+function startAttempt(state: RiderState, entry: AcceptEntry, now: number, before: LiveAction[]): LiveStep {
   const n = state.attemptSeq + 1;
+  const until = entry.createdAt + liveTimings.handshakeSecs;
+  const actions = [...before];
+
+  // No waiting line: everybody else is told at once.
+  let s: RiderState = state;
+  for (const other of state.pending) {
+    if (other.sender === entry.sender) continue;
+    const turnedDown = reject(s, other, now);
+    s = turnedDown.state;
+    actions.push(...turnedDown.actions);
+  }
+
   return {
     state: {
-      ...state,
+      ...s,
       status: 'confirming',
       peerPubkey: entry.sender,
-      attempt: { n, driver: entry.sender, offerId: entry.offerId, since: entry.createdAt },
+      attempt: { n, driver: entry.sender, offerId: entry.offerId, since: entry.createdAt, code: entry.code },
       attemptSeq: n,
-      acceptQueue: rest,
+      pending: [],
       notice: null,
-      deadlines: { attemptAt: now + liveTimings.attemptSecs },
+      handshakeUntil: until,
+      deadlines: { attemptAt: until },
     },
-    actions: [...before, { type: 'syncStore' }, { type: 'publishClaim', purpose: 'match', attempt: n }],
+    actions: [...actions, { type: 'syncStore' }, { type: 'publishClaim', purpose: 'match', attempt: n }],
   };
 }
 
 /**
  * The handshake did not work out: back to searching. `tellDriver`: the driver
- * does not know yet and gets a neutral abort. `fromMatch`: the rider had
- * shown the match already, so the workflow and the search start again.
+ * does not know yet. The rider has published `matched`, so he may believe in
+ * the match: it is kept and sent until it has arrived.
  */
-function failAttempt(
-  state: RiderState,
-  now: number,
-  options: { tellDriver: boolean; notice: LiveNoticeCode; fromMatch?: boolean },
-): LiveStep {
+function failAttempt(state: RiderState, now: number, options: { tellDriver: boolean; notice: LiveNoticeCode }): LiveStep {
   const attempt = state.attempt;
-  let s: RiderState = { ...state, status: 'searching', peerPubkey: undefined, attempt: null, notice: options.notice, deadlines: {} };
-  s = resumeSearch(s, now) as RiderState;
+  const back = backToSearching(state, options.notice, now);
+  if (!options.tellDriver || !attempt) return back;
 
-  const actions: LiveAction[] = [{ type: 'syncStore' }];
-  if (options.fromMatch) actions.push({ type: 'startDiscovery' });
-
-  if (options.tellDriver && attempt) {
-    const queued = queueMessage(s, { type: 'abort', to: attempt.driver, requestId: s.dTag, offerId: attempt.offerId, kind: 'technical' }, now);
-    s = queued.state as RiderState;
-    actions.push(queued.action);
-  }
-
-  // The next driver in line gets his turn at once; his attempt publishes the claim, so the "searching" claim is not needed.
-  const next = proceedQueue(s, now);
-  if (next.state.status === 'confirming') return { state: next.state, actions: [...actions, ...next.actions] };
-
-  return { state: next.state, actions: [...actions, { type: 'publishClaim', purpose: 'revert' }, ...next.actions] };
+  const order: LiveAction = {
+    type: 'order',
+    order: { kind: 'failed', to: attempt.driver, requestId: state.dTag, offerId: attempt.offerId, abortKind: 'technical' },
+  };
+  return { state: back.state, actions: [order, ...back.actions] };
 }
 
 // ─── inputs ────────────────────────────────────────────────────────────
@@ -137,84 +140,103 @@ function onCounterpartClaim(state: RiderState, input: Extract<LiveInput, { type:
     return none(state);
   }
 
+  const status = typeof body?.status === 'string' ? body.status : 'searching';
+  const a = state.attempt;
+
+  // The handshake's last step: the driver's own `matched`, naming this request.
+  if (state.status === 'confirming' && a && input.pubkey === a.driver) {
+    if (input.requestId !== a.offerId || input.createdAt < a.since) return none(state);
+
+    if (status === 'matched') {
+      const until = state.handshakeUntil ?? 0;
+      if (body.winnerPubkey !== state.ownPubkey || body.winnerRequestId !== state.dTag) {
+        return failAttempt(state, now, { tellDriver: false, notice: 'handshake_failed' });
+      }
+      if (input.createdAt > until || now > until) return none(state);
+      return {
+        state: startSharing({ ...state, status: 'matched', offers: {}, pending: [], handled: [], notice: null, deadlines: {} }, now),
+        actions: [{ type: 'syncStore' }],
+      };
+    }
+    if (status === 'cancelled') return failAttempt(state, now, { tellDriver: false, notice: 'driver_withdrew' });
+  }
+
+  // Only what fits is of interest, whatever a relay hands over.
+  if (status === 'searching' && !fits(state.content, body)) return none(state);
+
   let s = noteSighting(state, input.pubkey, now) as RiderState;
 
   // What the rider knows about a driver's offer: the basis for judging his accept.
   if (input.requestId) {
-    const status = typeof body?.status === 'string' ? body.status : 'searching';
     s = { ...s, offers: { ...s.offers, [input.pubkey]: { offerId: input.requestId, expiresAt: input.expiresAt, status } } };
   }
 
-  return proceedQueue(s, now);
+  return checkPending(s, now);
 }
 
 function onAccept(state: RiderState, input: Extract<LiveInput, { type: 'dm' }>, now: number): LiveStep {
   const m = input.message;
 
   if (state.status !== 'searching' && state.status !== 'confirming') return none(state);
-  if (m.requestId !== state.dTag || m.offerId === undefined) return none(state);
+  if (m.requestId !== state.dTag || m.offerId === undefined || m.code === undefined) return none(state);
   if (state.handled.includes(input.eventId)) return none(state);
+  // Too late for the handshake window.
+  if (now >= input.createdAt + liveTimings.handshakeSecs) return none(state);
 
-  const entry: AcceptEntry = { sender: input.sender, offerId: m.offerId, eventId: input.eventId, createdAt: input.createdAt, expiresAt: input.expiresAt };
-  const queue = [...state.acceptQueue.filter((e) => e.sender !== input.sender), entry].slice(-LIVE_ACCEPT_QUEUE_MAX);
-  const s: RiderState = { ...state, acceptQueue: queue, handled: [...state.handled, input.eventId].slice(-LIVE_HANDLED_MAX) };
+  const entry = { sender: input.sender, offerId: m.offerId, eventId: input.eventId, createdAt: input.createdAt, expiresAt: input.expiresAt, code: m.code };
+  const s: RiderState = { ...state, handled: [...state.handled, input.eventId].slice(-LIVE_HANDLED_MAX) };
 
-  return proceedQueue(s, now);
+  if (s.status === 'confirming') {
+    return s.attempt?.driver === input.sender ? { state: s, actions: [] } : reject(s, entry, now);
+  }
+
+  const pending = [...s.pending.filter((e) => e.sender !== input.sender), entry].slice(-LIVE_PENDING_MAX);
+  return checkPending({ ...s, pending }, now);
 }
 
+/** A driver's rejection or withdrawal. */
 function onAbort(state: RiderState, input: Extract<LiveInput, { type: 'dm' }>, now: number): LiveStep {
   const m = input.message;
   const a = state.attempt;
+  if (m.requestId !== state.dTag) return none(state);
 
-  // Only an abort about the handshake that is running (or has just been shown as a match) counts.
-  if (!a || input.sender !== a.driver || m.offerId !== a.offerId || m.requestId !== state.dTag) return none(state);
-  // An abort created before this attempt's accept was said about an earlier attempt (it may be handed over late).
+  // Before a handshake: whatever this driver had accepted is off.
+  if (!a) return { state: { ...state, pending: state.pending.filter((e) => e.sender !== input.sender) }, actions: [] };
+
+  if (input.sender !== a.driver || m.offerId !== a.offerId) return none(state);
+  // Created before this attempt's accept: said about an earlier attempt (it may be handed over late).
   if (input.createdAt < a.since) return none(state);
 
-  if (state.status === 'confirming') {
-    return failAttempt(state, now, { tellDriver: false, notice: m.kind === 'person' ? 'driver_withdrew' : 'handshake_failed' });
-  }
+  const notice: LiveNoticeCode = m.kind === 'person' ? 'driver_withdrew' : 'handshake_failed';
+  if (state.status === 'confirming') return failAttempt(state, now, { tellDriver: false, notice });
 
   if (state.status === 'matched') {
     // The driver says the match never stood on his side.
-    if (m.kind === 'technical') return failAttempt(state, now, { tellDriver: false, notice: 'handshake_failed', fromMatch: true });
+    if (m.kind === 'technical') return failAttempt(state, now, { tellDriver: false, notice });
     // A person withdrew right when the match came about.
-    return onMatchEnd(state, input);
+    return endSession(state, 'ended', 'partner_aborted');
   }
 
   return none(state);
 }
 
-function onMatchResult(state: RiderState, input: Extract<LiveInput, { type: 'claimResult' }>, now: number): LiveStep {
-  // The result of an older attempt, or of one that is over, is of no interest.
-  if (state.status !== 'confirming' || input.attempt !== state.attempt?.n) return none(state);
-
-  if (!input.ok) {
-    // Not enough relays confirmed: try again shortly, as long as the attempt lasts.
-    return { state: { ...state, deadlines: { ...state.deadlines, matchRetryAt: now + liveTimings.matchRetrySecs } }, actions: [] };
-  }
-
-  return {
-    state: startSharing({ ...state, status: 'matched', expiresAt: input.expiresAt, acceptQueue: [], notice: null, deadlines: {} }, now),
-    // The driver's offers are of no interest any more; messages still are.
-    actions: [{ type: 'closeDiscovery' }, { type: 'syncStore' }],
-  };
-}
-
 function onCancel(state: RiderState): LiveStep {
-  const actions: LiveAction[] = [{ type: 'closeSubs' }, finalClaim(state)];
+  const first: LiveAction[] = [];
 
-  // A driver who is being confirmed is told that a person withdrew.
+  // `matched` is out already: the driver has to learn that it does not hold.
   if (state.status === 'confirming' && state.attempt) {
-    actions.push({ type: 'sendFinal', to: state.attempt.driver, requestId: state.dTag, offerId: state.attempt.offerId, kind: 'person' });
+    first.push({
+      type: 'order',
+      order: { kind: 'failed', to: state.attempt.driver, requestId: state.dTag, offerId: state.attempt.offerId, abortKind: 'person' },
+    });
   }
 
-  actions.push({ type: 'discard' });
-  return { state: { ...state, status: 'cancelled', deadlines: {}, acceptQueue: [] }, actions };
+  const ended = endSession(state, 'cancelled');
+  return { state: ended.state, actions: [...first, ...ended.actions, { type: 'discard' }] };
 }
 
 const hooks: LiveHooks = {
-  // A rider's abort that could not be delivered is not tried further: the driver gives up on his own.
+  // A rejection that could not be delivered is not tried again: the driver's own deadline applies.
   gaveUp: (state) => none(state),
 
   tick(state, now) {
@@ -240,28 +262,31 @@ const hooks: LiveHooks = {
       }
     }
 
-    // Accepts that ran out of time, an offer that never turned up: the next one gets its turn.
-    const queue = proceedQueue(s, now);
-    return { state: queue.state, actions: [...actions, ...queue.actions] };
+    // Accepts that ran out of time, an offer that never turned up.
+    const checked = checkPending(s, now);
+    return { state: checked.state, actions: [...actions, ...checked.actions] };
   },
 };
 
 export function stepRider(state: RiderState, input: LiveInput, now: number): LiveStep {
   switch (input.type) {
     case 'claimResult':
-      return input.purpose === 'match' ? onMatchResult(state, input, now) : stepShared(state, input, now, hooks);
+      if (input.purpose !== 'match') return stepShared(state, input, now, hooks);
+      // The result of an older attempt, or of one that is over, is of no interest.
+      if (state.status !== 'confirming' || input.attempt !== state.attempt?.n || input.ok) return none(state);
+      // Not enough relays confirmed: try again shortly, as long as the attempt lasts.
+      return { state: { ...state, deadlines: { ...state.deadlines, matchRetryAt: now + LIVE_MATCH_RETRY_SECS } }, actions: [] };
 
     case 'counterpartClaim':
       return onCounterpartClaim(state, input, now);
 
     case 'dm':
       if (input.message.type === 'accept') return onAccept(state, input, now);
-      if (input.message.type === 'aborted' || input.message.type === 'done') return onMatchEnd(state, input);
       if (input.message.type === 'abort') return onAbort(state, input, now);
       return none(state);
 
     case 'cancel':
-      return onCancel(state);
+      return state.status === 'searching' || state.status === 'confirming' ? onCancel(state) : none(state);
 
     // Decisions on offers belong to the driver.
     case 'userAccept':

@@ -10,7 +10,7 @@ import { DOMAINS, detailsFor, type ModelConfig, type LocationValue } from '../he
 import type { LiveRecord } from '../orchestrator/appStore';
 import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
 
-export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'retry' | 'again';
+export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'again';
 
 export interface LiveButton {
   id: LiveButtonId;
@@ -45,6 +45,8 @@ export interface LiveView {
   /** The safety notes shown while a match stands. */
   safety: boolean;
   buttons: LiveButton[];
+  /** While a match stands: what is asked before `abort` or `finish` is carried out. `code`: shown large. */
+  confirm: Partial<Record<'abort' | 'finish', { title: string; code: string | null }>> | null;
 }
 
 const CANCEL = (label: string): LiveButton => ({ id: 'cancel', label, style: 'danger' });
@@ -81,9 +83,10 @@ const NOTICES: Record<string, string> = {
   driver_withdrew: 'The driver withdrew. We keep searching.',
   request_withdrawn: 'The rider withdrew the request.',
   request_unavailable: 'The request is no longer available.',
+  not_selected: 'The rider did not take your offer.',
 };
 
-const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, notice: null, reminder: null, share: null, safety: false, buttons: [] };
+const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, route: null, details: [], card: null, notice: null, reminder: null, share: null, safety: false, buttons: [], confirm: null };
 
 const SAFETY = true;
 
@@ -115,39 +118,73 @@ function shareView(record: LiveRecord, other: string, now: number): LiveView['sh
   return {
     position: p ? `${Other} position: ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}${ago(now, p.at)}` : `No position from the ${other} yet.`,
     partnerPill: share.partnerPill ? `The ${other}: ${PILL_LABELS[share.partnerPill.id] ?? share.partnerPill.id}${ago(now, share.partnerPill.at)}` : null,
-    pills: record.ending ? [] : LIVE_PILLS[record.role === 'requester' ? 'requester' : 'provider'].map((id) => ({ id, label: PILL_LABELS[id] })),
-    pillStatus: share.pill ? `${PILL_LABELS[share.pill.id] ?? share.pill.id} — ${PILL_STATUS[share.pill.status]}` : null,
+    pills: record.status !== 'matched' ? [] : LIVE_PILLS[record.role === 'requester' ? 'requester' : 'provider'].map((id) => ({ id, label: PILL_LABELS[id] })),
+    pillStatus: share.pill && record.status === 'matched' ? `${PILL_LABELS[share.pill.id] ?? share.pill.id} — ${PILL_STATUS[share.pill.status]}` : null,
   };
 }
 
-/** What a person can do while a match stands, and what is shown while the other side is being told. */
-function matchedControls(record: LiveRecord, other: string): Pick<LiveView, 'indicator' | 'notice' | 'buttons'> {
-  const ending = record.ending;
-  if (!ending) {
-    return { indicator: null, notice: null, buttons: [{ id: 'abort', label: 'Cancel Ride', style: 'danger' }, { id: 'finish', label: 'Ride Complete', style: 'primary' }] };
-  }
-  if (!ending.failed) {
-    return { indicator: { tone: 'busy', text: `Telling the ${other}…` }, notice: null, buttons: [] };
-  }
+/** What a person can do while a match stands. Neither button does anything to the other side before it is confirmed. */
+function matchedControls(record: LiveRecord): Pick<LiveView, 'buttons' | 'confirm'> {
   return {
-    indicator: null,
-    notice: `The ${other} could not be reached. The ride is not ended yet.`,
-    buttons: [{ id: 'retry', label: 'Try Again', style: 'primary' }],
+    buttons: [
+      { id: 'abort', label: 'Cancel', style: 'danger' },
+      { id: 'finish', label: 'Match Code', style: 'primary' },
+    ],
+    confirm: {
+      abort: { title: 'Cancel the ride?', code: null },
+      finish: { title: 'Do both codes match?', code: record.matchCode },
+    },
   };
 }
 
-function endedView(record: LiveRecord, other: string, again: string): LiveView {
-  switch (record.endReason) {
-    case 'partner_aborted':
-      return { ...EMPTY, title: 'Ride Cancelled', message: `The ${other} cancelled the ride.`, buttons: [AGAIN(again), DONE] };
-    case 'partner_done':
-    case 'self_done':
-      return { ...EMPTY, title: 'Ride Complete', message: 'The ride is complete.', buttons: [DONE] };
-    case 'self_aborted':
-      return { ...EMPTY, title: 'Ride Cancelled', message: 'You cancelled the ride.', buttons: [DONE] };
-    default:
-      return { ...EMPTY, title: 'Ride Ended', buttons: [DONE] };
+/** The match as a screen: used while it stands and, frozen, after it is over. */
+function matchView(record: LiveRecord, now: number): LiveView {
+  if (record.role === 'requester') {
+    const own = asRoute(record.content?.location);
+    return {
+      ...EMPTY,
+      title: 'Driver Accepted!',
+      message: 'A driver has accepted your ride — connected directly, peer-to-peer.',
+      route: own ? { pickup: fmt(own.from), drop: fmt(own.to) } : null,
+      share: shareView(record, 'driver', now),
+      safety: SAFETY,
+    };
   }
+
+  const offered = asRoute(record.offer?.content?.location);
+  const carrying = categoryLabel(record, record.offer?.content?.categoryId);
+  return {
+    ...EMPTY,
+    title: 'Rider Matched!',
+    message: 'Connected directly, peer-to-peer.',
+    details: carrying ? [{ label: 'Carrying', value: carrying }] : [],
+    route: offered ? { pickup: fmt(offered.from), drop: fmt(offered.to) } : null,
+    share: shareView(record, 'rider', now),
+    safety: SAFETY,
+  };
+}
+
+/** The ride is over: the same screen without anything new, with how it ended. Only a driver can offer again from here. */
+function endedView(record: LiveRecord): LiveView {
+  const rider = record.role === 'requester';
+  const other = rider ? 'driver' : 'rider';
+  const cancelled = record.endReason === 'partner_aborted' || record.endReason === 'self_aborted';
+  const message =
+    record.endReason === 'partner_aborted'
+      ? `The ${other} cancelled the ride.`
+      : record.endReason === 'self_aborted'
+        ? 'You cancelled the ride.'
+        : 'The ride is complete.';
+
+  return {
+    // now = 0: no "40 s ago" that would go on counting.
+    ...matchView(record, 0),
+    title: cancelled ? 'Ride cancelled' : 'Ride ended',
+    message,
+    safety: false,
+    notice: record.partnerNotInformed ? 'Partner not informed yet' : null,
+    buttons: rider ? [DONE] : [AGAIN('Offer Again'), DONE],
+  };
 }
 
 function expiredView(record: LiveRecord, title: string, nobody: string, again: string): LiveView {
@@ -162,7 +199,13 @@ const noticeOf = (record: LiveRecord): string | null => (record.notice ? (NOTICE
 /** The screen for this record, or null if there is nothing to show. */
 export function liveView(record: LiveRecord, now = 0): LiveView | null {
   const view = viewOf(record, now);
-  if (view && (record.status === 'searching' || record.status === 'confirming')) {
+  if (!view) return view;
+
+  if (record.role === 'provider' && (record.status === 'searching' || record.status === 'matched')) {
+    // The driver's position is what the search and the rider's map live from.
+    return { ...view, reminder: 'Keep the app open — your position is only shared while it is.' };
+  }
+  if (record.status === 'searching' || record.status === 'confirming') {
     return { ...view, reminder: 'Keep the app open until the match is made.' };
   }
   return view;
@@ -191,17 +234,9 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
           buttons: [CANCEL('Cancel Request')],
         };
       case 'matched':
-        return {
-          ...EMPTY,
-          title: 'Driver Accepted!',
-          message: 'A driver has accepted your ride — connected directly, peer-to-peer.',
-          route,
-          share: shareView(record, 'driver', now),
-          safety: SAFETY,
-          ...matchedControls(record, 'driver'),
-        };
+        return { ...matchView(record, now), ...matchedControls(record) };
       case 'ended':
-        return endedView(record, 'driver', 'Search Again');
+        return endedView(record);
       case 'expired':
         return expiredView(record, 'No Driver Found', 'No one nearby accepted your ride.', 'Search Again');
       default:
@@ -226,7 +261,7 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
       }
 
       if (record.awaitingConfirmation) {
-        return { ...EMPTY, title: 'Offering Rides', indicator: { tone: 'busy', text: 'Confirming with rider…' } };
+        return { ...EMPTY, title: 'Offering Rides', indicator: { tone: 'busy', text: 'Confirming with rider…' }, buttons: [CANCEL('Stop Offering')] };
       }
 
       const details: LiveView['details'] = [];
@@ -250,19 +285,10 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
     }
 
     case 'matched':
-      return {
-        ...EMPTY,
-        title: 'Rider Matched!',
-        message: 'Connected directly, peer-to-peer.',
-        details: carrying ? [{ label: 'Carrying', value: carrying }] : [],
-        route: offeredRoute,
-        share: shareView(record, 'rider', now),
-        safety: SAFETY,
-        ...matchedControls(record, 'rider'),
-      };
+      return { ...matchView(record, now), ...matchedControls(record) };
 
     case 'ended':
-      return endedView(record, 'rider', 'Offer Again');
+      return endedView(record);
 
     case 'expired':
       return expiredView(record, 'No Riders Found', 'No riders nearby right now.', 'Offer Again');

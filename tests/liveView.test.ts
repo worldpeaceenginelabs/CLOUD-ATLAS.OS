@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { liveView } from '../src/live/liveView';
 import type { LiveRecord } from '../src/orchestrator/appStore';
-import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_POSITION_TTL_SECS } from '../src/orchestrator/SharedValidationRules';
+import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND, LIVE_POSITION_TTL_SECS } from '../src/orchestrator/SharedValidationRules';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
 
@@ -19,7 +19,7 @@ const record = (over: Partial<LiveRecord>): LiveRecord => ({
   awaitingConfirmation: false,
   notice: null,
   endReason: null,
-  ending: null,
+  matchCode: null,
   share: null,
   ...over,
 });
@@ -39,7 +39,7 @@ test('rider matched, expired; a cancelled session shows nothing', () => {
   assert.equal(matched.title, 'Driver Accepted!');
   assert.equal(matched.safety, true);
   assert.deepEqual(matched.route, { pickup: '10.31570, 123.88540', drop: '10.33000, 123.90000' });
-  assert.deepEqual(labels(matched), ['abort:Cancel Ride', 'finish:Ride Complete']);
+  assert.deepEqual(labels(matched), ['abort:Cancel', 'finish:Match Code']);
 
   const expired = liveView(record({ status: 'expired' }))!;
   assert.equal(expired.title, 'No Driver Found');
@@ -66,7 +66,7 @@ test('driver with an offer: a card with route and two buttons; while confirming 
   const confirming = liveView(record({ role: 'provider', offer, awaitingConfirmation: true }))!;
   assert.equal(confirming.indicator?.text, 'Confirming with rider…');
   assert.equal(confirming.indicator?.tone, 'busy');
-  assert.deepEqual(confirming.buttons, []);
+  assert.deepEqual(labels(confirming), ['cancel:Stop Offering']);
 });
 
 test('driver matched keeps the ride in view; no riders found', () => {
@@ -79,30 +79,36 @@ test('driver matched keeps the ride in view; no riders found', () => {
   assert.equal(liveView(record({ role: 'provider', status: 'expired' }))!.title, 'No Riders Found');
 });
 
-test('after the match: ending shows who is being told; a failed delivery offers a retry and ends nothing', () => {
-  const telling = liveView(record({ status: 'matched', ending: { kind: 'abort', failed: false } }))!;
-  assert.equal(telling.indicator?.text, 'Telling the driver…');
-  assert.deepEqual(labels(telling), []);
-
-  const failed = liveView(record({ role: 'provider', status: 'matched', ending: { kind: 'done', failed: true } }))!;
-  assert.match(failed.notice!, /rider could not be reached/);
-  assert.deepEqual(labels(failed), ['retry:Try Again']);
+test('match code: both buttons ask first; the code is shown with its question', () => {
+  const v = liveView(record({ status: 'matched', matchCode: '0482' }))!;
+  assert.deepEqual(v.confirm, { abort: { title: 'Cancel the ride?', code: null }, finish: { title: 'Do both codes match?', code: '0482' } });
 });
 
-test('ended and expired: the reason decides the text, a person is named only if he acted', () => {
-  const byPartner = liveView(record({ status: 'ended', endReason: 'partner_aborted' }))!;
-  assert.equal(byPartner.message, 'The driver cancelled the ride.');
-  assert.deepEqual(labels(byPartner), ['again:Search Again', 'done:Close']);
+const share = { own: { lat: 1, lon: 2 }, partner: { lat: 10.3, lon: 123.9, at: 960 }, pill: null, partnerPill: null };
 
-  assert.equal(liveView(record({ role: 'provider', status: 'ended', endReason: 'partner_aborted' }))!.message, 'The rider cancelled the ride.');
-  assert.equal(liveView(record({ status: 'ended', endReason: 'partner_done' }))!.message, 'The ride is complete.');
-  assert.equal(liveView(record({ status: 'ended', endReason: 'self_aborted' }))!.message, 'You cancelled the ride.');
-  assert.deepEqual(labels(liveView(record({ status: 'ended', endReason: 'self_done' }))!), ['done:Close']);
+test('ended: the match screen stays, frozen; only the driver can offer again', () => {
+  const rider = liveView(record({ status: 'ended', endReason: 'partner_aborted', share }), 1000)!;
+  assert.equal(rider.title, 'Ride cancelled');
+  assert.equal(rider.message, 'The driver cancelled the ride.');
+  assert.deepEqual(labels(rider), ['done:Close']);
+  assert.equal(rider.share!.position, 'Driver position: 10.30000, 123.90000', 'no age that would go on counting');
+  assert.deepEqual(rider.share!.pills, []);
+  assert.ok(rider.route);
+  assert.equal(rider.confirm, null);
 
+  const driver = liveView(record({ role: 'provider', status: 'ended', endReason: 'partner_done', share }))!;
+  assert.equal(driver.title, 'Ride ended');
+  assert.deepEqual(labels(driver), ['again:Offer Again', 'done:Close']);
+});
+
+test('a cancel that has not arrived yet is said', () => {
+  const v = liveView(record({ status: 'ended', endReason: 'self_aborted', share, partnerNotInformed: true }))!;
+  assert.equal(v.notice, 'Partner not informed yet');
+});
+
+test('expired: the reason decides the text', () => {
   assert.equal(liveView(record({ status: 'expired', endReason: 'no_one_nearby' }))!.message, 'No one nearby accepted your ride.');
   assert.equal(liveView(record({ status: 'expired', endReason: 'connection_lost' }))!.title, 'Connection Lost');
-  const driver = liveView(record({ role: 'provider', status: 'expired', endReason: 'no_one_nearby' }))!;
-  assert.deepEqual(labels(driver), ['again:Offer Again', 'done:Close']);
 });
 
 test('the driver is told why a request is gone', () => {
@@ -112,26 +118,24 @@ test('the driver is told why a request is gone', () => {
 });
 
 test('matched: no position yet, then the position with its age from the validated time; the quick replies are the own side\'s', () => {
-  const none = liveView(record({ status: 'matched', share: { partner: null, pill: null, partnerPill: null } }), 1000)!;
+  const none = liveView(record({ status: 'matched', share: { own: null, partner: null, pill: null, partnerPill: null } }), 1000)!;
   assert.equal(none.share!.position, 'No position from the driver yet.');
   assert.deepEqual(none.share!.pills.map((p) => p.id), ['waiting_here', 'be_there_shortly', 'different_spot']);
 
-  const seen = liveView(record({ status: 'matched', share: { partner: { lat: 10.3, lon: 123.9, at: 960 }, pill: { id: 'waiting_here', status: 'sent' }, partnerPill: { id: 'on_my_way', at: 900 } } }), 1000)!;
+  const seen = liveView(record({ status: 'matched', share: { own: null, partner: { lat: 10.3, lon: 123.9, at: 960 }, pill: { id: 'waiting_here', status: 'sent' }, partnerPill: { id: 'on_my_way', at: 900 } } }), 1000)!;
   assert.equal(seen.share!.position, 'Driver position: 10.30000, 123.90000 · 40 s ago');
   assert.equal(seen.share!.partnerPill, 'The driver: On my way · 1 min ago');
   assert.equal(seen.share!.pillStatus, 'Waiting here — ✓ Sent');
 
-  const arrived = liveView(record({ status: 'matched', share: { partner: null, pill: { id: 'waiting_here', status: 'arrived' }, partnerPill: null } }), 1000)!;
+  const arrived = liveView(record({ status: 'matched', share: { own: null, partner: null, pill: { id: 'waiting_here', status: 'arrived' }, partnerPill: null } }), 1000)!;
   assert.equal(arrived.share!.pillStatus, 'Waiting here — ✓✓ Delivered');
 
-  const driver = liveView(record({ role: 'provider', status: 'matched', share: { partner: null, pill: null, partnerPill: null } }), 0)!;
+  const driver = liveView(record({ role: 'provider', status: 'matched', share: { own: null, partner: null, pill: null, partnerPill: null } }), 0)!;
   assert.deepEqual(driver.share!.pills.map((p) => p.id), ['on_my_way', 'stuck_in_traffic', 'almost_there', 'i_am_here']);
 
-  const noTime = liveView(record({ status: 'matched', share: { partner: { lat: 1, lon: 2, at: 960 }, pill: null, partnerPill: null } }), 0)!;
+  const noTime = liveView(record({ status: 'matched', share: { own: null, partner: { lat: 1, lon: 2, at: 960 }, pill: null, partnerPill: null } }), 0)!;
   assert.equal(noTime.share!.position, 'Driver position: 1.00000, 2.00000');
 
-  const ending = liveView(record({ status: 'matched', ending: { kind: 'abort', failed: false }, share: { partner: null, pill: null, partnerPill: null } }), 1000)!;
-  assert.deepEqual(ending.share!.pills, []);
 });
 
 test('the rules for a position event: the plaintext and the event', () => {
@@ -153,4 +157,29 @@ test('the rules for a position event: the plaintext and the event', () => {
   assert.equal(validateEvent(event({ tags: [['p', hex], ['d', 'live-requester-1'], ['expiration', String(created + LIVE_POSITION_TTL_SECS)]] }) as any, { nowSecs: created }).ok, false);
   assert.equal(validateEvent(event({ tags: [['p', hex], ['d', 'pos-x'], ['expiration', String(created + 5)]] }) as any, { nowSecs: created }).ok, false);
   assert.equal(validateEvent(event() as any, { nowSecs: created + LIVE_POSITION_TTL_SECS + 1 }).ok, false);
+});
+
+test('claim rules: category and AnyPay tags are required and match the content; only a matched claim may end with the handshake', () => {
+  const created = 1_800_000_000;
+  const claim = (content: object, tags: string[][], life: number) => ({
+    id: 'x'.repeat(64), pubkey: 'b'.repeat(64), sig: 'c'.repeat(128), kind: LIVE_KIND, created_at: created,
+    content: JSON.stringify(content),
+    tags: [['d', 'r'], ['t', 'need-ridehailing'], ['g', 'w3gv'], ...tags, ['expiration', String(created + life)]],
+  }) as any;
+  const judge = (e: any) => validateEvent(e, { nowSecs: created }).ok;
+  const content = { status: 'searching', categoryId: 'person', anypay: ['money', 'swap'] };
+  const tags = [['c', 'person'], ['y', 'money'], ['y', 'swap']];
+
+  assert.equal(judge(claim(content, tags, 30)), true);
+  assert.equal(judge(claim(content, [['y', 'money'], ['y', 'swap']], 30)), false, 'no category tag');
+  assert.equal(judge(claim(content, [['c', 'person'], ['y', 'money']], 30)), false, 'a way to pay is missing');
+  assert.equal(judge(claim({ ...content, categoryId: 'car' }, [['c', 'car'], ['y', 'money'], ['y', 'swap']], 30)), false, 'unknown category');
+  assert.equal(judge(claim(content, tags, 45)), false);
+  assert.equal(judge(claim({ ...content, status: 'matched' }, tags, 45)), true);
+  assert.equal(judge(claim({ ...content, status: 'matched' }, tags, 61)), false);
+});
+
+test('the end of a match: a position event that lives 30 minutes', () => {
+  assert.equal(validatePositionPlaintext('{"pos":null,"end":"cancel"}').ok, true);
+  assert.equal(validatePositionPlaintext('{"pos":null,"end":"maybe"}').ok, false);
 });

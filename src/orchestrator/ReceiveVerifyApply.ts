@@ -74,6 +74,7 @@ import {
   LIMITS,
   LISTING_KIND,
   LIVE_KIND,
+  LIVE_END_TTL_SECS,
   MISSION_KIND,
   isKnownKind,
   limitViolation,
@@ -815,6 +816,10 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     if (validated.type === 'position') {
       const parsed = validatePositionPlaintext(plaintext as string);
       if (parsed.ok === false) return { result: await reject(event.pubkey, parsed), closes: true };
+      // The long lifetime belongs to the end of a match and to nothing else.
+      if ((parsed.value.end !== undefined) !== (validated.expiresAt - event.created_at === LIVE_END_TTL_SECS)) {
+        return { result: rejected('apply', 'position lifetime does not fit its content'), closes: true };
+      }
 
       rememberSeen(event.id);
       return { result: { status: 'position', event, matchId: validated.matchId, position: parsed.value }, closes: true };
@@ -974,6 +979,11 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     }
   }
 
+  /** A LIVE session is over: what it saw is not remembered any longer. */
+  function forget(ids: Iterable<string>): void {
+    for (const id of ids) sessionSeen.delete(id);
+  }
+
   // ─── rate limit ──────────────────────────────────────────────────────
 
   /** What a pubkey has active right now, from the database. */
@@ -1057,6 +1067,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     init,
     isBlacklisted,
     idle,
+    forget,
     activeEntities: activeNow,
     isRelayBlocked,
     blockedRelays,
