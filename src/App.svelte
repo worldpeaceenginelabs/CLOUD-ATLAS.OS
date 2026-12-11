@@ -438,6 +438,7 @@
 
   /* MissionTV button (top right) */
   .mission-tv-btn {
+    z-index: 25; /* behind the LIVE panel (30), above the globe window (20) */
     top: calc(var(--edge-gap) + env(safe-area-inset-top, 0px));
     right: var(--edge-gap);
   }

@@ -41,6 +41,13 @@
   const isAndroid =
     /Android/i.test(navigator.userAgent) || (/Linux/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
+  /** The match, standing or frozen after its end, has its own look. */
+  $: matchScreen = record.status === 'matched' || record.status === 'ended';
+
+  /** The safety notes sit behind the shield next to the title. */
+  let safetyOpen = false;
+  $: if (record.status !== 'matched') safetyOpen = false;
+
   /** The maps link the guide is shown for; null while it is closed. */
   let guideFor: string | null = null;
   $: if (record.status !== 'matched') guideFor = null;
@@ -82,9 +89,19 @@
 </script>
 
 {#if view}
-  <div class="live-overlay" transition:slide={{ duration: 250 }}>
+  <div class="live-overlay" class:matched={matchScreen} transition:slide={{ duration: 250 }}>
     {#if view.title}
-      <h3 class="title">{view.title}</h3>
+      <div class="title-row">
+        <h3 class="title">{view.title}</h3>
+        {#if view.safety}
+          <button class="shield" aria-label="Safety information" aria-expanded={safetyOpen} on:click={() => (safetyOpen = !safetyOpen)}>
+            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z" />
+              <path d="M12 8v4M12 16h.01" />
+            </svg>
+          </button>
+        {/if}
+      </div>
     {/if}
     {#if view.message}
       <p class="message">{view.message}</p>
@@ -124,6 +141,14 @@
       {#if view.info}
         <p class="message">{view.info}</p>
       {/if}
+      {#if view.safety && safetyOpen}
+        <div class="safety" transition:slide={{ duration: 150 }}>
+          <p class="warning">
+            ⚠️ For your safety, keep a Dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
+          </p>
+          <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
+        </div>
+      {/if}
       {#if view.share}
         {#if view.share.partnerPill}
           <p class="bubble">{view.share.partnerPill}</p>
@@ -132,7 +157,13 @@
           <div class="navigate">
             {#each view.navigate as target}
               <a class="nav" href={target.url} target="_blank" rel="noopener noreferrer" on:click={(e) => openMaps(e, target.url)}>
-                ➤ {target.label}
+                <span class="nav-label">
+                  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 11l18-8-8 18-2-8-8-2z" />
+                  </svg>
+                  {target.label}
+                </span>
+                <small>Open in Maps</small>
               </a>
             {/each}
           </div>
@@ -149,14 +180,6 @@
         {#if view.reminder}
           <p class="hint">{view.reminder}</p>
         {/if}
-      {/if}
-      {#if view.safety}
-        <div class="safety">
-          <p class="warning">
-            ⚠️ For your safety, keep a Dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
-          </p>
-          <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
-        </div>
       {/if}
       {#if view.confirm}
         <div class="match-actions">
@@ -260,36 +283,6 @@
     margin: 0 0 0.8em;
   }
 
-  .pill.sent {
-    border-color: #2ae9c9;
-  }
-
-  .bubble {
-    margin: 0 0 0.8em;
-    padding: 0.6em 0.9em;
-    border-radius: 0.8em;
-    background: rgba(255, 255, 255, 0.1);
-    font-size: 1.1em;
-  }
-
-  .navigate {
-    display: flex;
-    justify-content: center;
-    gap: 0.7em;
-    margin: 0 0 1.8em;
-  }
-
-  .nav {
-    flex: 1;
-    max-width: 11em;
-    border-radius: 999px;
-    padding: 0.7em 1em;
-    background: linear-gradient(90deg, #335bf4, #2ae9c9);
-    color: #0b0b0d;
-    font-weight: 600;
-    text-decoration: none;
-  }
-
   .pill {
     padding: 0.35em 0.8em;
     border-radius: 999px;
@@ -328,6 +321,27 @@
   @keyframes pulse {
     0%, 100% { opacity: 1; transform: scale(1); }
     50% { opacity: 0.4; transform: scale(0.7); }
+  }
+
+  .title-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3em;
+  }
+
+  .shield {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin: -10px 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: #ff8f8f;
+    cursor: pointer;
   }
 
   .match-card {
@@ -381,18 +395,6 @@
     font-weight: 600;
     font-size: 1em;
     cursor: pointer;
-  }
-
-  /* Both in the middle, as wide as each other. */
-  .match-actions {
-    display: flex;
-    justify-content: center;
-    gap: 0.7em;
-  }
-
-  .match-actions .btn {
-    flex: 1;
-    max-width: 11em;
   }
 
   .backdrop {
@@ -468,5 +470,133 @@
   .btn.danger:hover,
   .btn.danger:focus-visible {
     filter: brightness(1.08);
+  }
+
+  /* The match screen: big targets, one column of blocks with equal gaps. It
+     has to fit the half of a phone that is not the map. */
+  .live-overlay.matched {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 14px 12px;
+    background: #141922;
+    border-radius: 22px;
+    max-height: calc(50dvh - 10px);
+    overflow-y: auto;
+  }
+
+  .matched > * {
+    flex-shrink: 0;
+  }
+
+  .matched .title-row .title {
+    margin: 0;
+    font-size: 22px;
+    letter-spacing: -0.02em;
+  }
+
+  .matched .message,
+  .matched .notice,
+  .matched .safety {
+    margin: 0;
+  }
+
+  /* Directly under the title. */
+  .matched .message {
+    margin-top: -8px;
+    font-size: 14px;
+    color: #a7b0bf;
+  }
+
+  .matched .hint {
+    margin: 0;
+    font-size: 12px;
+    color: #a7b0bf;
+  }
+
+  .bubble {
+    margin: 0;
+    padding: 9px 14px;
+    border-radius: 14px;
+    background: #232a36;
+    font-size: 16px;
+  }
+
+  .navigate,
+  .pills,
+  .match-actions,
+  .matched .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 0;
+  }
+
+  /* An odd one out takes the whole row. */
+  .pills > :last-child:nth-child(odd),
+  .matched .actions > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .nav {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 60px;
+    border-radius: 16px;
+    background: #232a36;
+    color: #fff;
+    font-size: 16px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .nav:first-child {
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
+    color: #06080c;
+  }
+
+  .nav-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .nav small {
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  .matched .pill {
+    min-height: 44px;
+    padding: 0 8px;
+    border-color: #3a4352;
+    background: transparent;
+    color: #e6e9ef;
+    font-size: 15px;
+    font-weight: 500;
+  }
+
+  .matched .pill.sent {
+    border-color: #2ae9c9;
+    background: rgba(42, 233, 201, 0.12);
+    color: #2ae9c9;
+  }
+
+  .matched .btn {
+    min-height: 48px;
+    border-radius: 16px;
+    font-size: 16px;
+  }
+
+  .match-actions {
+    margin-top: 4px;
+  }
+
+  .match-actions .btn.finish {
+    background: #232a36;
+    color: #fff;
   }
 </style>
