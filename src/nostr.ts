@@ -64,7 +64,7 @@ import {
     'wss://relay.primal.net',
     'wss://nostr.data.haus',
     'wss://relay.ditto.pub',
-    'wss://nostr.vulpem.com',
+    'wss://nostr.oxtr.dev',
   ];
   
   /**
