@@ -573,6 +573,9 @@ import {
       this.relayCountCallback(this.getConnectedRelayCount(), this.relays.length);
     }
   
+    /** DIAG: sees every message a relay sends. */
+    onFrame?: (relayUrl: string, data: unknown[]) => void;
+
     // ─── Message handling ──────────────────────────────────────────────
 
     private handleMessage(raw: string, relayUrl: string): void {
@@ -591,6 +594,8 @@ import {
         this.relayFaultCallback?.(relayUrl, 'sent a message that is not a JSON array');
         return;
       }
+
+      this.onFrame?.(relayUrl, data); // DIAG
 
       try {
         if (data[0] === 'EVENT' && typeof data[1] === 'string' && data[2] !== undefined) {

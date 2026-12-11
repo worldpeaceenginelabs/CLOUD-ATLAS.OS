@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from "svelte";
 
   import HexMenu from "./HexMenu.svelte";
+  import LiveDiag from './live/LiveDiag.svelte'; // DIAG
   import Cesium from "./Cesium.svelte";
   import OverlayLayer from "./OverlayLayer.svelte";
   import EntityLayer from "./cesium/EntityLayer.svelte";
@@ -307,6 +308,9 @@
   </div>
 {/if}
 </div>
+
+<!-- DIAG -->
+<LiveDiag />
 
 <style>
   :global(html),

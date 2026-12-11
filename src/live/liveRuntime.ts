@@ -71,6 +71,7 @@ import {
 } from './liveSessionStore';
 import { acquireLiveLock, releaseLiveLock } from './liveLock';
 import { createLiveWakeLock } from './wakeLock';
+import { diagReset, diagInfo, diagClock, diagLine, diagConnected, diagFrame } from './liveDiag'; // DIAG
 
 /** The hooks the pipeline's results go to. */
 export interface IngestHooks {
@@ -150,6 +151,7 @@ export function createLiveRuntime(host: LiveHost) {
 
   /** The validated time for "40 s ago" (overlay and map): refreshed every few seconds, never read from the device clock. */
   function refreshLiveNow() {
+    if (liveState) diagState(); // DIAG
     if (!liveState) return;
     try {
       const liveNow = nowSecs();
@@ -197,6 +199,8 @@ export function createLiveRuntime(host: LiveHost) {
 
     clearTimeout(liveRuntime.timer);
     liveState = started.state;
+    diagReset(); // DIAG
+    diagState(); // DIAG
     liveRuntime = {};
     void saveStoredLiveSession(liveState);
     reportBusy();
@@ -334,8 +338,34 @@ export function createLiveRuntime(host: LiveHost) {
     for (const action of actions) runLiveAction(dTag, action);
   }
 
+  /** DIAG */
+  function diagState() {
+    const client = host.getClient();
+    if (client) {
+      client.onFrame = diagFrame;
+      diagConnected(client.getConnectedRelayUrls());
+    }
+    const s = liveState;
+    if (!s) return;
+    diagInfo('Rolle', s.role === 'provider' ? 'Fahrer' : 'Fahrgast');
+    diagInfo('Session', s.dTag.slice(-6));
+    diagInfo('Eigener Schlüssel', s.ownPubkey.slice(0, 8));
+    diagInfo('Status', `${s.status}${s.endReason ? ' (' + s.endReason + ')' : ''}`);
+    if (s.status !== 'searching' && s.status !== 'confirming' && s.status !== 'matched') return;
+    diagInfo('Standort', s.location ? `${s.location.latitude.toFixed(5)}, ${s.location.longitude.toFixed(5)}` : 'keiner');
+    diagInfo('Geohash', `${s.geohash} (Suchstufe ${s.expandLevel})`);
+    diagInfo('Kategorie', categoriesOf(s.content).join(',') || 'KEINE');
+    diagInfo('AnyPay', anypayOf(s.content).join(',') || 'KEINE');
+    try {
+      diagClock(nowSecs());
+    } catch {
+      diagInfo('Zeit (UTC)', 'nicht geprüft');
+    }
+  }
+
   function syncLiveStore() {
     if (!liveState) return;
+    diagState(); // DIAG
     const dTag = liveState.dTag;
     const record = {
       ...toLiveRecord(liveState),
@@ -459,6 +489,7 @@ export function createLiveRuntime(host: LiveHost) {
       open?.sub.close();
       return undefined;
     }
+    if (id.startsWith('live-disc')) diagLine(`Sucht: ${JSON.stringify(filter())}`); // DIAG
     if (open) {
       open.sub.update(filter());
       return { key, sub: open.sub };
@@ -474,7 +505,7 @@ export function createLiveRuntime(host: LiveHost) {
     if (!counter) return;
     const seen = (id: string) => liveSeenIds.add(id);
 
-    await ingestRaw(raw, {
+    const results = await ingestRaw(raw, { // DIAG: keeps the results
       live: ({ event, claim }) => {
         seen(event.id);
         // Only a claim of the kind a counterpart publishes.
@@ -505,6 +536,13 @@ export function createLiveRuntime(host: LiveHost) {
         else dispatch(dTag, { type: 'position', sender: event.pubkey, matchId, createdAt: event.created_at, message: position });
       },
     });
+    // DIAG: what came in and what the check said.
+    (results as any[]).forEach((res, k) => {
+      const e = raw[k]?.raw as { kind?: number; pubkey?: string; tags?: string[][] } | undefined;
+      const what = e?.kind === LIVE_KIND ? (e.tags?.find((t) => t[0] === 't')?.[1] ?? 'Claim') : e?.kind === POSITION_KIND ? 'Position' : 'Nachricht';
+      diagLine(`Eingang ${what} von ${e?.pubkey?.slice(0, 8)}: ${res.status}${res.reason ? ' – ' + res.reason : ''}${res.blacklisted ? ' (ABSENDER GESPERRT)' : ''}`);
+    });
+    if (liveState?.dTag === dTag && liveState.role === 'provider') diagInfo('Angebot auf dem Schirm', liveState.currentOffer ? 'ja' : 'nein');
   }
 
   /** Publishes the session's claim. Body and tags are built from the state as it is AFTER the time check. */
@@ -538,6 +576,7 @@ export function createLiveRuntime(host: LiveHost) {
         createdAt,
       });
 
+      diagLine(`Eigene${liveState.role === 'provider' ? 's Angebot' : ' Anfrage'} gesendet: ${published.confirmedBy.length} Relays bestätigt`); // DIAG
       return { ok: published.delivered, expiresAt };
     })();
 
