@@ -613,8 +613,11 @@
     userDotShown = false;
   }
 
-  const flyToPosition = (longitude: number, latitude: number) =>
-    camera.flyTo({ longitude, latitude, height: 10000000 }, { duration: 1.5 });
+  const flyToPosition = (longitude: number, latitude: number, height = 10000000) =>
+    camera.flyTo({ longitude, latitude, height }, { duration: 1.5 });
+
+  /** The "My location" button zooms in to this height (a district), but never out. */
+  const LOCATE_HEIGHT_M = 3000;
 
   /** The dot is there from the start until a LIVE session begins (submit/search) and again after it is closed. */
   async function showUserLocation() {
@@ -641,7 +644,7 @@
       const { longitude, latitude } = await currentPosition();
       if (!userDotWanted($appStore)) return;
       placeUserDot(longitude, latitude);
-      await flyToPosition(longitude, latitude);
+      await flyToPosition(longitude, latitude, Math.min(LOCATE_HEIGHT_M, camera.getState().height));
     } catch (error) {
       console.warn('[EntityLayer] User location unavailable:', error);
     }
