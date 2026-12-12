@@ -17,6 +17,7 @@ import {
   LIVE_EXPAND_EMPTY_INTERVAL_SECS,
   anypayOf,
   categoriesOf,
+  vehiclesOf,
   type DriverState,
   type LiveInput,
   type LiveState,
@@ -61,6 +62,7 @@ export function initLive(args: {
   const location = startCoordinate(raw);
   if (!location) return { error: 'LIVE requires a location.' };
   if (categoriesOf(args.content).length === 0) return { error: 'LIVE requires a category.' };
+  if (vehiclesOf(args.content).length === 0) return { error: 'LIVE requires a vehicle.' };
   if (anypayOf(args.content).length === 0) return { error: 'LIVE requires an AnyPay method.' };
 
   const base = {

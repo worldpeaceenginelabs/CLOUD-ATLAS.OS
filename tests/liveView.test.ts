@@ -5,6 +5,7 @@ import { liveView } from '../src/live/liveView';
 import type { LiveRecord } from '../src/orchestrator/appStore';
 import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
+import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, isDetailsComplete, vehicleIdsOf } from '../src/hexmenu/domains';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
 
@@ -57,11 +58,12 @@ test('driver without an offer listens and can stop', () => {
 });
 
 test('driver with an offer: a card with route and two buttons; while confirming no buttons', () => {
-  const offer = { requestId: 'live-requester-1', content: { location: route, description: 'two bags' } };
+  const offer = { requestId: 'live-requester-1', content: { location: route, vehicleIds: ['motorbike', 'car'] } };
 
   const card = liveView(record({ role: 'provider', offer }))!;
   assert.equal(card.card?.title, 'New Ride Request');
-  assert.deepEqual(card.details.map((d) => d.label), ['Note', 'Pickup', 'Drop']);
+  assert.deepEqual(card.details.map((d) => d.label), ['Vehicle', 'Pickup', 'Drop']);
+  assert.equal(card.details[0].value, 'Motorbike, Car');
   assert.deepEqual(labels(card), ['reject:Decline', 'accept:Accept']);
 
   const confirming = liveView(record({ role: 'provider', offer, awaitingConfirmation: true }))!;
@@ -175,16 +177,36 @@ test('claim rules: category and AnyPay tags are required and match the content; 
     tags: [['d', 'r'], ['t', 'need-ridehailing'], ['g', 'w3gv'], ...tags, ['expiration', String(created + life)]],
   }) as any;
   const judge = (e: any) => validateEvent(e, { nowSecs: created }).ok;
-  const content = { status: 'searching', categoryId: 'person', anypay: ['money', 'swap'] };
-  const tags = [['m', 'person:money'], ['m', 'person:swap']];
+  const content = { status: 'searching', categoryId: 'person', anypay: ['money', 'swap'], vehicleIds: ['car'] };
+  const tags = [['m', 'person:money:car'], ['m', 'person:swap:car']];
 
   assert.equal(judge(claim(content, tags, 30)), true);
   assert.equal(judge(claim(content, [], 30)), false, 'no m tag');
-  assert.equal(judge(claim(content, [['m', 'person:money']], 30)), false, 'a way to pay is missing');
-  assert.equal(judge(claim({ ...content, categoryId: 'car' }, [['m', 'car:money'], ['m', 'car:swap']], 30)), false, 'unknown category');
+  assert.equal(judge(claim(content, [['m', 'person:money:car']], 30)), false, 'a way to pay is missing');
+  assert.equal(judge(claim({ ...content, vehicleIds: ['car', 'motorbike'] }, tags, 30)), false, 'a vehicle is missing in the tags');
+  assert.equal(judge(claim({ ...content, vehicleIds: undefined }, tags, 30)), false, 'no vehicle');
+  assert.equal(judge(claim({ ...content, vehicleIds: ['bus'] }, [['m', 'person:money:bus'], ['m', 'person:swap:bus']], 30)), false, 'unknown vehicle');
+  assert.equal(judge(claim({ ...content, categoryId: 'car' }, [['m', 'car:money:car'], ['m', 'car:swap:car']], 30)), false, 'unknown category');
   assert.equal(judge(claim(content, tags, 45)), false);
   assert.equal(judge(claim({ ...content, status: 'matched' }, tags, 45)), true);
   assert.equal(judge(claim({ ...content, status: 'matched' }, tags, 61)), false);
+});
+
+test('the vehicle: "both" stands for every vehicle, and without a choice the details are not complete', () => {
+  assert.deepEqual(vehicleIdsOf('both'), ['motorbike', 'car']);
+  assert.deepEqual(vehicleIdsOf('car'), ['car']);
+  assert.deepEqual(vehicleIdsOf(undefined), []);
+  assert.deepEqual(vehicleIdsOf('bus'), []);
+  const model = DOMAINS.flatMap((d) => d.models).find((m) => m.id === 'ridehailing')!;
+  for (const action of ['search', 'offer'] as const) {
+    const schema = detailsFor(model, action);
+    const values = action === 'search' ? { categoryId: 'person' } : { categoryIds: ['person'] };
+    assert.equal(isDetailsComplete(schema, values), false, `${action}: no vehicle yet`);
+    assert.equal(isDetailsComplete(schema, { ...values, vehicle: 'car' }), true, `${action}: with a vehicle`);
+  }
+  assert.equal(detailsFor(model, 'search').description, undefined, 'the rider has no free text');
+  assert.ok(RIDE_CARGO_CATEGORIES.find((c) => c.id === 'food')?.unavailable, 'food is on hold');
+  assert.equal(RIDE_CARGO_CATEGORIES.some((c) => c.id === 'other'), false);
 });
 
 test('the end of a match: a position event that lives 30 minutes', () => {

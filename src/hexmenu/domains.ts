@@ -75,6 +75,8 @@ export interface CategoryOption {
   id: string;
   name: string;
   description?: string;
+  /** Shown greyed out; a tap shows this text and chooses nothing. */
+  unavailable?: string;
 }
 
 export interface DetailsConfig {
@@ -90,6 +92,11 @@ export interface DetailsConfig {
   interactionMode?: true;
   title?: { label: string; placeholder: string };
   category?: { options: CategoryOption[]; multi: boolean };
+  /**
+   * Which vehicle: one choice that has to be made. `remember`: it is kept on this device and set again next time.
+   * The choice "both" stands for every real vehicle.
+   */
+  vehicle?: { options: CategoryOption[]; remember: boolean };
   date?: { label?: string; required: boolean };
   /** `optional`: shown, but nothing has to be typed to submit. */
   description?: { placeholder: string; optional?: boolean };
@@ -191,6 +198,7 @@ export function isDetailsComplete(schema: DetailsConfig | null, values: Record<s
     (!schema.category || (schema.category.multi
       ? (values.categoryIds || []).length > 0
       : !!values.categoryId)) &&
+    (!schema.vehicle || !!values.vehicle) &&
     (!schema.date || !schema.date.required || !!values.date)
   );
 }
@@ -436,11 +444,29 @@ const SOCIAL_TIME_CATEGORIES: CategoryOption[] = [
 // source, defined fresh from the transport-matching spec.
 export const RIDE_CARGO_CATEGORIES: CategoryOption[] = [
   { id: 'person', name: 'Person' },
-  { id: 'food', name: 'Food' },
+  {
+    id: 'food',
+    name: 'Food',
+    unavailable:
+      'We’re putting Food Delivery on hold for now because we figured out a complete novel approach. We’ll roll it out once we’ve built up a critical mass of drivers through our live ridehailing services.',
+  },
   { id: 'package', name: 'Package' },
   { id: 'animal', name: 'Animal' },
-  { id: 'other', name: 'Other' },
 ];
+
+// The vehicles a ride is made with. Only these two exist; "both" is a choice
+// of the rider, not a vehicle (see vehicleIdsOf).
+export const RIDE_VEHICLES: CategoryOption[] = [
+  { id: 'motorbike', name: 'Motorbike' },
+  { id: 'car', name: 'Car' },
+];
+export const RIDE_VEHICLE_BOTH: CategoryOption = { id: 'both', name: 'Both' };
+
+/** The vehicles a choice stands for: "both" is all of them. Empty for no or an unknown choice. */
+export function vehicleIdsOf(choice: unknown): string[] {
+  if (choice === RIDE_VEHICLE_BOTH.id) return RIDE_VEHICLES.map((v) => v.id);
+  return RIDE_VEHICLES.some((v) => v.id === choice) ? [choice as string] : [];
+}
 
 // ─── DOMAIN / MODEL TABLE ───
 // This *is* the menu, from Row 2 down: one entry per domain, each with
@@ -522,10 +548,12 @@ export const DOMAINS: DomainConfig[] = [
         details: {
           search: {
             category: { options: RIDE_CARGO_CATEGORIES, multi: false },
-            description: { placeholder: 'Anything the driver should know — pickup details, luggage, timing, etc.', optional: true },
+            // The rider says so for every ride, nothing is remembered.
+            vehicle: { options: [...RIDE_VEHICLES, RIDE_VEHICLE_BOTH], remember: false },
           },
           offer: {
             category: { options: RIDE_CARGO_CATEGORIES, multi: true },
+            vehicle: { options: RIDE_VEHICLES, remember: true },
           },
         },
       },

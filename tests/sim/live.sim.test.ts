@@ -7,8 +7,8 @@ import { initLive, searchCells, discoveryCells, claimTags, liveTimings, type Dri
 import { cellsInParent, cells5x5, encode } from '../../src/orchestrator/geohash';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
-const RIDER = { categoryId: 'person', anypay: ['money'], location: route };
-const DRIVER = { categoryIds: ['person'], anypay: ['money'], location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
+const RIDER = { categoryId: 'person', anypay: ['money'], vehicleIds: ['motorbike', 'car'], location: route };
+const DRIVER = { categoryIds: ['person'], anypay: ['money'], vehicleIds: ['motorbike'], location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
 
 function pair() {
   const world = new SimWorld();
@@ -129,12 +129,13 @@ test('the match code is the same for every accept of a driver session', () => {
 
 // ─── what fits ─────────────────────────────────────────────────────────
 
-test('only claims with a common category and a common way to pay are seen', () => {
+test('only claims with a common category, way to pay and vehicle are seen', () => {
   for (const [content, seen] of [
     [{ ...DRIVER, categoryIds: ['food', 'person'] }, true],
     [{ ...DRIVER, anypay: ['swap', 'money'] }, true],
     [{ ...DRIVER, categoryIds: ['food'] }, false],
     [{ ...DRIVER, anypay: ['free'] }, false],
+    [{ ...DRIVER, vehicleIds: ['car'] }, true],
   ] as const) {
     const world = new SimWorld();
     const rider = world.peer('rider');
@@ -147,16 +148,37 @@ test('only claims with a common category and a common way to pay are seen', () =
   }
 });
 
-test('every claim, the withdrawn one included, names category and way to pay', () => {
-  const { world, rider } = pair();
-  assert.deepEqual(claimOf(world, 'rider', 'requester').m, ['person:money']);
-  assert.deepEqual(claimTags(rider.state!, 1).filter((t) => t[0] === 'm'), [['m', 'person:money']]);
-  rider.feed({ type: 'cancel' });
-  assert.deepEqual(claimOf(world, 'rider', 'requester').m, ['person:money']);
+test('the vehicle decides: a rider only sees and is seen by drivers of a vehicle he named', () => {
+  for (const [riderVehicles, driverVehicle, seen] of [
+    [['motorbike'], 'motorbike', true],
+    [['motorbike'], 'car', false],
+    [['car'], 'motorbike', false],
+    [['car'], 'car', true],
+    [['motorbike', 'car'], 'motorbike', true],
+    [['motorbike', 'car'], 'car', true],
+  ] as const) {
+    const world = new SimWorld();
+    const rider = world.peer('rider');
+    const driver = world.peer('driver');
+    rider.start('requester', { ...RIDER, vehicleIds: [...riderVehicles] });
+    driver.start('provider', { ...DRIVER, vehicleIds: [driverVehicle] } as any);
+    world.advance(2);
+    assert.equal(!!d(driver).currentOffer, seen, `${riderVehicles} / ${driverVehicle}`);
+    assert.equal(Object.keys(r(rider).offers).length, seen ? 1 : 0, `${riderVehicles} / ${driverVehicle}`);
+  }
 });
 
-test('a session without category or AnyPay does not start', () => {
-  for (const content of [{ location: route, anypay: ['money'] }, { location: route, categoryId: 'person' }]) {
+test('every claim, the withdrawn one included, names category and way to pay', () => {
+  const { world, rider } = pair();
+  const expected = ['person:money:motorbike', 'person:money:car'];
+  assert.deepEqual(claimOf(world, 'rider', 'requester').m, expected);
+  assert.deepEqual(claimTags(rider.state!, 1).filter((t) => t[0] === 'm'), expected.map((v) => ['m', v]));
+  rider.feed({ type: 'cancel' });
+  assert.deepEqual(claimOf(world, 'rider', 'requester').m, expected);
+});
+
+test('a session without category, AnyPay or vehicle does not start', () => {
+  for (const content of [{ location: route, anypay: ['money'], vehicleIds: ['car'] }, { location: route, categoryId: 'person', vehicleIds: ['car'] }, { location: route, categoryId: 'person', anypay: ['money'] }]) {
     const out = initLive({ role: 'requester', model: 'ridehailing', content, ownPubkey: 'x', dTag: 'x', matchCode: '1111' });
     assert.ok('error' in out);
   }

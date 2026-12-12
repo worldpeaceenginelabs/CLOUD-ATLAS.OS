@@ -107,8 +107,8 @@ function liveEvent(createdAt: number, expiresAt: number) {
     sig: 'c'.repeat(128),
     kind: 30079,
     created_at: createdAt,
-    tags: [['d', 'req1'], ['t', 'need-ridehailing'], ['g', 'w3gv'], ['m', 'person:money'], ['expiration', String(expiresAt)]],
-    content: JSON.stringify({ status: 'searching', categoryId: 'person', anypay: ['money'] }),
+    tags: [['d', 'req1'], ['t', 'need-ridehailing'], ['g', 'w3gv'], ['m', 'person:money:car'], ['expiration', String(expiresAt)]],
+    content: JSON.stringify({ status: 'searching', categoryId: 'person', anypay: ['money'], vehicleIds: ['car'] }),
   } as any;
 }
 

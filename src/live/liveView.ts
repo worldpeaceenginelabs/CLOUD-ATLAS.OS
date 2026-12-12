@@ -6,7 +6,7 @@
 // every screen can be tested without an interface, and a new state of the
 // session is a new branch here and nowhere else.
 
-import { DOMAINS, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
+import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
 import type { LiveRecord } from '../orchestrator/appStore';
 import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
 
@@ -59,6 +59,14 @@ function findModel(modelId: string): ModelConfig | null {
     if (found) return found;
   }
   return null;
+}
+
+/** "Motorbike" or "Car" or "Motorbike, Car": the vehicles a request or offer names. */
+function vehiclesLabel(content: Record<string, any> | undefined): string | null {
+  const ids = content?.vehicleIds;
+  if (!Array.isArray(ids)) return null;
+  const names = ids.map((id) => RIDE_VEHICLES.find((v) => v.id === id)?.name).filter(Boolean);
+  return names.length ? names.join(', ') : null;
 }
 
 function asRoute(location: unknown) {
@@ -297,8 +305,8 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
 
       const details: LiveView['details'] = [];
       if (carrying) details.push({ label: 'Carrying', value: carrying });
-      const note = record.offer.content?.description;
-      if (typeof note === 'string' && note) details.push({ label: 'Note', value: note });
+      const wanted = vehiclesLabel(record.offer.content);
+      if (wanted) details.push({ label: 'Vehicle', value: wanted });
       if (offeredRoute) {
         details.push({ label: 'Pickup', value: offeredRoute.pickup }, { label: 'Drop', value: offeredRoute.drop });
       }

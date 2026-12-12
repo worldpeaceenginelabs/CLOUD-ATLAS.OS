@@ -45,7 +45,16 @@
     dispatch('update', { key, value });
   }
 
-  function pickCategory(id) {
+  // The text of an unavailable option the person just tapped.
+  let unavailableText = '';
+
+  function pickCategory(opt) {
+    const id = opt.id;
+    if (opt.unavailable) {
+      unavailableText = opt.unavailable;
+      return;
+    }
+    unavailableText = '';
     if (schema.category.multi) {
       const cur = values.categoryIds || [];
       const next = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id];
@@ -105,16 +114,33 @@
             {#each schema.category.options as opt}
               <button
                 class="option"
-                class:selected={schema.category.multi
+                class:unavailable={opt.unavailable}
+                aria-disabled={opt.unavailable ? 'true' : undefined}
+                class:selected={!opt.unavailable && (schema.category.multi
                   ? (values.categoryIds || []).includes(opt.id)
-                  : values.categoryId === opt.id}
-                on:click={() => pickCategory(opt.id)}
+                  : values.categoryId === opt.id)}
+                on:click={() => pickCategory(opt)}
               >
                 <span class="opt-name">{opt.name}</span>
                 {#if opt.description}<span class="opt-desc">{opt.description}</span>{/if}
               </button>
             {/each}
           </div>
+          {#if unavailableText}
+            <p class="notice">{unavailableText}</p>
+          {/if}
+        {/if}
+
+        {#if schema.vehicle}
+          <span class="field-label">Vehicle *</span>
+          <div class="mode-row">
+            {#each schema.vehicle.options as opt}
+              <button class="mode-opt" class:selected={values.vehicle === opt.id} on:click={() => set('vehicle', opt.id)}>{opt.name}</button>
+            {/each}
+          </div>
+          {#if schema.vehicle.remember}
+            <p class="subtle">We remember your choice for next time.</p>
+          {/if}
         {/if}
 
         {#if schema.date}
@@ -316,6 +342,17 @@
     background: rgba(51, 91, 244, 0.38);
     border-image: none;
     border-color: #8fb0ff;
+  }
+  .option.unavailable {
+    border-image: none;
+    border-color: #333;
+    opacity: 0.45;
+  }
+  .notice {
+    margin: 8px 0 0;
+    color: #ffd27a;
+    font-size: 0.8em;
+    line-height: 1.4;
   }
   .opt-name {
     font-size: 0.9em;

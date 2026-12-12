@@ -431,6 +431,20 @@ test('somebody who pays differently is not seen', async () => {
   } finally { close(); }
 });
 
+test('a driver of another vehicle is not seen; "both" sees every driver', async () => {
+  const { peers: [rider, driver, driver2], close } = await setup(['rider', 'driver', 'driver']);
+  try {
+    rider.submit('search', { ...RIDER_CONTENT, vehicleIds: ['motorbike'] });
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', { ...DRIVER_CONTENT, vehicleIds: ['car'] });
+    await driver.waitFor((p) => p.live?.status === 'searching', 'driver searching');
+    await sleep(2500);
+    assert.equal(driver.live.offer, null, 'the car driver does not see the motorbike request');
+    driver2.submit('offer', { ...DRIVER_CONTENT, vehicleIds: ['motorbike'] });
+    await driver2.waitFor((p) => p.live?.offer, 'the motorbike driver sees it');
+  } finally { close(); }
+});
+
 // ─── Step 6: positions and quick replies ───
 
 test('after the match both see the other\'s position, with a time', async () => {

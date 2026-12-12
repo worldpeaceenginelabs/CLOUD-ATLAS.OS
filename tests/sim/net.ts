@@ -15,6 +15,7 @@ import {
   fits,
   categoriesOf,
   anypayOf,
+  matchValuesOf,
   partnerOf,
   restoreLive,
   initLive,
@@ -26,7 +27,7 @@ import {
   type LiveState,
   type LiveOrder,
 } from '../../src/live/liveMatch';
-import { liveMessageExpiration, liveMatchValues, type LiveDmMessage, type LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
+import { liveMessageExpiration, type LiveDmMessage, type LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
 import { LIVE_END_TTL_SECS, LIVE_TTL_SECS } from '../../src/live/liveTimings';
 
 export interface Claim {
@@ -390,7 +391,7 @@ export class SimPeer {
       l.discovery &&
       c.t === counterTagOf(s) &&
       searchCells(s).includes(c.g) &&
-      c.m.some((v) => liveMatchValues(categoriesOf(s.content), anypayOf(s.content)).includes(v));
+      c.m.some((v) => matchValuesOf(s.content).includes(v));
     if (!found && l.peer !== c.author) return;
     this.deliver(c);
   }

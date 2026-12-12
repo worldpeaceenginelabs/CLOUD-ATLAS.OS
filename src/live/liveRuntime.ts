@@ -27,6 +27,8 @@ import {
   watchedPeer,
   categoriesOf,
   anypayOf,
+  vehiclesOf,
+  matchValuesOf,
   nextDeadline,
   restoreLive,
   partnerOf,
@@ -54,7 +56,6 @@ import {
   LIVE_KIND,
   POSITION_KIND,
   liveMessageExpiration,
-  liveMatchValues,
 } from '../orchestrator/SharedValidationRules';
 import { appStore } from '../orchestrator/appStore';
 import {
@@ -380,6 +381,7 @@ export function createLiveRuntime(host: LiveHost) {
     diagInfo('Standort', s.location ? `${s.location.latitude.toFixed(5)}, ${s.location.longitude.toFixed(5)}` : 'keiner');
     diagInfo('Geohash', `${s.geohash} (Suchstufe ${s.expandLevel})`);
     diagInfo('Kategorie', categoriesOf(s.content).join(',') || 'KEINE');
+    diagInfo('Fahrzeug', vehiclesOf(s.content).join(',') || 'KEINE');
     diagInfo('AnyPay', anypayOf(s.content).join(',') || 'KEINE');
     try {
       diagClock(nowSecs());
@@ -484,7 +486,7 @@ export function createLiveRuntime(host: LiveHost) {
     // Claims and messages older than a minute are of no use any more.
     const recent = () => nowSecs() - LIVE_DM_TTL_SECS;
 
-    const tags = looking ? { t: [counterTagOf(s)], g: searchCells(s), m: liveMatchValues(categoriesOf(s.content), anypayOf(s.content)) } : null;
+    const tags = looking ? { t: [counterTagOf(s)], g: searchCells(s), m: matchValuesOf(s.content) } : null;
     liveRuntime.discovery = syncLiveSub(liveRuntime.discovery, `live-disc-${s.dTag}`, tags && JSON.stringify(tags), () =>
       buildFilter({ kinds: [LIVE_KIND], tags: tags!, since: recent() }),
     );

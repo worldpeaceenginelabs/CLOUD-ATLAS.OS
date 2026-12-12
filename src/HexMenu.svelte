@@ -9,7 +9,7 @@
   import SwarmGovernance from './missions/SwarmGovernance.svelte';
   import Omnipedia from './missions/Omnipedia.svelte';
   import {
-    DOMAINS, ANYPAY_OPTIONS, detailsFor, locationFor, isDetailsComplete, isLocationComplete, isLocationRequired,
+    DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, detailsFor, locationFor, isDetailsComplete, isLocationComplete, isLocationRequired,
     MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS,
     type LocationValue,
   } from './hexmenu/domains';
@@ -328,6 +328,13 @@
     // Only the category field the current schema asks for: a value left over from the other action must not travel along.
     const values = { ...detailsValues };
     if (detailsSchema?.category) delete values[detailsSchema.category.multi ? 'categoryId' : 'categoryIds'];
+    // The vehicle travels as the list of vehicles it stands for ("both" is both of them).
+    if (detailsSchema?.vehicle) {
+      values.vehicleIds = vehicleIdsOf(values.vehicle);
+      delete values.vehicle;
+    } else {
+      delete values.vehicle;
+    }
 
     return {
       tags: [
@@ -472,6 +479,7 @@
 
   function onDetailsUpdate(e) {
     detailsValues = { ...detailsValues, [e.detail.key]: e.detail.value };
+    if (e.detail.key === 'vehicle' && detailsSchema?.vehicle?.remember) saveVehicle(e.detail.value);
     // modal stays open — same as Anypay, the user closes it themselves
     // via the X button once they're done filling things in.
   }
@@ -679,6 +687,33 @@
     const field = multi ? 'categoryIds' : 'categoryId';
     const current = detailsValues[field] as string | string[] | undefined;
     if (!current?.length) detailsValues = { ...detailsValues, [field]: multi ? [preset.category] : preset.category };
+
+    // The vehicle: what this device remembers for the one who remembers it (the driver), otherwise nothing,
+    // so a rider is asked every time. A choice left over from the other side is not carried over.
+    if (schema.vehicle) {
+      const saved = schema.vehicle.remember ? readSavedVehicle() : null;
+      const valid = saved && schema.vehicle.options.some((o) => o.id === saved) ? saved : undefined;
+      detailsValues = { ...detailsValues, vehicle: valid };
+    }
+  }
+
+  // The driver's vehicle stays on this device.
+  const VEHICLE_KEY = 'live.vehicle.provider';
+
+  function readSavedVehicle(): string | null {
+    try {
+      return localStorage.getItem(VEHICLE_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function saveVehicle(id: string) {
+    try {
+      localStorage.setItem(VEHICLE_KEY, id);
+    } catch {
+      // Without storage it is asked again next time.
+    }
   }
 
   let liveWasOpen = false;

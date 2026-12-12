@@ -51,7 +51,7 @@ import {
 } from '../live/liveTimings';
 import { encode } from './geohash';
 import { categoryIdsOf } from './listingView';
-import { isInteractionMode, ANYPAY_OPTIONS, RIDE_CARGO_CATEGORIES } from '../hexmenu/domains';
+import { isInteractionMode, ANYPAY_OPTIONS, RIDE_CARGO_CATEGORIES, RIDE_VEHICLES } from '../hexmenu/domains';
 import type { NostrEvent } from '../nostr';
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -89,6 +89,7 @@ export const MISSION_TTL_DAYS = 30;
 export const LIVE_ANYPAY_IDS: readonly string[] = ANYPAY_OPTIONS.map((o) => o.id);
 /** The categories a LIVE claim can name (tag `c`). */
 export const LIVE_CATEGORY_IDS: readonly string[] = RIDE_CARGO_CATEGORIES.map((o) => o.id);
+export const LIVE_VEHICLE_IDS: readonly string[] = RIDE_VEHICLES.map((o) => o.id);
 
 /** An event more than this far ahead of the (trusted) current time is rejected. */
 export const EVENT_MAX_FUTURE_SECS = 900;
@@ -856,12 +857,13 @@ const GEOHASH = /^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$/;
 const LIVE_T_TAG = /^(need|offer)-(.+)$/;
 
 /**
- * The values of a LIVE claim's `m` tags: every pair of one of its categories and one of its AnyPay methods
- * ("person:money"). One tag for both, because relays commonly allow only 3 tag filters per request
- * (`t`, `g`, `m`). Asking for one's own pairs finds exactly those with a common category AND a common method.
+ * The values of a LIVE claim's `m` tags: every combination of one of its categories, one of its AnyPay methods and
+ * one of its vehicles ("person:money:car"). One tag for all, because relays commonly allow only 3 tag filters per
+ * request (`t`, `g`, `m`). Asking for one's own combinations finds exactly those with a common category AND a common
+ * method AND a common vehicle.
  */
-export function liveMatchValues(categories: readonly string[], anypay: readonly string[]): string[] {
-  return categories.flatMap((c) => anypay.map((p) => `${c}:${p}`));
+export function liveMatchValues(categories: readonly string[], anypay: readonly string[], vehicles: readonly string[]): string[] {
+  return categories.flatMap((c) => anypay.flatMap((p) => vehicles.map((v) => `${c}:${p}:${v}`)));
 }
 
 /** The tags with this name, as a set that must equal `expected` (at least one, no doubles). */
@@ -899,8 +901,9 @@ function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   const categories = categoryIdsOf(content);
   if (!knownIds(categories, LIVE_CATEGORY_IDS)) return violation('LIVE claim has no known category');
   if (!knownIds(content.anypay, LIVE_ANYPAY_IDS)) return violation('LIVE claim has no known AnyPay method');
-  if (!tagsMatchContent(event, 'm', liveMatchValues(categories, content.anypay))) {
-    return violation('LIVE claim m tags do not name its categories and AnyPay methods');
+  if (!knownIds(content.vehicleIds, LIVE_VEHICLE_IDS)) return violation('LIVE claim has no known vehicle');
+  if (!tagsMatchContent(event, 'm', liveMatchValues(categories, content.anypay, content.vehicleIds))) {
+    return violation('LIVE claim m tags do not name its categories, AnyPay methods and vehicles');
   }
 
   let expiresAt: number;

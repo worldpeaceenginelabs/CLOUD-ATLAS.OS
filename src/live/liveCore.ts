@@ -32,6 +32,7 @@ import type { LiveRecord } from '../orchestrator/appStore';
 import { cells3x3, cells5x5, cellsInParent, encode } from '../orchestrator/geohash';
 import {
   LIVE_ANYPAY_IDS,
+  LIVE_VEHICLE_IDS,
   LIVE_MESSAGES,
   LIVE_PILLS,
   liveExpiration,
@@ -330,11 +331,23 @@ export const categoriesOf = (content: Record<string, any>): string[] => category
 export const anypayOf = (content: Record<string, any>): string[] =>
   Array.isArray(content?.anypay) ? content.anypay.filter((id: unknown): id is string => typeof id === 'string' && LIVE_ANYPAY_IDS.includes(id)) : [];
 
-/** A request and an offer fit: a common category and a common way to pay. */
+export const vehiclesOf = (content: Record<string, any>): string[] =>
+  Array.isArray(content?.vehicleIds) ? content.vehicleIds.filter((id: unknown): id is string => typeof id === 'string' && LIVE_VEHICLE_IDS.includes(id)) : [];
+
+/** The `m` values of what a claim or request names: the same ones a relay is asked for. */
+export const matchValuesOf = (content: Record<string, any>): string[] =>
+  liveMatchValues(categoriesOf(content), anypayOf(content), vehiclesOf(content));
+
+/** A request and an offer fit: a common category, a common way to pay and a common vehicle. */
 export function fits(a: Record<string, any>, b: Record<string, any>): boolean {
   const categories = categoriesOf(b);
   const anypay = anypayOf(b);
-  return categoriesOf(a).some((c) => categories.includes(c)) && anypayOf(a).some((p) => anypay.includes(p));
+  const vehicles = vehiclesOf(b);
+  return (
+    categoriesOf(a).some((c) => categories.includes(c)) &&
+    anypayOf(a).some((p) => anypay.includes(p)) &&
+    vehiclesOf(a).some((v) => vehicles.includes(v))
+  );
 }
 
 /** The cells the search looks at: the area of the current level, and for a moment those around positions just left. */
@@ -377,7 +390,7 @@ function filterTags(s: LiveState): string[][] {
   return [
     ['t', ownTagOf(s)],
     ['g', s.geohash],
-    ...liveMatchValues(categoriesOf(s.content), anypayOf(s.content)).map((v) => ['m', v]),
+    ...matchValuesOf(s.content).map((v) => ['m', v]),
   ];
 }
 

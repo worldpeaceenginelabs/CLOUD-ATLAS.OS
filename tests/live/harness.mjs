@@ -87,9 +87,10 @@ export async function setup(names, offsets = {}) {
 
 export const RIDER_CONTENT = {
   categoryId: 'person',
+  vehicleIds: ['motorbike', 'car'],
   location: { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } },
 };
-export const DRIVER_CONTENT = { categoryIds: ['person'], location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
+export const DRIVER_CONTENT = { categoryIds: ['person'], vehicleIds: ['motorbike'], location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
 
 import WebSocket from 'ws';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
@@ -116,8 +117,8 @@ export function stranger(port) {
     pubkey,
     claim: ({ d, t, g, body }) => {
       const created_at = now();
-      const full = { categoryId: 'person', anypay: ['money'], ...body };
-      return publish({ kind: 30079, created_at, content: JSON.stringify(full), tags: [['d', d], ['t', t], ['g', g], ['m', 'person:money'], ['expiration', String(created_at + LIVE_TTL)]] });
+      const full = { categoryId: 'person', anypay: ['money'], vehicleIds: ['motorbike'], ...body };
+      return publish({ kind: 30079, created_at, content: JSON.stringify(full), tags: [['d', d], ['t', t], ['g', g], ['m', 'person:money:motorbike'], ['expiration', String(created_at + LIVE_TTL)]] });
     },
     dm: ({ to, body }) => {
       const created_at = now();
