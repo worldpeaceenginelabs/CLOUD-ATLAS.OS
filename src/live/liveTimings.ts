@@ -72,7 +72,3 @@ export const LIVE_ORDER_RETRY_MS = 10_000;
 export const LIVE_TIMER_MIN_MS = 250;
 /** How often the time behind "40 s ago" is refreshed. */
 export const LIVE_CLOCK_REFRESH_MS = 5_000;
-/** Reading the device position: how long the GPS may take, when we give up, and how old a fix may be. */
-export const LIVE_GPS_TIMEOUT_MS = 4_000;
-export const LIVE_GPS_GIVE_UP_MS = 5_000;
-export const LIVE_GPS_MAX_AGE_MS = 10_000;

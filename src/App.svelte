@@ -172,6 +172,7 @@
   // its own chrome (.panel + CloseButton) and dispatches `close` — same
   // contract as the mission components HexMenu mounts (Omnipedia etc.).
   let missionTVOpen = false;
+  let entityLayer: EntityLayer | undefined;
 
   // About: same contract as MissionTV — App.svelte only knows whether it's
   // open; the component owns its chrome and dispatches `close`.
@@ -252,6 +253,7 @@
 
       <ProgressBar />
       <EntityLayer
+        bind:this={entityLayer}
         {deepLink}
         on:delete={handleDeleteRequest}
         on:missionSubmit={handleMissionSubmit}
@@ -296,6 +298,19 @@
 
     {#if aboutOpen}
       <About on:close={() => (aboutOpen = false)} />
+    {/if}
+
+    {#if $appStore.liveRestored && !$appStore.live && !$appStore.liveElsewhere}
+      <button class="corner-btn locate-btn" on:click={() => entityLayer?.locateMe()} title="My location" aria-label="My location">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <circle cx="12" cy="12" r="8"/>
+          <line x1="12" y1="2" x2="12" y2="4"/>
+          <line x1="12" y1="20" x2="12" y2="22"/>
+          <line x1="2" y1="12" x2="4" y2="12"/>
+          <line x1="20" y1="12" x2="22" y2="12"/>
+        </svg>
+      </button>
     {/if}
 
     <button class="corner-btn workspace-toggle" on:click={toggleWorkspace}>
@@ -447,6 +462,12 @@
   .about-btn {
     bottom: calc(var(--edge-gap) + env(safe-area-inset-bottom, 0px));
     left: var(--edge-gap);
+  }
+
+  /* My location button (above Fullscreen / Split View) */
+  .locate-btn {
+    bottom: calc(var(--edge-gap) * 2 + 40px + env(safe-area-inset-bottom, 0px));
+    right: var(--edge-gap);
   }
 
   /* Fullscreen / Split View button (bottom right) — the only one with a

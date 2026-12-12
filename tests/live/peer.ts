@@ -65,7 +65,7 @@ console.warn = (...args: unknown[]) => log({ warn: args.map(String).join(' ') })
 const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
 const { appStore } = await import('../../src/orchestrator/appStore');
 const { setLiveTimings } = await import('../../src/live/liveTimings');
-const { devicePosition } = await import('../../src/cesium/devicePosition');
+const { devicePosition } = await import('../../src/cesium/location');
 // The open menu form holds the position watch, as in the app.
 devicePosition.retain();
 

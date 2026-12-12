@@ -1,32 +1,18 @@
+import { writable, get, type Readable } from 'svelte/store';
+
 /**
  * Thin wrapper around the browser Geolocation API.
+ *
+ * `devicePosition` below is the one place that reads the GPS: everything that
+ * needs the person's position (menu, location dialog, LIVE start and renewal,
+ * the position shared during a ride, the "My location" dot) reads it from there.
  *
  * No Cesium dependency here on purpose: "where is the user" is a browser
  * concern, not a globe concern. Cesium.svelte is what connects the two
  * (e.g. by flying the camera to the returned coordinates).
  */
 
-export interface GeoPosition {
-  longitude: number;
-  latitude: number;
-  /** Meters, if the device provides it. */
-  altitude: number | null;
-  /** Accuracy of the position, in meters. */
-  accuracy: number;
-  timestamp: number;
-}
-
 export type PermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported';
-
-function toGeoPosition(position: GeolocationPosition): GeoPosition {
-  return {
-    longitude: position.coords.longitude,
-    latitude: position.coords.latitude,
-    altitude: position.coords.altitude,
-    accuracy: position.coords.accuracy,
-    timestamp: position.timestamp
-  };
-}
 
 export function isGeolocationSupported(): boolean {
   return typeof navigator !== 'undefined' && 'geolocation' in navigator;
@@ -69,79 +55,94 @@ export async function checkPermission(): Promise<PermissionState> {
   }
 }
 
-/**
- * One-shot request for the device's current position.
- *
- * Built on watchPosition() rather than getCurrentPosition(): the watch is
- * started, resolved on the first fix, then torn down right away.
- * getCurrentPosition() asks the OS location provider to spin up cold on
- * every call; watchPosition() keeps it "warm", which in practice returns
- * the first fix noticeably faster and more reliably. External callers see
- * no difference — still just `await getCurrentLocation()`.
- *
- * A TIMEOUT error from the provider ("no fix yet") is not treated as a
- * failure — it's logged and the watch just keeps running in the
- * background until a real fix or a real error (e.g. permission denied)
- * arrives. The user never sees a "took too long" message for something
- * that isn't actually broken.
+/*
+ * The device position is a watch (watchPosition), not a one-off read: a watch
+ * keeps the location provider warm, delivers the first real fix reliably and
+ * keeps the last fix up to date while it runs. It runs only while somebody
+ * holds it (retain) and stops when the last one lets go. A watch without a
+ * timeout fails only for real reasons (not allowed, no position possible), so
+ * "error" means the GPS is out, not "no fix yet".
  */
-export function getCurrentLocation(
-  options: PositionOptions = { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
-): Promise<GeoPosition> {
-  return new Promise((resolve, reject) => {
-    if (!isGeolocationSupported()) {
-      reject(new Error('Geolocation is not supported in this environment.'));
-      return;
-    }
-
-    let watchId: number | null = null;
-    let settled = false;
-
-    function finish(settle: () => void): void {
-      if (settled) return;
-      settled = true;
-      if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-      }
-      settle();
-    }
-
-    watchId = navigator.geolocation.watchPosition(
-      (position) => finish(() => resolve(toGeoPosition(position))),
-      (error) => {
-        if (error.code === error.TIMEOUT) {
-          // Not a real failure — the provider is still trying. Keep waiting.
-          console.warn('Geolocation: no fix yet, still trying…', error.message);
-          return;
-        }
-        finish(() => reject(new Error(describeGeolocationError(error))));
-      },
-      options
-    );
-  });
+export interface PositionFix {
+  lat: number;
+  lon: number;
 }
 
-/**
- * Subscribe to ongoing position updates.
- * Returns the watch id so the caller can pass it to clearWatch().
- */
-export function watchLocation(
-  onUpdate: (position: GeoPosition) => void,
-  onError?: (error: GeolocationPositionError) => void,
-  options: PositionOptions = { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
-): number {
+export interface PositionState {
+  /** locating: no fix yet. ok: `fix` is the latest position. error: the GPS is out, see `error`. */
+  status: 'locating' | 'ok' | 'error';
+  fix: PositionFix | null;
+  error: string | null;
+}
+
+const IDLE: PositionState = { status: 'locating', fix: null, error: null };
+
+const state = writable<PositionState>(IDLE);
+let holders = 0;
+let watchId: number | null = null;
+
+function begin(): void {
   if (!isGeolocationSupported()) {
-    throw new Error('Geolocation is not supported in this environment.');
+    state.set({ status: 'error', fix: null, error: 'Geolocation is not supported in this environment.' });
+    return;
   }
-  return navigator.geolocation.watchPosition(
-    (position) => onUpdate(toGeoPosition(position)),
-    onError,
-    options
+  state.set(IDLE);
+  watchId = navigator.geolocation.watchPosition(
+    (p) => state.set({ status: 'ok', fix: { lat: p.coords.latitude, lon: p.coords.longitude }, error: null }),
+    (e) => {
+      // No timeout is asked for; one that comes anyway is "no fix yet", not an outage.
+      if (e.code === e.TIMEOUT) return;
+      state.set({ status: 'error', fix: null, error: describeGeolocationError(e) });
+    },
+    { enableHighAccuracy: true },
   );
 }
 
-export function clearWatch(watchId: number): void {
-  if (isGeolocationSupported()) {
-    navigator.geolocation.clearWatch(watchId);
-  }
+function end(): void {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  state.set(IDLE);
 }
+
+export const devicePosition = {
+  /** The state, as a store: `$devicePosition` in a component. */
+  subscribe: ((run, invalidate) => state.subscribe(run, invalidate)) as Readable<PositionState>['subscribe'],
+
+  /** Starts watching, or keeps the watch going. Call the result when the position is no longer needed. */
+  retain(): () => void {
+    let released = false;
+    if (++holders === 1) begin();
+    return () => {
+      if (released) return;
+      released = true;
+      if (--holders === 0) end();
+    };
+  },
+
+  /** The latest position, or null while there is none (not yet, or the GPS is out). */
+  latest(): PositionFix | null {
+    return get(state).fix;
+  },
+
+  /** After an outage: watches afresh. */
+  retry(): void {
+    if (holders === 0 || get(state).status !== 'error') return;
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    begin();
+  },
+
+  /** Resolves with the first position, or rejects when the GPS is out. The watch must be held meanwhile. */
+  waitForFix(): Promise<PositionFix> {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const stop = state.subscribe((s) => {
+        if (done || s.status === 'locating') return;
+        done = true;
+        queueMicrotask(() => stop());
+        if (s.fix) resolve(s.fix);
+        else reject(new Error(s.error ?? 'Unable to determine your location.'));
+      });
+    });
+  },
+};

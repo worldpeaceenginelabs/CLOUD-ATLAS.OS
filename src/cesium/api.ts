@@ -1,8 +1,7 @@
 import { getActiveViewer } from './viewer';
 import { flyTo, setView, zoomIn, zoomOut, getCameraState, flyToRectangle } from './camera';
 import type { FlyToTarget, CameraState } from './camera';
-import { getCurrentLocation, isGeolocationSupported, watchLocation, clearWatch } from './location';
-import { devicePosition } from './devicePosition';
+import { isGeolocationSupported, devicePosition } from './location';
 import { createLocationPicker } from './pickLocation';
 import type { LocationPicker, PickedLocation } from './pickLocation';
 import { createEntityPicker } from './pickEntity';
@@ -94,22 +93,8 @@ export const camera = {
 export const location = {
   /** Whether the browser supports geolocation at all. Doesn't need a viewer. */
   isSupported: isGeolocationSupported,
-  /** The one shared watch of the device position (see devicePosition.ts). */
-  position: devicePosition,
-  /** One-shot request for the device's current position, as a plain { longitude, latitude } pair. */
-  async getCurrentPosition(): Promise<{ longitude: number; latitude: number }> {
-    const position = await getCurrentLocation();
-    return { longitude: position.longitude, latitude: position.latitude };
-  },
-  /** Follow the device's position. Calls `onUpdate` with every new fix; returns a function that stops watching. Does nothing (and returns a no-op) when geolocation is unsupported. */
-  watch(onUpdate: (position: { longitude: number; latitude: number }) => void): () => void {
-    if (!isGeolocationSupported()) return () => {};
-    const id = watchLocation(
-      (p) => onUpdate({ longitude: p.longitude, latitude: p.latitude }),
-      (e) => console.warn('Location watch:', e.message)
-    );
-    return () => clearWatch(id);
-  }
+  /** The one shared watch of the device position (see location.ts). */
+  position: devicePosition
 };
 
 /* -------------------------------------------------------------------------- */

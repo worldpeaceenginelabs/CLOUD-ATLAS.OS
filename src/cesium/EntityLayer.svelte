@@ -447,7 +447,6 @@
   let ownMarker: LiveMarker | null = null;
   let partnerMarker: LiveMarker | null = null;
   let ownPosition: { longitude: number; latitude: number } | null = null;
-  let stopWatching: (() => void) | null = null;
 
   /** Creates, moves or removes one marker so that it shows `state` (null: nothing to show). */
   function syncLiveMarker(current: LiveMarker | null, state: LiveMarkerOptions | null): LiveMarker | null {
@@ -474,14 +473,14 @@
   /** The ride is over and its picture is still on screen. */
   const isFrozen = (live: LiveRecord | null) => live?.status === 'ended' && !!live.share;
 
-  // Own position: watched only while the ride is matched; what was last seen stays for the frozen picture.
+  // Own position: from the one shared watch (held by the LIVE session); what was last seen stays for the frozen picture.
+  const devicePosition = location.position;
   $: if (globeReady) {
-    if (isMatched($appStore.live) && !stopWatching) {
-      stopWatching = location.watch((position) => (ownPosition = position));
-    } else if (!isMatched($appStore.live)) {
-      stopWatching?.();
-      stopWatching = null;
-      if (!isFrozen($appStore.live)) ownPosition = null;
+    const fix = $devicePosition.fix;
+    if (isMatched($appStore.live)) {
+      if (fix) ownPosition = { longitude: fix.lon, latitude: fix.lat };
+    } else if (!isFrozen($appStore.live)) {
+      ownPosition = null;
     }
   }
 
@@ -548,62 +547,114 @@
     }
   }
 
-  async function showUserLocation() {
+  const USER_DOT_IDS = ['Your Location!_outer', 'Your Location!_inner', 'Your Location!'];
+  let userDotShown = false;
+  let userDotPending = false;
+  let startFlightDone = false;
+
+  /** The position, once: the shared watch is held for as long as it takes to get the first fix. */
+  async function currentPosition(): Promise<{ longitude: number; latitude: number }> {
+    const release = devicePosition.retain();
     try {
-      const { longitude, latitude } = await location.getCurrentPosition();
+      const fix = await devicePosition.waitForFix();
+      return { longitude: fix.lon, latitude: fix.lat };
+    } finally {
+      release();
+    }
+  }
 
-      const position = Cesium.Cartesian3.fromDegrees(longitude, latitude);
+  function placeUserDot(longitude: number, latitude: number) {
+    removeUserDot();
+    const position = Cesium.Cartesian3.fromDegrees(longitude, latitude);
+    const startTime = performance.now();
 
-      const startTime = performance.now();
+    const outerPulse = new Cesium.CallbackProperty(() => {
+      const t = (performance.now() - startTime) / 1000;
+      return 22 + 4 * Math.sin((2 * Math.PI * t) / 4);
+    }, false);
 
-      const outerPulse = new Cesium.CallbackProperty(() => {
-        const t = (performance.now() - startTime) / 1000;
-        return 22 + 4 * Math.sin((2 * Math.PI * t) / 4);
-      }, false);
+    const innerPulse = new Cesium.CallbackProperty(() => {
+      const t = (performance.now() - startTime) / 1000 - 0.7;
+      return 13 + 3 * Math.sin((2 * Math.PI * t) / 4);
+    }, false);
 
-      const innerPulse = new Cesium.CallbackProperty(() => {
-        const t = (performance.now() - startTime) / 1000 - 0.7;
-        return 13 + 3 * Math.sin((2 * Math.PI * t) / 4);
-      }, false);
+    entity.add('Your Location!_outer', {
+      position,
+      point: {
+        pixelSize: outerPulse,
+        color: Cesium.Color.fromCssColorString('#4285F4').withAlpha(0.04),
+        outlineColor: Cesium.Color.fromCssColorString('#4285F4').withAlpha(0.7),
+        outlineWidth: 2,
+      },
+    });
 
-      entity.add('Your Location!_outer', {
-        position,
-        point: {
-          pixelSize: outerPulse,
-          color: Cesium.Color.fromCssColorString('#4285F4').withAlpha(0.04),
-          outlineColor: Cesium.Color.fromCssColorString('#4285F4').withAlpha(0.7),
-          outlineWidth: 2,
-        },
-      });
+    entity.add('Your Location!_inner', {
+      position,
+      point: {
+        pixelSize: innerPulse,
+        color: Cesium.Color.fromCssColorString('#FF6D00').withAlpha(0.04),
+        outlineColor: Cesium.Color.fromCssColorString('#FF6D00').withAlpha(0.7),
+        outlineWidth: 2,
+      },
+    });
 
-      entity.add('Your Location!_inner', {
-        position,
-        point: {
-          pixelSize: innerPulse,
-          color: Cesium.Color.fromCssColorString('#FF6D00').withAlpha(0.04),
-          outlineColor: Cesium.Color.fromCssColorString('#FF6D00').withAlpha(0.7),
-          outlineWidth: 2,
-        },
-      });
+    entity.add('Your Location!', {
+      position,
+      point: {
+        pixelSize: 4,
+        color: Cesium.Color.WHITE.withAlpha(0.85),
+      },
+    });
+    userDotShown = true;
+  }
 
-      entity.add('Your Location!', {
-        position,
-        point: {
-          pixelSize: 4,
-          color: Cesium.Color.WHITE.withAlpha(0.85),
-        },
-      });
+  function removeUserDot() {
+    for (const id of USER_DOT_IDS) entity.remove(id);
+    userDotShown = false;
+  }
 
-      await camera.flyTo(
-        {
-          longitude,
-          latitude,
-          height: 10000000,
-        },
-        { duration: 1.5 }
-      );
+  const flyToPosition = (longitude: number, latitude: number) =>
+    camera.flyTo({ longitude, latitude, height: 10000000 }, { duration: 1.5 });
+
+  /** The dot is there from the start until a LIVE session begins (submit/search) and again after it is closed. */
+  async function showUserLocation() {
+    if (userDotShown || userDotPending) return;
+    userDotPending = true;
+    try {
+      const { longitude, latitude } = await currentPosition();
+      if (!userDotWanted($appStore)) return;
+      placeUserDot(longitude, latitude);
+      if (!startFlightDone) {
+        startFlightDone = true;
+        await flyToPosition(longitude, latitude);
+      }
     } catch (error) {
       console.warn('[EntityLayer] User location unavailable:', error);
+    } finally {
+      userDotPending = false;
+    }
+  }
+
+  /** The "My location" button: reads the position afresh, moves the dot there and flies the camera to it. */
+  export async function locateMe() {
+    try {
+      const { longitude, latitude } = await currentPosition();
+      if (!userDotWanted($appStore)) return;
+      placeUserDot(longitude, latitude);
+      await flyToPosition(longitude, latitude);
+    } catch (error) {
+      console.warn('[EntityLayer] User location unavailable:', error);
+    }
+  }
+
+  // Not before the start has looked for a stored LIVE session: after a restart in the middle of a ride there is no dot and no flight.
+  const userDotWanted = (state: AppState) => state.liveRestored && !state.live && !state.liveElsewhere;
+
+  $: if (globeReady) {
+    if (userDotWanted($appStore)) void showUserLocation();
+    else if ($appStore.liveRestored) {
+      startFlightDone = true;
+      if (userDotShown) removeUserDot();
     }
   }
 
@@ -614,7 +665,6 @@
     syncMarkers($appStore);
 
     enableEntityPicking();
-    await showUserLocation();
   });
 
   onDestroy(() => {
@@ -635,8 +685,6 @@
     ownMarker = null;
     partnerMarker?.remove();
     partnerMarker = null;
-    stopWatching?.();
-    stopWatching = null;
   });
 </script>
 

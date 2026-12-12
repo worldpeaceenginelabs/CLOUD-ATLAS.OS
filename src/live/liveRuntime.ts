@@ -55,7 +55,7 @@ import {
   liveMessageExpiration,
 } from '../orchestrator/SharedValidationRules';
 import { appStore } from '../orchestrator/appStore';
-import { devicePosition } from '../cesium/devicePosition';
+import { devicePosition } from '../cesium/location';
 import {
   type IngestItem,
   type IngestResult,
@@ -239,10 +239,7 @@ export function createLiveRuntime(host: LiveHost) {
   /** A new ride from the menu. */
   async function start(role: 'requester' | 'provider', model: string, content: Record<string, any>): Promise<boolean> {
     const current = withCurrentPosition(content);
-    if (!current) {
-      fail('Your position is not available.');
-      return false;
-    }
+    if (!current) return false;
     return startLiveSession(role, model, current);
   }
 
@@ -286,7 +283,11 @@ export function createLiveRuntime(host: LiveHost) {
 
   /** At the start: first a session that was running, then what an earlier one still has to tell its partner. */
   async function restore() {
-    await restoreLiveSession();
+    try {
+      await restoreLiveSession();
+    } finally {
+      appStore.update((s) => ({ ...s, liveRestored: true }));
+    }
     liveOrders = await loadLiveOrders();
     void flushLiveOrders();
     if (liveState) syncLiveStore();
@@ -847,10 +848,7 @@ export function createLiveRuntime(host: LiveHost) {
     try {
       const { role, model } = s;
       const content = withCurrentPosition(s.content);
-      if (!content) {
-        fail('Your position is not available.');
-        return;
-      }
+      if (!content) return;
       if ((await requireNow()) === null) {
         fail(host.timeUnavailable);
         return;

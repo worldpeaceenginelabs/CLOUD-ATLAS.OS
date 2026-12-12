@@ -12,7 +12,7 @@ Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
     clearWatch() { cleared++; },
   },
 } });
-const { devicePosition } = await import('../src/cesium/devicePosition');
+const { devicePosition } = await import('../src/cesium/location');
 const fixAt = (latitude: number, longitude: number) => ok!({ coords: { latitude, longitude } });
 const denied = () => fail!({ code: 1, PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3, message: 'denied' });
 
