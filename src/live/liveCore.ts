@@ -1,5 +1,5 @@
 // What the two LIVE machines (liveRider.ts, liveDriver.ts) have in common:
-// the state, the inputs and actions, the deadlines and the outbox.
+// the state, the inputs and actions, and the deadlines.
 //
 // Time: a deadline is an ABSOLUTE point in time (unix seconds, as getNow()
 // returns them) that lives in the state. One timer in liveRuntime.ts only
@@ -7,22 +7,27 @@
 // `now` it is given. A timer that fires late (throttled, device asleep) or a
 // state that is loaded later therefore needs no special handling.
 //
-// Sending: a message of the running session (accept, rejection) goes into
-// `outbox` and is sent once. What has to arrive even when the session is
-// already gone (a cancel, a rider's broken handshake) leaves the machine as a
-// send ORDER, which liveRuntime.ts keeps until two relays confirmed it.
+// TWO THINGS ARE SENT, nothing else:
+//   - The CLAIM, public and replaceable: who I am looking for, and which state
+//     I am in. Whatever a side has to say before the match is in its claim, so
+//     there is only ever one newest answer and nothing can arrive "besides" it.
+//   - The POSITION, encrypted, between the two partners of a match only. It
+//     also ends a match (`cancel`, `done`, `failed`). What has to arrive even
+//     when the session is gone leaves the machine as a send ORDER, which
+//     liveRuntime.ts keeps until two relays confirmed it.
 //
-// THE HANDSHAKE (what rider and driver do, in this order). All of it has to
-// happen within 60 s counted from the accept's created_at:
-//   1. The driver says yes: an `accept` message with his offer and his match
-//      code. He waits.
-//   2. The rider takes the FIRST accept whose offer he can verify, rejects all
-//      others, publishes his claim as `matched` naming the driver, and shows
-//      "confirming".
-//   3. The driver sees that claim, shows the match and publishes his own
-//      `matched` claim naming the rider.
-//   4. The rider shows the match only when he sees the driver's claim. If he
-//      does not in time, he searches on and tells the driver (`failed`).
+// THE HANDSHAKE. All of it has to happen within 60 s counted from the accept:
+//   1. The driver says yes: his claim now carries an `accept` for this rider
+//      (encrypted, with his match code and the time). He is "confirming".
+//   2. The rider takes the FIRST accept he gets, publishes his claim as
+//      `matched` naming the driver, and is "confirming".
+//   3. The driver sees that claim, is matched and publishes his own `matched`
+//      claim naming the rider.
+//   4. The rider is matched only when he sees that claim.
+// While confirming, each side listens to the partner's claims only. It fails
+// when the partner is silent or the 60 s are over; whoever goes back to
+// searching takes a new claim id, so that nothing said about the old attempt
+// can be taken for the new one.
 //
 // THE END. Whoever ends is over at once, without waiting for the network. All
 // the session collected is destroyed; what is left is a frozen picture of the
@@ -33,13 +38,10 @@ import { cells3x3, cells5x5, cellsInParent, encode } from '../orchestrator/geoha
 import {
   LIVE_ANYPAY_IDS,
   LIVE_VEHICLE_IDS,
-  LIVE_MESSAGES,
   LIVE_PILLS,
   liveExpiration,
   liveMatchValues,
-  type LiveAbortKind,
-  type LiveDmMessage,
-  type LiveMessageType,
+  type LiveAccept,
   type LivePositionMessage,
 } from '../orchestrator/SharedValidationRules';
 import { categoryIdsOf } from '../orchestrator/listingView';
@@ -53,15 +55,11 @@ import {
   LIVE_POSITION_RETRY_SECS,
   LIVE_POSITION_INTERVAL_SECS,
   LIVE_HANDSHAKE_SECS,
+  liveTimings,
 } from './liveTimings';
 
 export const LIVE_MAX_EXPAND_LEVEL = 3;
 export const LIVE_G6_PRECISION = 6;
-/** Accepts a rider keeps while their offers are being looked up. */
-export const LIVE_PENDING_MAX = 8;
-/** Accept events a rider remembers having dealt with. */
-export const LIVE_HANDLED_MAX = 200;
-
 export type LiveStatus = 'searching' | 'confirming' | 'matched' | 'ended' | 'expired' | 'cancelled';
 
 /** Why a session is where it is, when that is worth telling. The view turns the code into a text. */
@@ -95,29 +93,13 @@ export interface LiveCandidate {
   expiresAt: number;
 }
 
-/** A message of the running session that is to be sent, or is being sent. */
-export interface OutboxEntry {
-  id: string;
-  type: LiveMessageType;
-  to: string;
-  requestId: string;
-  /** The d tag of the driver's offer the message is about. */
-  offerId: string;
-  /** For `abort` and `failed`. */
-  kind?: LiveAbortKind;
-  /** For `accept`. */
-  code?: string;
-  createdAt: number;
-  expiresAt: number;
-}
-
-/** Something that has to reach the other side although the session that says it may be gone: kept until two relays confirmed it. */
+/** Something that has to reach the partner although the session that says it may be gone: kept until two relays confirmed it. */
 export interface LiveOrder {
+  /** `failed`: the handshake did not stand on the rider's side, although he has published `matched`. */
   kind: 'cancel' | 'failed';
   to: string;
+  /** The rider's claim id of this match. */
   requestId: string;
-  offerId: string;
-  abortKind?: LiveAbortKind;
 }
 
 export interface Deadlines {
@@ -127,12 +109,12 @@ export interface Deadlines {
   expandAt?: number;
   /** The search has run out of areas: without a match the session ends. */
   graceAt?: number;
-  /** Rider: the handshake with one driver has taken too long. */
-  attemptAt?: number;
-  /** Rider: `matched` is published once more. */
+  /** The handshake window is over. */
+  windowAt?: number;
+  /** The partner has been silent too long during the handshake. */
+  silenceAt?: number;
+  /** A `matched` claim is published once more. */
   matchRetryAt?: number;
-  /** Driver: the rider did not take the accept in time. */
-  acceptAt?: number;
   /** After a match: the own position (and quick reply) is sent. */
   positionAt?: number;
   /** The search area around an earlier position is dropped. */
@@ -160,52 +142,22 @@ export interface ShareState {
   lastPartnerAt: number;
 }
 
-/** The latest claim of a driver as a rider has seen it. */
-export interface KnownOffer {
-  offerId: string;
-  expiresAt: number;
-  status: string;
-}
-
-/** An accept message waiting for its turn at the rider. */
-export interface AcceptEntry {
-  sender: string;
-  offerId: string;
-  eventId: string;
-  /** When the accept was created (the sender's time). */
-  createdAt: number;
-  /** The accept message itself expires then. */
-  expiresAt: number;
-  /** Set while the rider waits to learn about the sender's offer: until then. */
-  checkUntil?: number;
-  /** The driver's match code. */
-  code: string;
-}
-
 /** The handshake a rider is in, or has been in last. */
 export interface RiderAttempt {
-  n: number;
   driver: string;
+  /** The claim id of the driver's offer. */
   offerId: string;
-  /** `created_at` of the driver's accept that started this attempt: whatever was created before belongs to an earlier one. */
-  since: number;
   /** The driver's match code. */
   code: string;
-}
-
-/** The accept a driver is waiting to have confirmed. */
-export interface DriverAccepting {
-  n: number;
-  rider: string;
-  requestId: string;
-  /** `created_at` of the accept: only what was created from then on belongs to this handshake. */
-  since: number;
 }
 
 interface LiveBase {
   ownPubkey: string;
   model: string;
+  /** The session. */
   dTag: string;
+  /** How often this session went back to searching; see claimIdOf. */
+  claimNo: number;
   content: Record<string, any>;
   location: { latitude: number; longitude: number };
   geohash: string;
@@ -217,6 +169,11 @@ interface LiveBase {
   peerPubkey?: string;
   /** Authors of counterpart claims seen so far (only grows). */
   seen: string[];
+  /**
+   * created_at of the newest claim taken from each counterpart. Relays hand over old and new claims in any order
+   * (also of different claim ids); an older one must never undo what a newer one said.
+   */
+  newest: Record<string, number>;
   notice: LiveNoticeCode | null;
   endReason: LiveEndReason | null;
   /** The end of the handshake window, from the accept on. */
@@ -225,21 +182,11 @@ interface LiveBase {
   oldCells: { geohash: string; until: number }[];
   /** Positions and quick replies; set from the match on. */
   share: ShareState | null;
-  /** Number of the last handshake attempt (rider: confirming a driver; driver: waiting for a rider). */
-  attemptSeq: number;
   deadlines: Deadlines;
-  outbox: OutboxEntry[];
-  outboxSeq: number;
 }
 
 export interface RiderState extends LiveBase {
   role: 'requester';
-  /** The latest claim of every driver seen, by pubkey. */
-  offers: Record<string, KnownOffer>;
-  /** Accepts whose offer is still being looked up. Not a waiting line: the first one that is verified is taken. */
-  pending: AcceptEntry[];
-  /** Ids of the accept events dealt with. */
-  handled: string[];
   attempt: RiderAttempt | null;
 }
 
@@ -249,33 +196,30 @@ export interface DriverState extends LiveBase {
   matchCode: string;
   candidateQueue: LiveCandidate[];
   currentOffer: LiveCandidate | null;
-  awaitingConfirmation: boolean;
-  accepting: DriverAccepting | null;
-  /** `pubkey/dTag` of the requests this driver rejected: not shown again. */
+  /** When the driver accepted the current offer; set while confirming. */
+  acceptedAt?: number;
+  /** Riders this driver does not want to see again in this session: rejected, or no answer to the accept in time. */
   declined: string[];
-  /** `pubkey/dTag` of the riders who got a neutral abort already. */
-  abortsSent: string[];
 }
 
 export type LiveState = RiderState | DriverState;
 
-export type ClaimPurpose = 'start' | 'heartbeat' | 'match' | 'confirm' | 'revert';
+export type ClaimPurpose = 'start' | 'heartbeat' | 'accept' | 'match' | 'confirm' | 'revert';
 
 export type LiveInput =
-  | { type: 'claimResult'; purpose: ClaimPurpose; ok: boolean; expiresAt: number; attempt?: number }
+  | { type: 'claimResult'; purpose: ClaimPurpose; ok: boolean; expiresAt: number; claimNo: number }
   /** Time has passed: the machine looks at its deadlines. */
   | { type: 'tick' }
   /** A tick was due, but there is no validated time. */
   | { type: 'clockLost' }
-  | { type: 'counterpartClaim'; pubkey: string; requestId: string | undefined; content: string; createdAt: number; expiresAt: number }
-  | { type: 'dm'; sender: string; eventId: string; createdAt: number; expiresAt: number; message: LiveDmMessage }
-  /** The other side has ended the match. */
-  | { type: 'partnerEnd'; sender: string; matchId: string; end: 'cancel' | 'done' }
+  /** `requestId`: the claim id. `accept`: what a driver's claim says to this rider only. */
+  | { type: 'counterpartClaim'; pubkey: string; requestId: string; content: string; createdAt: number; expiresAt: number; accept?: LiveAccept }
+  /** The other side has ended the match, or (`failed`) never had it. */
+  | { type: 'partnerEnd'; sender: string; matchId: string; end: 'cancel' | 'done' | 'failed' }
   /** The driver's own position, read again before a renewal of his claim. */
   | { type: 'moved'; lat: number; lon: number }
   | { type: 'userAccept' }
   | { type: 'userReject' }
-  | { type: 'sendResult'; id: string; ok: boolean }
   | { type: 'cancel' }
   | { type: 'dismiss' }
   /** After a match: the person cancels the ride, or confirms the match code (done). */
@@ -290,21 +234,15 @@ export type LiveInput =
 export type LiveAction =
   | { type: 'syncStore' }
   /** The executor builds body and tags from the CURRENT state after its own await (claimBody / claimTags). */
-  | { type: 'publishClaim'; purpose: ClaimPurpose; attempt?: number }
+  | { type: 'publishClaim'; purpose: ClaimPurpose }
   /** The last claim of a session that is going away: body and tags are complete, no state is read. */
-  | { type: 'publishFinal'; dTag: string; tags: string[][]; body: string }
-  /** A rejection sent for a session that is going away. */
-  | { type: 'sendFinal'; to: string; requestId: string; offerId: string; kind: LiveAbortKind }
+  | { type: 'publishFinal'; claimId: string; tags: string[][]; body: string }
   /** Keep and send until two relays confirmed it. */
   | { type: 'order'; order: LiveOrder }
   /** "The ride is done": the position event that says so, sent once. */
   | { type: 'sendEnd'; end: 'done'; to: string; requestId: string }
   /** Send the own position and quick reply; the executor reads the device position and builds the message from the state, then reports back with `positionResult`. */
   | { type: 'sendPosition' }
-  /** Ask the relays for this driver's offer; the answer comes back as a `counterpartClaim`. */
-  | { type: 'fetchOffer'; pubkey: string; offerId: string }
-  /** Send this outbox entry and report back with `sendResult`. */
-  | { type: 'send'; entry: OutboxEntry }
   /** The session is over: everything it holds outside this state goes (subscriptions, storage, caches, locks). */
   | { type: 'destroy' }
   /** The picture of the session that is over is closed. */
@@ -324,6 +262,9 @@ export const ownTagOf = (s: Pick<LiveState, 'role' | 'model'>): string =>
   `${s.role === 'requester' ? 'need' : 'offer'}-${s.model}`;
 
 // What the relays are asked for follows from the state alone.
+
+/** The d tag of the own claim: the session, and after a failed handshake a new one each time. */
+export const claimIdOf = (s: Pick<LiveState, 'dTag' | 'claimNo'>): string => (s.claimNo === 0 ? s.dTag : `${s.dTag}.${s.claimNo}`);
 
 /** The categories of a claim or request. */
 export const categoriesOf = (content: Record<string, any>): string[] => categoryIdsOf(content);
@@ -357,21 +298,31 @@ export function searchCells(s: LiveState): string[] {
   return [...cells];
 }
 
-/** The one person whose claim matters during a handshake, wherever he is. */
+/** During a handshake: the one person whose claims matter, wherever he is. */
 export function watchedPeer(s: LiveState): string | null {
-  if (s.role === 'requester') return s.status === 'confirming' ? (s.attempt?.driver ?? null) : null;
-  return s.status === 'searching' ? (s.accepting?.rider ?? null) : null;
+  return s.status === 'confirming' ? (s.peerPubkey ?? null) : null;
 }
 
-/** The body of the own claim. `confirming` is published as `matched`: that is what tells the driver. */
-export function claimBody(s: LiveState): string {
-  const status = s.status === 'confirming' ? 'matched' : s.status;
+/** What the driver's claim says to the rider he accepts, before it is encrypted for him. */
+export function acceptOf(s: LiveState): { to: string; body: LiveAccept } | null {
+  if (s.role !== 'provider' || s.status !== 'confirming' || !s.currentOffer || s.acceptedAt === undefined) return null;
+  // The time of the accept, not of the claim: the claim is renewed, the window must not start again.
+  return { to: s.currentOffer.pubkey, body: { requestId: s.currentOffer.requestId, code: s.matchCode, since: s.acceptedAt } };
+}
+
+/**
+ * The body of the own claim; `accept` is acceptOf() encrypted. A confirming rider publishes `matched` (that is what
+ * tells the driver); a confirming driver is still `searching` for everybody else.
+ */
+export function claimBody(s: LiveState, accept?: string): string {
+  const status = s.status !== 'confirming' ? s.status : s.role === 'requester' ? 'matched' : 'searching';
   return JSON.stringify({
     ...s.content,
     status,
     winnerPubkey: status === 'matched' ? (s.peerPubkey ?? null) : null,
     winnerOfferId: s.role === 'requester' && status === 'matched' ? (s.attempt?.offerId ?? null) : null,
     winnerRequestId: s.role === 'provider' && status === 'matched' ? (s.currentOffer?.requestId ?? null) : null,
+    accept,
   });
 }
 
@@ -381,7 +332,7 @@ export function claimBody(s: LiveState): string {
  * there is nothing to publish.
  */
 export function claimExpiry(s: LiveState, createdAt: number): number | null {
-  if (s.status !== 'matched' && s.status !== 'confirming') return liveExpiration(createdAt);
+  if (s.status !== 'matched' && !(s.status === 'confirming' && s.role === 'requester')) return liveExpiration(createdAt);
   const until = Math.min(s.handshakeUntil ?? 0, createdAt + LIVE_HANDSHAKE_SECS);
   return until > createdAt ? until : null;
 }
@@ -395,7 +346,9 @@ function filterTags(s: LiveState): string[][] {
 }
 
 export function claimTags(s: LiveState, expiresAt: number): string[][] {
-  return [...filterTags(s), ['expiration', String(expiresAt)]];
+  // The p tag: the rider finds the accept even if the driver is outside the area he searches.
+  const accept = acceptOf(s);
+  return [...filterTags(s), ...(accept ? [['p', accept.to]] : []), ['expiration', String(expiresAt)]];
 }
 
 export function toLiveRecord(s: LiveState): LiveRecord {
@@ -410,7 +363,6 @@ export function toLiveRecord(s: LiveState): LiveRecord {
     content: s.content,
     // Driver-only: a requester never has a current offer.
     offer: s.role === 'provider' && s.currentOffer ? { requestId: s.currentOffer.requestId, content: s.currentOffer.content } : null,
-    awaitingConfirmation: s.role === 'provider' ? s.awaitingConfirmation : false,
     matchCode: s.status !== 'matched' ? null : s.role === 'provider' ? s.matchCode : (s.attempt?.code ?? null),
     notice: s.notice,
     endReason: s.endReason,
@@ -429,16 +381,10 @@ export function toLiveRecord(s: LiveState): LiveRecord {
 export function nextDeadline(s: LiveState): number | null {
   const d = s.deadlines;
   const times: number[] = [];
-  for (const t of [d.heartbeatAt, d.expandAt, d.graceAt, d.attemptAt, d.matchRetryAt, d.acceptAt, d.positionAt, d.cellsAt]) {
+  for (const t of [d.heartbeatAt, d.expandAt, d.graceAt, d.windowAt, d.silenceAt, d.matchRetryAt, d.positionAt, d.cellsAt]) {
     if (t !== undefined) times.push(t);
   }
-  for (const e of s.outbox) times.push(e.expiresAt);
-  if (s.role === 'requester') {
-    for (const e of s.pending) {
-      times.push(e.expiresAt);
-      if (e.checkUntil !== undefined) times.push(e.checkUntil);
-    }
-  } else if (s.status === 'searching') {
+  if (s.role === 'provider' && s.status === 'searching') {
     // A request without a heartbeat disappears.
     for (const c of [s.currentOffer, ...s.candidateQueue]) if (c) times.push(c.expiresAt);
   }
@@ -458,7 +404,7 @@ export function heartbeatAt(expiresAt: number, now: number): number {
  * is what the frozen picture shows. The own claim is withdrawn.
  */
 export function endSession(state: LiveState, finalStatus: 'ended' | 'expired' | 'cancelled', endReason: LiveEndReason | null = null): LiveStep {
-  const common = { status: finalStatus, deadlines: {}, outbox: [], oldCells: [], seen: [], notice: null, endReason, handshakeUntil: undefined };
+  const common = { status: finalStatus, deadlines: {}, oldCells: [], seen: [], newest: {}, notice: null, endReason, handshakeUntil: undefined };
   const next: LiveState =
     state.role === 'provider'
       ? {
@@ -466,13 +412,11 @@ export function endSession(state: LiveState, finalStatus: 'ended' | 'expired' | 
           ...common,
           candidateQueue: [],
           declined: [],
-          abortsSent: [],
-          awaitingConfirmation: false,
-          accepting: null,
+          acceptedAt: undefined,
           // The matched ride stays on the picture.
           currentOffer: state.status === 'matched' ? state.currentOffer : null,
         }
-      : { ...state, ...common, offers: {}, pending: [], handled: [] };
+      : { ...state, ...common };
 
   return { state: next, actions: [finalClaim(state), { type: 'destroy' }, { type: 'syncStore' }] };
 }
@@ -481,29 +425,21 @@ export function endSession(state: LiveState, finalStatus: 'ended' | 'expired' | 
 export function finalClaim(state: LiveState): LiveAction {
   return {
     type: 'publishFinal',
-    dTag: state.dTag,
+    claimId: claimIdOf(state),
     tags: filterTags(state),
     body: JSON.stringify({ ...state.content, status: 'cancelled', winnerPubkey: null, winnerOfferId: null, winnerRequestId: null }),
   };
 }
 
-/** Puts a message into the outbox and sends it. Each message is sent once. */
-export function queueMessage(
-  state: LiveState,
-  message: { type: LiveMessageType; to: string; requestId: string; offerId: string; kind?: LiveAbortKind; code?: string },
-  now: number,
-): { state: LiveState; action: LiveAction } {
-  const entry: OutboxEntry = {
-    id: `m${state.outboxSeq}`,
-    ...message,
-    createdAt: now,
-    expiresAt: now + LIVE_MESSAGES[message.type].lifetimeSecs,
-  };
+/** The state with this claim noted as the newest of its author, or null if a newer one (or this one) was taken already. */
+export function takeClaim<S extends LiveState>(state: S, input: { pubkey: string; createdAt: number }): S | null {
+  if (input.createdAt <= (state.newest[input.pubkey] ?? 0)) return null;
+  return { ...state, newest: { ...state.newest, [input.pubkey]: input.createdAt } };
+}
 
-  return {
-    state: { ...state, outbox: [...state.outbox, entry], outboxSeq: state.outboxSeq + 1 },
-    action: { type: 'send', entry },
-  };
+/** The partner was heard: the silence is counted from now. */
+export function heardPartner<S extends LiveState>(state: S, now: number): S {
+  return { ...state, deadlines: { ...state.deadlines, silenceAt: now + liveTimings.silenceSecs } };
 }
 
 /** A counterpart claim was seen: the first one makes the search area grow more slowly. */
@@ -553,35 +489,26 @@ function expand(state: LiveState, now: number): LiveState {
   return { ...state, expandLevel: level, deadlines };
 }
 
-/** What a machine does beyond the common rules. */
-export interface LiveHooks {
-  /** A message could not be delivered. */
-  gaveUp(state: LiveState, entry: OutboxEntry): LiveStep;
-  /** The role's own deadlines. Runs after the common ones, on the state they left. */
-  tick(state: LiveState, now: number): LiveStep;
-}
+/** The role's own deadlines. Runs after the common ones, on the state they left. */
+export type LiveTick = (state: LiveState, now: number) => LiveStep;
 
-function withEntryGone(state: LiveState, id: string): LiveState {
-  return { ...state, outbox: state.outbox.filter((e) => e.id !== id) };
-}
+/** A driver's claim carries his accept, so it is renewed during the handshake as well. */
+const renewsClaim = (s: LiveState): boolean => s.status === 'searching' || (s.status === 'confirming' && s.role === 'provider');
 
-function onTick(state: LiveState, now: number, hooks: LiveHooks): LiveStep {
+function onTick(state: LiveState, now: number, tick: LiveTick): LiveStep {
   let s = state;
   const actions: LiveAction[] = [];
+
+  if (renewsClaim(s) && s.deadlines.heartbeatAt !== undefined && s.deadlines.heartbeatAt <= now) {
+    // Cleared until the claim has been answered: a slow publish must not trigger a second one.
+    s = { ...s, deadlines: { ...s.deadlines, heartbeatAt: undefined } };
+    actions.push({ type: 'publishClaim', purpose: 'heartbeat' });
+  }
 
   if (s.status === 'searching') {
     const d = s.deadlines;
 
-    // With pending accepts nothing expires: one of them may be about to start a handshake.
-    if (d.graceAt !== undefined && d.graceAt <= now && !(s.role === 'requester' && s.pending.length > 0) && !(s.role === 'provider' && s.accepting)) {
-      return endSession(s, 'expired', 'no_one_nearby');
-    }
-
-    if (d.heartbeatAt !== undefined && d.heartbeatAt <= now) {
-      // Cleared until the claim has been answered: a slow publish must not trigger a second one.
-      s = { ...s, deadlines: { ...s.deadlines, heartbeatAt: undefined } };
-      actions.push({ type: 'publishClaim', purpose: 'heartbeat' });
-    }
+    if (d.graceAt !== undefined && d.graceAt <= now) return endSession(s, 'expired', 'no_one_nearby');
 
     if (d.expandAt !== undefined && d.expandAt <= now && s.expandLevel < LIVE_MAX_EXPAND_LEVEL) s = expand(s, now);
 
@@ -592,28 +519,21 @@ function onTick(state: LiveState, now: number, hooks: LiveHooks): LiveStep {
     }
   }
 
-  if (s.status === 'matched') {
-    if (s.share && s.deadlines.positionAt !== undefined && s.deadlines.positionAt <= now) {
-      // Cleared until the send has reported back: one send at a time.
-      s = { ...s, deadlines: { ...s.deadlines, positionAt: undefined } };
-      actions.push({ type: 'sendPosition' });
-    }
-    // Driver: the confirming claim that did not get through is published again.
-    if (s.deadlines.matchRetryAt !== undefined && s.deadlines.matchRetryAt <= now) {
-      s = { ...s, deadlines: { ...s.deadlines, matchRetryAt: undefined } };
-      if (s.handshakeUntil !== undefined && now < s.handshakeUntil) actions.push({ type: 'publishClaim', purpose: 'confirm' });
+  if (s.status === 'matched' && s.share && s.deadlines.positionAt !== undefined && s.deadlines.positionAt <= now) {
+    // Cleared until the send has reported back: one send at a time.
+    s = { ...s, deadlines: { ...s.deadlines, positionAt: undefined } };
+    actions.push({ type: 'sendPosition' });
+  }
+
+  // A `matched` claim that did not get through is published again: the rider's while confirming, the driver's once matched.
+  if (s.deadlines.matchRetryAt !== undefined && s.deadlines.matchRetryAt <= now) {
+    s = { ...s, deadlines: { ...s.deadlines, matchRetryAt: undefined } };
+    if (s.handshakeUntil !== undefined && now < s.handshakeUntil) {
+      actions.push({ type: 'publishClaim', purpose: s.role === 'requester' ? 'match' : 'confirm' });
     }
   }
 
-  for (const entry of s.outbox) {
-    if (entry.expiresAt <= now) {
-      const gone = hooks.gaveUp(withEntryGone(s, entry.id), entry);
-      s = gone.state;
-      actions.push(...gone.actions);
-    }
-  }
-
-  const own = hooks.tick(s, now);
+  const own = tick(s, now);
   return { state: own.state, actions: [...actions, ...own.actions] };
 }
 
@@ -635,12 +555,12 @@ function onMoved(state: LiveState, input: Extract<LiveInput, { type: 'moved' }>,
 
 // ─── after the match ───────────────────────────────────────────────────
 
-/** The other side of the match: who, and what the messages about this match name. */
-export function partnerOf(state: LiveState): { pubkey: string; requestId: string; offerId: string } | null {
+/** The other side of the match: who, and the id of the match (the rider's claim id). */
+export function partnerOf(state: LiveState): { pubkey: string; requestId: string } | null {
   if (state.role === 'requester') {
-    return state.attempt ? { pubkey: state.attempt.driver, requestId: state.dTag, offerId: state.attempt.offerId } : null;
+    return state.attempt ? { pubkey: state.attempt.driver, requestId: claimIdOf(state) } : null;
   }
-  return state.currentOffer ? { pubkey: state.currentOffer.pubkey, requestId: state.currentOffer.requestId, offerId: state.dTag } : null;
+  return state.currentOffer ? { pubkey: state.currentOffer.pubkey, requestId: state.currentOffer.requestId } : null;
 }
 
 /**
@@ -653,7 +573,7 @@ function onUserEnd(state: LiveState, kind: 'abort' | 'done'): LiveStep {
 
   const tell: LiveAction =
     kind === 'abort'
-      ? { type: 'order', order: { kind: 'cancel', to: partner.pubkey, requestId: partner.requestId, offerId: partner.offerId } }
+      ? { type: 'order', order: { kind: 'cancel', to: partner.pubkey, requestId: partner.requestId } }
       : { type: 'sendEnd', end: 'done', to: partner.pubkey, requestId: partner.requestId };
 
   const ended = endSession(state, 'ended', kind === 'done' ? 'self_done' : 'self_aborted');
@@ -661,27 +581,39 @@ function onUserEnd(state: LiveState, kind: 'abort' | 'done'): LiveStep {
 }
 
 /** The other side has ended the match. Nothing is sent back. */
-function onPartnerEnd(state: LiveState, input: Extract<LiveInput, { type: 'partnerEnd' }>): LiveStep {
+function onPartnerEnd(state: LiveState, input: Extract<LiveInput, { type: 'partnerEnd' }>, now: number): LiveStep {
   const partner = partnerOf(state);
   if (state.status !== 'matched' || !partner || input.sender !== partner.pubkey || input.matchId !== partner.requestId) return none(state);
 
+  if (input.end === 'failed') {
+    // Only a rider says this: the match the driver shows never stood on the other side.
+    return state.role === 'provider' ? backToSearching(state, 'handshake_failed', now) : none(state);
+  }
   return endSession(state, 'ended', input.end === 'done' ? 'partner_done' : 'partner_aborted');
 }
 
-/** The handshake did not hold on one side: whoever believed in the match searches on. */
+/**
+ * The handshake did not hold: the search goes on under a new claim id. A driver moves on to the next rider who is
+ * still there.
+ */
 export function backToSearching(state: LiveState, notice: LiveNoticeCode, now: number): LiveStep {
+  const cellsAt = state.oldCells.length ? Math.min(...state.oldCells.map((c) => c.until)) : undefined;
   const base = {
     status: 'searching' as const,
+    claimNo: state.claimNo + 1,
     peerPubkey: undefined,
     share: null,
     handshakeUntil: undefined,
     notice,
-    deadlines: {},
+    deadlines: { cellsAt },
   };
-  let s: LiveState =
-    state.role === 'requester'
-      ? { ...state, ...base, attempt: null }
-      : { ...state, ...base, currentOffer: null, awaitingConfirmation: false, accepting: null };
+  let s: LiveState;
+  if (state.role === 'requester') {
+    s = { ...state, ...base, attempt: null };
+  } else {
+    const [next, ...rest] = state.candidateQueue.filter((c) => c.expiresAt > now);
+    s = { ...state, ...base, currentOffer: next ?? null, candidateQueue: rest, acceptedAt: undefined };
+  }
   s = resumeSearch(s, now);
   return { state: s, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'revert' }] };
 }
@@ -749,7 +681,7 @@ function onPositionResult(state: LiveState, input: Extract<LiveInput, { type: 'p
 }
 
 /** Everything the two machines handle in the same way. */
-export function stepShared(state: LiveState, input: LiveInput, now: number, hooks: LiveHooks): LiveStep {
+export function stepShared(state: LiveState, input: LiveInput, now: number, tick: LiveTick): LiveStep {
   // What is over stays as it is; it can only be closed.
   if (state.status === 'ended' || state.status === 'expired' || state.status === 'cancelled') {
     return input.type === 'dismiss' ? { state, actions: [{ type: 'discard' }] } : none(state);
@@ -757,45 +689,41 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
 
   switch (input.type) {
     case 'claimResult': {
+      // About a claim of an earlier attempt.
+      if (input.claimNo !== state.claimNo) return none(state);
+
       if (!input.ok) {
         // No claim at all: the search never started.
         if (input.purpose === 'start') return endSession(state, 'expired', 'connection_lost');
-        // A renewal that failed is tried again; the search itself ends at its own deadline.
-        if (state.status === 'searching') {
+        // A renewal that failed is tried again; search and handshake end at their own deadlines.
+        if (renewsClaim(state)) {
           return { state: { ...state, deadlines: { ...state.deadlines, heartbeatAt: now + LIVE_HEARTBEAT_RETRY_SECS } }, actions: [] };
         }
-        if (state.status === 'matched' && input.purpose === 'confirm') {
+        if (state.status === 'confirming' || input.purpose === 'confirm') {
           return { state: { ...state, deadlines: { ...state.deadlines, matchRetryAt: now + LIVE_MATCH_RETRY_SECS } }, actions: [] };
         }
         return none(state);
       }
 
-      if (state.status !== 'searching') return none(state);
-      const deadlines: Deadlines = { ...state.deadlines, heartbeatAt: heartbeatAt(input.expiresAt, now) };
+      let s = state;
+      const actions: LiveAction[] = [];
 
       if (input.purpose === 'start') {
-        deadlines.expandAt = now + LIVE_EXPAND_EMPTY_INTERVAL_SECS;
-        return {
-          state: { ...state, expiresAt: input.expiresAt, expandEverySecs: LIVE_EXPAND_EMPTY_INTERVAL_SECS, deadlines },
-          actions: [{ type: 'syncStore' }],
-        };
+        s = { ...s, expiresAt: input.expiresAt, expandEverySecs: LIVE_EXPAND_EMPTY_INTERVAL_SECS };
+        if (s.status === 'searching') s = { ...s, deadlines: { ...s.deadlines, expandAt: now + LIVE_EXPAND_EMPTY_INTERVAL_SECS } };
+        actions.push({ type: 'syncStore' });
       }
-      return { state: { ...state, expiresAt: input.expiresAt, deadlines }, actions: [] };
+      if (renewsClaim(s)) s = { ...s, expiresAt: input.expiresAt, deadlines: { ...s.deadlines, heartbeatAt: heartbeatAt(input.expiresAt, now) } };
+
+      return { state: s, actions };
     }
 
     case 'tick':
-      return onTick(state, now, hooks);
+      return onTick(state, now, tick);
 
     case 'clockLost':
       // Without a validated time nothing can be published or judged; liveRuntime.ts asks again shortly.
       return none(state);
-
-    case 'sendResult': {
-      const entry = state.outbox.find((e) => e.id === input.id);
-      if (!entry) return none(state);
-      const gone = withEntryGone(state, entry.id);
-      return input.ok ? { state: gone, actions: [] } : hooks.gaveUp(gone, entry);
-    }
 
     case 'moved':
       return onMoved(state, input, now);
@@ -804,7 +732,7 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, hook
       return onUserEnd(state, input.kind);
 
     case 'partnerEnd':
-      return onPartnerEnd(state, input);
+      return onPartnerEnd(state, input, now);
 
     case 'userPill':
       return onUserPill(state, input.id, now);
@@ -833,7 +761,7 @@ export function restoreLive(state: LiveState, now: number): LiveStep {
     return { state, actions: [{ type: 'destroy' }, { type: 'discard' }] };
   }
 
-  const actions: LiveAction[] = [{ type: 'syncStore' }, ...state.outbox.map((entry): LiveAction => ({ type: 'send', entry }))];
+  const actions: LiveAction[] = [{ type: 'syncStore' }];
   let s = state;
 
   if (s.status === 'searching') {
@@ -843,9 +771,10 @@ export function restoreLive(state: LiveState, now: number): LiveStep {
     if (s.role === 'provider' && s.handshakeUntil !== undefined && now < s.handshakeUntil) {
       s = { ...s, deadlines: { ...s.deadlines, matchRetryAt: now } };
     }
-  } else if (s.status === 'confirming') {
-    // The rider's attempt goes on: `matched` is published again at once.
-    s = { ...s, deadlines: { ...s.deadlines, matchRetryAt: now } };
+  } else {
+    // The handshake goes on: the own claim is published again at once, and the partner gets time to be heard.
+    s = heardPartner(s, now);
+    s = { ...s, deadlines: { ...s.deadlines, ...(s.role === 'requester' ? { matchRetryAt: now } : { heartbeatAt: now }) } };
   }
   return { state: s, actions };
 }

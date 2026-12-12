@@ -240,7 +240,7 @@ export function liveView(record: LiveRecord, now = 0): LiveView | null {
   if (record.role === 'provider' && record.status === 'matched') {
     return { ...view, reminder: 'Keep the app open to share your position.' };
   }
-  if (record.role === 'provider' && record.status === 'searching') {
+  if (record.role === 'provider' && (record.status === 'searching' || record.status === 'confirming')) {
     // The driver's position is what the search and the rider's map live from.
     return { ...view, reminder: 'Keep the app open — your position is only shared while it is.' };
   }
@@ -299,10 +299,6 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
         };
       }
 
-      if (record.awaitingConfirmation) {
-        return { ...EMPTY, title: 'Offering Rides', indicator: { tone: 'busy', text: 'Confirming with rider…' }, buttons: [CANCEL('Stop Offering')] };
-      }
-
       const details: LiveView['details'] = [];
       if (carrying) details.push({ label: 'Carrying', value: carrying });
       const wanted = vehiclesLabel(record.offer.content);
@@ -322,6 +318,9 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
         ],
       };
     }
+
+    case 'confirming':
+      return { ...EMPTY, title: 'Offering Rides', indicator: { tone: 'busy', text: 'Confirming with rider…' }, buttons: [CANCEL('Stop Offering')] };
 
     case 'matched':
       return { ...matchView(record, now), ...matchedControls(record) };

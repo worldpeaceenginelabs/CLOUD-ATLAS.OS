@@ -79,12 +79,6 @@
     deviceTimeZone,
     type ListingModelPolicy,
   } from './orchestrator/SharedValidationRules';
-import {
-  LIVE_END_TTL_SECS,
-  LIVE_TTL_SECS,
-  LIVE_DM_TTL_SECS,
-  LIVE_POSITION_TTL_SECS,
-} from './live/liveTimings';
   import { getNow } from './orchestrator/TimeSync';
   import { getKeypair, parseSecretKey, saveSecretKey } from './orchestrator/keyManager';
   import {
@@ -470,10 +464,6 @@ import {
         hooks.live?.(result);
         return;
 
-      case 'message':
-        hooks.message?.(result);
-        return;
-
       case 'position':
         hooks.position?.(result);
         return;
@@ -840,7 +830,6 @@ import {
     requireNow,
     nowSecs,
     ingestRaw,
-    fromQuery,
     forgetSeen: (ids) => pipeline.forget(ids),
     fail: setError,
     timeUnavailable: TIME_UNAVAILABLE,

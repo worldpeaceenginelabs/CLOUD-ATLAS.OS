@@ -1,6 +1,6 @@
 /**
  * ReceiveVerifyApply.ts — The one path every incoming event takes, whatever
- * its kind (listing, mission, tombstone, LIVE claim, LIVE message), whichever
+ * its kind (listing, mission, tombstone, LIVE claim, LIVE position), whichever
  * of the relays delivered it, whether a subscription, a query, a deep link
  * or the read-back of a publish brought it, and whether it is our own or
  * someone else's. There is no second route and no bypass for our own
@@ -70,7 +70,6 @@ import {
 } from './appDb';
 import type { ListingRecord, MissionLocation, MissionRecord } from './appStore';
 import {
-  ENCRYPTED_KIND,
   LIMITS,
   LISTING_KIND,
   LIVE_KIND,
@@ -79,11 +78,11 @@ import {
   limitViolation,
   parseEventShape,
   startCoordinateOf,
-  validateDmPlaintext,
+  validateAcceptPlaintext,
   validatePositionPlaintext,
   POSITION_KIND,
   type LivePositionMessage,
-  type LiveDmMessage,
+  type LiveAccept,
   validateEvent,
   type ActiveEntities,
   type RuleContext,
@@ -138,10 +137,8 @@ export type IngestResult =
   | { status: 'stored'; entity: ListingRecord | MissionRecord; replaced: boolean }
   /** A listing or mission is gone: retired by a tombstone, or its newest version had expired. `removed` says whether a record was deleted. */
   | { status: 'deleted'; entity: 'listing' | 'mission'; id: string; cause: 'tombstone' | 'expired'; removed: boolean }
-  /** A LIVE claim that passed. Not persisted. */
-  | { status: 'live'; event: NostrEvent; claim: ValidatedLive }
-  /** A LIVE message that passed, decrypted. Not persisted. */
-  | { status: 'message'; event: NostrEvent; message: LiveDmMessage }
+  /** A LIVE claim that passed. Not persisted. `accept`: a driver's accept that was meant for us, decrypted. */
+  | { status: 'live'; event: NostrEvent; claim: ValidatedLive; accept?: LiveAccept }
   /** The encrypted position (and quick reply) of the other side of a match, decrypted. Not persisted. */
   | { status: 'position'; event: NostrEvent; matchId: string; position: LivePositionMessage }
   /** Already held. For a listing or mission: the record that is stored. */
@@ -167,7 +164,7 @@ export interface PipelineDeps {
   getNow?: () => Promise<number | null>;
   computeId?: (event: NostrEvent) => string;
   verifySignature?: (event: NostrEvent) => boolean;
-  /** Decrypts a LIVE message; null if it cannot be read. Needs the secret key, so the caller provides it. */
+  /** Decrypts what the author encrypted for us; null if it cannot be read. Needs the secret key, so the caller provides it. */
   decrypt?: (event: NostrEvent) => Promise<string | null> | string | null;
   /**
    * Fetches the events of one pubkey (all relevant kinds, all pages) from all
@@ -800,7 +797,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
     let plaintext: string | null = null;
 
-    if (event.kind === ENCRYPTED_KIND || event.kind === POSITION_KIND) {
+    if (event.kind === POSITION_KIND) {
       plaintext = deps.decrypt ? await deps.decrypt(event) : null;
 
       if (plaintext === null) {
@@ -813,7 +810,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     if (verdict.ok === false) return { result: await reject(event.pubkey, verdict), closes: true };
 
     const validated = verdict.value;
-    let message: LiveDmMessage | null = null;
+    let accept: LiveAccept | undefined;
 
     if (validated.type === 'position') {
       const parsed = validatePositionPlaintext(plaintext as string);
@@ -827,15 +824,18 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       return { result: { status: 'position', event, matchId: validated.matchId, position: parsed.value }, closes: true };
     }
 
-    if (validated.type === 'dm') {
-      const parsed = validateDmPlaintext(plaintext as string);
-      if (parsed.ok === false) return { result: await reject(event.pubkey, parsed), closes: true };
-
-      message = parsed.value;
+    if (validated.type === 'live' && typeof validated.content.accept === 'string') {
+      // Readable only for the rider it is meant for; for everybody else this is a claim like any other.
+      const text = deps.decrypt ? await deps.decrypt({ ...event, content: validated.content.accept }) : null;
+      if (text !== null) {
+        const parsed = validateAcceptPlaintext(text, event.created_at);
+        if (parsed.ok === false) return { result: await reject(event.pubkey, parsed), closes: true };
+        accept = parsed.value;
+      }
     }
 
     // PERSIST
-    return persist(event, validated, message);
+    return persist(event, validated, accept);
   }
 
   async function reject(pubkey: string, verdict: Extract<Verdict<unknown>, { ok: false }>): Promise<IngestResult> {
@@ -848,16 +848,12 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   async function persist(
     event: NostrEvent,
     validated: Validated,
-    message: LiveDmMessage | null,
+    accept: LiveAccept | undefined,
   ): Promise<Outcome> {
     switch (validated.type) {
       case 'live':
         rememberSeen(event.id);
-        return { result: { status: 'live', event, claim: validated }, closes: true };
-
-      case 'dm':
-        rememberSeen(event.id);
-        return { result: { status: 'message', event, message: message as LiveDmMessage }, closes: true };
+        return { result: { status: 'live', event, claim: validated, accept }, closes: true };
 
       case 'tombstone':
         return persistTombstone(event, validated);

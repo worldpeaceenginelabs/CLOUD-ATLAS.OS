@@ -97,7 +97,6 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure
 import * as nip44 from 'nostr-tools/nip44';
 
 export const LIVE_TTL = 30;
-export const LIVE_DM_TTL = 60;
 
 /** A stranger with a fresh key that publishes straight to the relay, like any other client could. */
 export function stranger(port) {
@@ -115,15 +114,17 @@ export function stranger(port) {
 
   return {
     pubkey,
-    claim: ({ d, t, g, body }) => {
+    /** `accept`: { to, requestId, code? } makes this a driver's claim that accepts the rider `to`. */
+    claim: ({ d, t, g, body, accept }) => {
       const created_at = now();
       const full = { categoryId: 'person', anypay: ['money'], vehicleIds: ['motorbike'], ...body };
-      return publish({ kind: 30079, created_at, content: JSON.stringify(full), tags: [['d', d], ['t', t], ['g', g], ['m', 'person:money:motorbike'], ['expiration', String(created_at + LIVE_TTL)]] });
-    },
-    dm: ({ to, body }) => {
-      const created_at = now();
-      const content = nip44.encrypt(JSON.stringify(body), nip44.getConversationKey(sk, to));
-      return publish({ kind: 14, created_at, content, tags: [['p', to], ['expiration', String(created_at + LIVE_DM_TTL)]] });
+      const tags = [['d', d], ['t', t], ['g', g], ['m', 'person:money:motorbike'], ['expiration', String(created_at + LIVE_TTL)]];
+      if (accept) {
+        const { to, requestId, code = '0000' } = accept;
+        full.accept = nip44.encrypt(JSON.stringify({ requestId, code, since: created_at }), nip44.getConversationKey(sk, to));
+        tags.push(['p', to]);
+      }
+      return publish({ kind: 30079, created_at, content: JSON.stringify(full), tags });
     },
   };
 }

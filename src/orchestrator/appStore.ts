@@ -38,8 +38,6 @@ export interface LiveRecord {
    * data, no matter what it reads off this record.
    */
   offer: { requestId: string; content: Record<string, unknown> } | null;
-  /** Driver side only — true right after Accept was clicked, while waiting to learn whether this driver won the race against any other driver who also accepted the same rider. Always false on a rider's own record. */
-  awaitingConfirmation: boolean;
   /** Why the session is where it is when that is worth telling (a handshake that did not work out); a code the view turns into a text. */
   notice: string | null;
   /** Why a session that is over is over (a code the view turns into a text). */

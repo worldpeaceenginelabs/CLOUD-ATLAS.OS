@@ -43,7 +43,6 @@
  */
 
 import {
-  LIVE_DM_TTL_SECS,
   LIVE_END_TTL_SECS,
   LIVE_HANDSHAKE_SECS,
   LIVE_POSITION_TTL_SECS,
@@ -62,8 +61,6 @@ import type { NostrEvent } from '../nostr';
 export const LIVE_KIND = 30079;
 export const LISTING_KIND = 30078;
 export const MISSION_KIND = 30080;
-/** NIP-44 encrypted direct messages (the LIVE accept message). */
-export const ENCRYPTED_KIND = 14;
 /**
  * The encrypted position of one side of a match: one replaceable event per
  * sender and match (the d tag is `pos-` plus the rider's request id), so the
@@ -421,28 +418,6 @@ export function liveExpiration(createdAt: number): number {
   return createdAt + LIVE_TTL_SECS;
 }
 
-/**
- * All LIVE messages in one table: the sender and the pipeline both read the
- * lifetime from here, so the two can never disagree. A new message type is
- * one more row. (The end of a match is not a message: it replaces the
- * sender's position event, see LivePositionMessage.end.)
- */
-export const LIVE_MESSAGES = {
-  /** A driver says yes to a rider's request. */
-  accept: { lifetimeSecs: LIVE_DM_TTL_SECS, from: 'provider' },
-  /** A rejection or withdrawal before the match; `kind` says whether a person did it or the technique. */
-  abort: { lifetimeSecs: LIVE_DM_TTL_SECS, from: 'either' },
-  /** A rider gives up a handshake after he already published `matched`: it has to reach the driver. */
-  failed: { lifetimeSecs: LIVE_END_TTL_SECS, from: 'requester' },
-} as const;
-
-export type LiveMessageType = keyof typeof LIVE_MESSAGES;
-
-/** Exact expiration of a LIVE message of this type. */
-export function liveMessageExpiration(type: LiveMessageType, createdAt: number): number {
-  return createdAt + LIVE_MESSAGES[type].lifetimeSecs;
-}
-
 export interface ReferenceTimestamp {
   /** Unix seconds. For an unzoned value: the wall-clock time read as if it were UTC. */
   ts: number;
@@ -626,17 +601,6 @@ function checkFixedExpiration(event: NostrEvent, expected: number): Verdict<numb
   return pass(expiresAt);
 }
 
-function checkDmExpiration(event: NostrEvent): Verdict<number> {
-  const expiresAt = expirationOf(event);
-
-  if (expiresAt === null) return violation('expiration tag is missing or malformed');
-
-  const known = Object.values(LIVE_MESSAGES).some((m) => event.created_at + m.lifetimeSecs === expiresAt);
-  if (!known) return violation('expiration is not created_at plus the lifetime of any LIVE message');
-
-  return pass(expiresAt);
-}
-
 function checkListingExpiration(event: NostrEvent, policy: ListingModelPolicy, content: Record<string, any>): Verdict<number> {
   const expiresAt = expirationOf(event);
 
@@ -698,23 +662,16 @@ export interface ValidatedPosition {
   expiresAt: number;
 }
 
-export interface ValidatedDm {
-  type: 'dm';
-  recipient: string;
-  expiresAt: number;
-}
-
 export type Validated =
   | ValidatedListing
   | ValidatedMission
   | ValidatedTombstone
   | ValidatedLive
-  | ValidatedDm
   | ValidatedPosition;
 
 /** True for the kinds the pipeline handles. */
 export function isKnownKind(kind: number): boolean {
-  return kind === LISTING_KIND || kind === MISSION_KIND || kind === LIVE_KIND || kind === ENCRYPTED_KIND || kind === POSITION_KIND;
+  return kind === LISTING_KIND || kind === MISSION_KIND || kind === LIVE_KIND || kind === POSITION_KIND;
 }
 
 /**
@@ -733,8 +690,6 @@ export function validateEvent(event: NostrEvent, ctx: RuleContext): Verdict<Vali
       return isTombstone(event) ? validateTombstone(event) : validateMission(event);
     case LIVE_KIND:
       return validateLive(event, ctx);
-    case ENCRYPTED_KIND:
-      return validateDm(event, ctx);
     case POSITION_KIND:
       return validatePosition(event, ctx);
     default:
@@ -880,7 +835,7 @@ function knownIds(ids: unknown, known: readonly string[]): ids is string[] {
 }
 
 function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
-  if (!onlyTagNames(event, ['d', 't', 'g', 'm', 'expiration'])) return violation('LIVE claim carries a tag it never has');
+  if (!onlyTagNames(event, ['d', 't', 'g', 'm', 'p', 'expiration'])) return violation('LIVE claim carries a tag it never has');
 
   const dTag = singleTag(event, 'd');
   if (!dTag) return violation('LIVE claim has no single d tag');
@@ -904,6 +859,15 @@ function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   if (!knownIds(content.vehicleIds, LIVE_VEHICLE_IDS)) return violation('LIVE claim has no known vehicle');
   if (!tagsMatchContent(event, 'm', liveMatchValues(categories, content.anypay, content.vehicleIds))) {
     return violation('LIVE claim m tags do not name its categories, AnyPay methods and vehicles');
+  }
+
+  // A driver's claim that accepts a rider names him (p tag), and carries what only he may read (`accept`, encrypted).
+  if (content.accept !== undefined || event.tags.some((t) => t[0] === 'p')) {
+    if (match[1] !== 'offer' || content.status !== 'searching' || typeof content.accept !== 'string' || content.accept === '') {
+      return violation('only a searching offer carries an accept, together with its p tag');
+    }
+    const rider = singleTag(event, 'p');
+    if (!rider || !HEX_64.test(rider)) return violation('an accept has no single p tag with a pubkey');
   }
 
   let expiresAt: number;
@@ -947,25 +911,6 @@ function validatePosition(event: NostrEvent, ctx: RuleContext): Verdict<Validate
   return pass({ type: 'position', recipient, matchId: dTag.slice(4), expiresAt: expiration.value });
 }
 
-function validateDm(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
-  if (!onlyTagNames(event, ['p', 'expiration'])) return violation('message carries a tag it never has');
-
-  const recipient = singleTag(event, 'p');
-  if (!recipient || !HEX_64.test(recipient)) return violation('message has no single p tag with a pubkey');
-
-  if (event.content === '') return violation('message content is empty');
-
-  // The type is inside the encrypted content, so the lifetime can only be checked against the ones the table knows.
-  const expiration = checkDmExpiration(event);
-  if (expiration.ok === false) return expiration;
-
-  if (expiration.value < ctx.nowSecs) return drop('message is already expired');
-
-  return pass({ type: 'dm', recipient, expiresAt: expiration.value });
-}
-
-export type LiveAbortKind = 'person' | 'technical';
-
 /** What a position event says once decrypted. */
 export interface LivePositionMessage {
   /** The sender's own position, if he has one. */
@@ -974,8 +919,8 @@ export interface LivePositionMessage {
   pill?: { id: string; seq: number };
   /** The highest quick-reply number he has seen from the other side. */
   ack?: number;
-  /** The sender has ended the match: he cancelled it, or the ride is done. */
-  end?: 'cancel' | 'done';
+  /** The sender has ended the match: he cancelled it, the ride is done, or (rider only) the handshake never stood on his side. */
+  end?: 'cancel' | 'done' | 'failed';
 }
 
 export function validatePositionPlaintext(plaintext: string): Verdict<LivePositionMessage> {
@@ -1006,55 +951,31 @@ export function validatePositionPlaintext(plaintext: string): Verdict<LivePositi
   }
 
   if (body.end !== undefined) {
-    if (body.end !== 'cancel' && body.end !== 'done') return violation('end is not cancel or done');
+    if (body.end !== 'cancel' && body.end !== 'done' && body.end !== 'failed') return violation('end is not cancel, done or failed');
     out.end = body.end;
   }
 
   return pass(out);
 }
 
-/** What a LIVE message says once decrypted. `offerId` is the d tag of the driver's offer the message is about. */
-export interface LiveDmMessage {
-  type: string;
+/** What the encrypted `accept` of a driver's claim says. The claim's d tag names the offer. */
+export interface LiveAccept {
+  /** The d tag of the rider's claim the driver accepts. */
   requestId: string;
-  offerId?: string;
-  kind?: LiveAbortKind;
-  /** accept: the four digits both sides compare when they meet. */
-  code?: string;
+  /** The four digits both sides compare when they meet. */
+  code: string;
+  /** When the driver accepted: the handshake window counts from here, not from the renewed claim. */
+  since: number;
 }
 
-/**
- * Judges the decrypted content of a LIVE message: a JSON object with a
- * string `type` and a string `requestId`. `accept`, `abort` and `failed` also
- * name the offer (`offerId`); `abort` and `failed` say what caused them
- * (`kind`), `accept` carries the match code. Other types are
- * handed on as they are; the receiver ignores what it does not know.
- */
-export function validateDmPlaintext(plaintext: string): Verdict<LiveDmMessage> {
+export function validateAcceptPlaintext(plaintext: string, claimCreatedAt: number): Verdict<LiveAccept> {
   const body = parseJsonObject(plaintext);
 
-  if (!body || typeof body.type !== 'string' || typeof body.requestId !== 'string') {
-    return violation('message content is not a LIVE message');
-  }
+  if (!body || typeof body.requestId !== 'string') return violation('accept does not name the request');
+  if (typeof body.code !== 'string' || !/^\d{4}$/.test(body.code)) return violation('accept has no match code');
+  if (!Number.isInteger(body.since) || (body.since as number) > claimCreatedAt) return violation('accept is not older than its claim');
 
-  const message: LiveDmMessage = { type: body.type, requestId: body.requestId };
-
-  if (body.type === 'accept' || body.type === 'abort' || body.type === 'failed') {
-    if (typeof body.offerId !== 'string') return violation(`${body.type} message does not name the offer`);
-    message.offerId = body.offerId;
-  }
-
-  if (body.type === 'accept') {
-    if (typeof body.code !== 'string' || !/^\d{4}$/.test(body.code)) return violation('accept message has no match code');
-    message.code = body.code;
-  }
-
-  if (body.type === 'abort' || body.type === 'failed') {
-    if (body.kind !== 'person' && body.kind !== 'technical') return violation(`${body.type} message has no valid kind`);
-    message.kind = body.kind;
-  }
-
-  return pass(message);
+  return pass({ requestId: body.requestId, code: body.code, since: body.since as number });
 }
 
 // ═══════════════════════════════════════════════════════════════════════

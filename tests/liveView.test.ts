@@ -18,7 +18,6 @@ const record = (over: Partial<LiveRecord>): LiveRecord => ({
   location: { latitude: 10.3157, longitude: 123.8854 },
   content: { location: route },
   offer: null,
-  awaitingConfirmation: false,
   notice: null,
   endReason: null,
   matchCode: null,
@@ -66,7 +65,7 @@ test('driver with an offer: a card with route and two buttons; while confirming 
   assert.equal(card.details[0].value, 'Motorbike, Car');
   assert.deepEqual(labels(card), ['reject:Decline', 'accept:Accept']);
 
-  const confirming = liveView(record({ role: 'provider', offer, awaitingConfirmation: true }))!;
+  const confirming = liveView(record({ role: 'provider', offer, status: 'confirming' }))!;
   assert.equal(confirming.indicator?.text, 'Confirming with rider…');
   assert.equal(confirming.indicator?.tone, 'busy');
   assert.deepEqual(labels(confirming), ['cancel:Stop Offering']);

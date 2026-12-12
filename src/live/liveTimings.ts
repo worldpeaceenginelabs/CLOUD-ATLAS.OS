@@ -8,17 +8,17 @@
 
 /** A claim (request or offer) disappears this long after it was sent, unless it is renewed. */
 export const LIVE_TTL_SECS = 30;
-/** Lifetime of an accept and of a rejection; older claims and messages are not asked for either. */
-export const LIVE_DM_TTL_SECS = 60;
 /** The whole handshake has this long, counted from the accept. A claim that says `matched` may live until the end of it. */
 export const LIVE_HANDSHAKE_SECS = 60;
 /** A position event disappears this long after it was sent: one lost update does not make the partner vanish. */
 export const LIVE_POSITION_TTL_SECS = 120;
-/** Lifetime of what ends a match or breaks a handshake. Nothing in LIVE lives longer. */
+/** Lifetime of what ends a match (cancel, done, a handshake that failed). Nothing in LIVE lives longer. */
 export const LIVE_END_TTL_SECS = 30 * 60;
 
 // ─── Searching ──────────────────────────────────────────────────────
 
+/** How far back claims are asked for. */
+export const LIVE_LOOKBACK_SECS = 60;
 /** The claim is renewed this long before it ends. */
 export const LIVE_HEARTBEAT_LEAD_SECS = 10;
 /** A failed renewal (and a missing time check) is tried again after this pause. */
@@ -34,8 +34,11 @@ export const LIVE_OLD_CELL_SECS = 30;
 
 /** Pause before a failed publish of a `matched` claim is tried again. */
 export const LIVE_MATCH_RETRY_SECS = 2;
-/** The rider waits this long for the answer when he looks up an offer he does not know yet (the query itself). */
-export const LIVE_OFFER_QUERY_TIMEOUT_MS = 5_000;
+/**
+ * During the handshake: nothing from the partner for this long, and it has failed. A side that is there sends a claim
+ * at least every LIVE_TTL_SECS - LIVE_HEARTBEAT_LEAD_SECS (the driver renews his, the rider his search until he answers).
+ */
+export const LIVE_PARTNER_SILENCE_SECS = 30;
 
 /**
  * The waiting times of the handshake. A development tool may shorten them for
@@ -44,8 +47,7 @@ export const LIVE_OFFER_QUERY_TIMEOUT_MS = 5_000;
 export const liveTimings = {
   /** The whole handshake, counted from the accept. */
   handshakeSecs: LIVE_HANDSHAKE_SECS,
-  /** The rider waits this long to learn about an offer he does not know yet. */
-  offerCheckSecs: 10,
+  silenceSecs: LIVE_PARTNER_SILENCE_SECS,
 };
 
 export function setLiveTimings(values: Partial<typeof liveTimings>): void {

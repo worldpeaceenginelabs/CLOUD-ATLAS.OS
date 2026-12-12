@@ -9,6 +9,8 @@ import {
   claimBody,
   claimTags,
   claimExpiry,
+  claimIdOf,
+  acceptOf,
   counterTagOf,
   searchCells,
   watchedPeer,
@@ -27,7 +29,7 @@ import {
   type LiveState,
   type LiveOrder,
 } from '../../src/live/liveMatch';
-import { liveMessageExpiration, type LiveDmMessage, type LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
+import type { LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
 import { LIVE_END_TTL_SECS, LIVE_TTL_SECS } from '../../src/live/liveTimings';
 
 export interface Claim {
@@ -36,17 +38,11 @@ export interface Claim {
   t: string;
   g: string;
   m: string[];
+  /** The p tag of a driver's accept claim. */
+  p?: string;
   content: string;
   createdAt: number;
   expiresAt: number;
-}
-
-export interface Dm {
-  from: string;
-  to: string;
-  body: LiveDmMessage;
-  /** When it was made. */
-  createdAt?: number;
 }
 
 /** What happens to a claim a peer publishes: it goes out and two relays confirm, it goes out but is not confirmed, or it is lost. */
@@ -56,18 +52,13 @@ export class SimWorld {
   now = 1_800_000_000;
   claims = new Map<string, Claim>();
   peers: SimPeer[] = [];
-  /** Every message that was sent, in order. */
-  dmLog: Dm[] = [];
+  /** Every claim that reached the relay, in order. */
+  claimLog: Claim[] = [];
   private queue: { at: number; seq: number; run: () => void }[] = [];
   private seq = 0;
-  private eventSeq = 0;
 
   /** Seconds a claim needs from the relay to a peer. */
-  claimDelay: (c: Claim) => number = () => 0;
-  /** Seconds a message needs. */
-  dmDelay: (dm: Dm) => number = () => 0;
-  /** Which messages get lost. */
-  dropDm: (dm: Dm) => boolean = () => false;
+  claimDelay: (c: Claim, to: string) => number = () => 0;
 
   peer(name: string): SimPeer {
     const p = new SimPeer(this, name);
@@ -77,10 +68,6 @@ export class SimWorld {
 
   after(secs: number, run: () => void) {
     this.queue.push({ at: this.now + secs, seq: this.seq++, run });
-  }
-
-  nextEventId(): string {
-    return `ev${this.eventSeq++}`;
   }
 
   /** The next moment at which anything is due: a delivery or a peer's deadline. */
@@ -136,7 +123,8 @@ export class SimWorld {
     const old = this.claims.get(key);
     if (old && old.createdAt >= c.createdAt) return;
     this.claims.set(key, c);
-    for (const p of this.peers) if (p.name !== c.author) this.after(this.claimDelay(c), () => p.onClaim(c));
+    this.claimLog.push(c);
+    for (const p of this.peers) if (p.name !== c.author) this.after(this.claimDelay(c, p.name), () => p.onClaim(c));
   }
 
   liveClaims(): Claim[] {
@@ -154,19 +142,6 @@ export class SimWorld {
     if (target) this.after(this.positionDelay, () => target.onPosition(p));
   }
 
-  /** Hands a message to the relay; false = no relay confirmed it. */
-  sendDm(dm: Dm): boolean {
-    dm.createdAt ??= this.now;
-    this.dmLog.push(dm);
-    if (this.dropDm(dm)) return false;
-    const target = this.peers.find((p) => p.name === dm.to);
-    if (target) this.after(this.dmDelay(dm), () => target.onDm(dm));
-    return true;
-  }
-
-  dms(type: string): Dm[] {
-    return this.dmLog.filter((d) => d.body.type === type);
-  }
 }
 
 export class SimPeer {
@@ -179,7 +154,7 @@ export class SimPeer {
   noClock = false;
   /** What happens to the claims this peer publishes, by purpose. */
   claimFate: (purpose: ClaimPurpose) => ClaimFate = () => 'ok';
-  /** The peer does not hear anything (a phone that is off): claims and messages addressed to it are lost. */
+  /** The peer does not hear anything (a phone that is off): claims and positions addressed to it are lost. */
   deaf = false;
   /** Actions that were carried out, in order. */
   actions: LiveAction[] = [];
@@ -192,9 +167,9 @@ export class SimPeer {
 
   /** Orders that are still to be delivered. */
   orders: (LiveOrder & { notBefore: number })[] = [];
-  /** End events this peer has published, newest per match (what the relay keeps). */
-  private lastCreated = new Map<string, number>();
-  /** Claims and messages already handed to the machine (the pipeline's sessionSeen). */
+  /** created_at of the newest claim of this session. */
+  private lastCreated = 0;
+  /** Claims already handed to the machine (the pipeline's sessionSeen). */
   private seenClaims = new Set<string>();
   /** The device is offline: nothing it sends gets out. */
   offline = false;
@@ -235,11 +210,12 @@ export class SimPeer {
   /** Which subscriptions are open follows from the state, as in the Orchestrator. */
   get listening() {
     const s = this.state;
-    const looking = !!s && (s.status === 'searching' || s.status === 'confirming') && s.expiresAt > 0;
+    const looking = !!s && s.status === 'searching' && s.expiresAt > 0;
     return {
       discovery: looking,
-      dm: looking ? 'me' : s?.status === 'matched' ? 'partner' : null,
+      accepts: looking && s!.role === 'requester',
       peer: s ? watchedPeer(s) : null,
+      positions: s?.status === 'matched',
     };
   }
 
@@ -260,11 +236,11 @@ export class SimPeer {
   private resubscribe() {
     const s = this.state;
     const l = this.listening;
-    const key = JSON.stringify([l.discovery && s ? searchCells(s) : null, l.peer]);
+    const key = JSON.stringify([l.discovery && s ? searchCells(s) : null, l.accepts, l.peer]);
     if (key === this.lastSubs) return;
     this.lastSubs = key;
-    if (!l.discovery && !l.peer) return;
-    for (const c of this.world.liveClaims()) if (c.author !== this.name) this.world.after(this.world.claimDelay(c), () => this.onClaim(c));
+    if (!l.discovery && !l.accepts && !l.peer) return;
+    for (const c of this.world.liveClaims()) if (c.author !== this.name) this.world.after(this.world.claimDelay(c, this.name), () => this.onClaim(c));
   }
 
   private run(actions: LiveAction[]) {
@@ -272,20 +248,15 @@ export class SimPeer {
       this.actions.push(a);
       switch (a.type) {
         case 'publishClaim':
-          this.publish(a.purpose, a.attempt);
+          this.publish(a.purpose);
           break;
         case 'publishFinal': {
           if (this.noClock || this.offline) break;
-          const createdAt = Math.max(this.world.now, (this.lastCreated.get(a.dTag) ?? 0) + 1);
-          this.lastCreated.set(a.dTag, createdAt);
-          this.publishRaw(a.dTag, a.tags, a.body, createdAt, createdAt + LIVE_TTL_SECS);
+          const createdAt = Math.max(this.world.now, this.lastCreated + 1);
+          this.lastCreated = createdAt;
+          this.publishRaw(a.claimId, a.tags, a.body, createdAt, createdAt + LIVE_TTL_SECS);
           break;
         }
-        case 'sendFinal':
-          if (!this.noClock && !this.offline) {
-            this.world.sendDm({ from: this.name, to: a.to, body: { type: 'abort', requestId: a.requestId, offerId: a.offerId, kind: a.kind } });
-          }
-          break;
         case 'order':
           this.orders.push({ ...a.order, notBefore: this.positionCreated + 1 });
           this.flushOrders();
@@ -293,11 +264,6 @@ export class SimPeer {
         case 'sendEnd':
           if (!this.noClock && !this.offline) this.sendEnd(a.to, a.requestId, a.end, Math.max(this.world.now, this.positionCreated + 1));
           break;
-        case 'fetchOffer': {
-          const c = this.world.claims.get(`${a.pubkey}/${a.offerId}`);
-          if (c) this.world.after(this.world.claimDelay(c), () => this.onFetched(c));
-          break;
-        }
         case 'sendPosition': {
           const s = this.state!;
           const partner = partnerOf(s);
@@ -318,17 +284,6 @@ export class SimPeer {
           this.feed({ type: 'positionResult', ok, pillSeq: pill?.seq, ...(this.devicePos ? { pos: this.devicePos } : {}) });
           break;
         }
-        case 'send':
-          if (this.noClock || this.offline) {
-            this.feed({ type: 'sendResult', id: a.entry.id, ok: false });
-          } else {
-            const body: LiveDmMessage = { type: a.entry.type, requestId: a.entry.requestId, offerId: a.entry.offerId };
-            if (a.entry.kind) body.kind = a.entry.kind;
-            if (a.entry.code) body.code = a.entry.code;
-            const delivered = this.world.sendDm({ from: this.name, to: a.entry.to, body, createdAt: a.entry.createdAt });
-            this.feed({ type: 'sendResult', id: a.entry.id, ok: delivered });
-          }
-          break;
         // The Orchestrator updates the store / releases what the session held; nothing to do in the simulation.
         case 'syncStore':
         case 'destroy':
@@ -338,7 +293,7 @@ export class SimPeer {
     }
   }
 
-  private sendEnd(to: string, requestId: string, end: 'cancel' | 'done', createdAt: number) {
+  private sendEnd(to: string, requestId: string, end: NonNullable<LivePositionMessage['end']>, createdAt: number) {
     this.world.sendPosition({ from: this.name, to, matchId: requestId, createdAt, message: { pos: null, end } });
   }
 
@@ -346,23 +301,19 @@ export class SimPeer {
   flushOrders() {
     if (this.noClock || this.offline) return;
     this.orders = this.orders.filter((o) => {
-      const createdAt = Math.max(this.world.now, o.notBefore);
-      if (o.kind === 'cancel') {
-        this.sendEnd(o.to, o.requestId, 'cancel', createdAt);
-        return false;
-      }
-      return !this.world.sendDm({ from: this.name, to: o.to, body: { type: 'failed', requestId: o.requestId, offerId: o.offerId, kind: o.abortKind }, createdAt });
+      this.sendEnd(o.to, o.requestId, o.kind, Math.max(this.world.now, o.notBefore));
+      return false;
     });
   }
 
   private publishRaw(d: string, tags: string[][], content: string, createdAt: number, expiresAt: number) {
     const all = (name: string) => tags.filter((t) => t[0] === name).map((t) => t[1]);
-    this.world.publishClaim({ author: this.name, d, t: all('t')[0], g: all('g')[0], m: all('m'), content, createdAt, expiresAt });
+    this.world.publishClaim({ author: this.name, d, t: all('t')[0], g: all('g')[0], m: all('m'), p: all('p')[0], content, createdAt, expiresAt });
   }
 
-  private publish(purpose: ClaimPurpose, attempt?: number) {
+  private publish(purpose: ClaimPurpose) {
     if (this.noClock) {
-      this.feed({ type: 'claimResult', purpose, ok: false, expiresAt: 0, attempt });
+      this.feed({ type: 'claimResult', purpose, ok: false, expiresAt: 0, claimNo: this.state!.claimNo });
       return;
     }
     // A driver reads his position again before a renewal.
@@ -371,34 +322,27 @@ export class SimPeer {
     }
     const s = this.state!;
     if (s.status === 'ended' || s.status === 'expired' || s.status === 'cancelled') return;
-    const createdAt = Math.max(this.world.now, (this.lastCreated.get(s.dTag) ?? 0) + 1);
+    const createdAt = Math.max(this.world.now, this.lastCreated + 1);
     const expiresAt = claimExpiry(s, createdAt);
     if (expiresAt === null) return;
-    this.lastCreated.set(s.dTag, createdAt);
+    this.lastCreated = createdAt;
     const fate = this.offline ? 'lost' : this.claimFate(purpose);
     this.claimsPublished++;
 
-    if (fate !== 'lost') this.publishRaw(s.dTag, claimTags(s, expiresAt), claimBody(s), createdAt, expiresAt);
-    this.feed({ type: 'claimResult', purpose, ok: fate === 'ok', expiresAt, attempt });
+    // "Encrypted" for one reader: only the addressee gets it back out of the claim.
+    const accept = acceptOf(s);
+    if (fate !== 'lost') this.publishRaw(claimIdOf(s), claimTags(s, expiresAt), claimBody(s, accept ? JSON.stringify(accept) : undefined), createdAt, expiresAt);
+    this.feed({ type: 'claimResult', purpose, ok: fate === 'ok', expiresAt, claimNo: s.claimNo });
   }
 
   onClaim(c: Claim) {
     const s = this.state;
-    if (this.deaf || !s || c.expiresAt <= this.world.now) return;
+    if (this.deaf || !s || c.expiresAt <= this.world.now || c.t !== counterTagOf(s)) return;
     const l = this.listening;
-    // The filter the relay applies: other side, area, category, way to pay; or the one watched author.
-    const found =
-      l.discovery &&
-      c.t === counterTagOf(s) &&
-      searchCells(s).includes(c.g) &&
-      c.m.some((v) => matchValuesOf(s.content).includes(v));
-    if (!found && l.peer !== c.author) return;
-    this.deliver(c);
-  }
-
-  /** The answer to a question the peer asked the relays: no area filter, only the kind of claim. */
-  onFetched(c: Claim) {
-    if (this.deaf || !this.state || c.t !== counterTagOf(this.state) || c.expiresAt <= this.world.now) return;
+    // The filter the relay applies: other side, area, category, way to pay; or named in the p tag; or the one watched author.
+    const found = l.discovery && searchCells(s).includes(c.g) && c.m.some((v) => matchValuesOf(s.content).includes(v));
+    const named = l.accepts && c.p === this.name;
+    if (!found && !named && l.peer !== c.author) return;
     this.deliver(c);
   }
 
@@ -407,22 +351,21 @@ export class SimPeer {
     const id = `${c.author}/${c.d}/${c.createdAt}`;
     if (this.seenClaims.has(id)) return;
     this.seenClaims.add(id);
-    this.feed({ type: 'counterpartClaim', pubkey: c.author, requestId: c.d, content: c.content, createdAt: c.createdAt, expiresAt: c.expiresAt });
+    const sealed = JSON.parse(c.content).accept;
+    const accept = sealed ? JSON.parse(sealed) : null;
+    this.feed({
+      type: 'counterpartClaim',
+      pubkey: c.author,
+      requestId: c.d,
+      content: c.content,
+      createdAt: c.createdAt,
+      expiresAt: c.expiresAt,
+      ...(accept?.to === this.name ? { accept: accept.body } : {}),
+    });
   }
 
   /** Set for a driver whose position changes are to be taken over. */
   moving = false;
-
-  onDm(dm: Dm) {
-    const s = this.state;
-    if (this.deaf || !s) return;
-    const l = this.listening;
-    if (!l.dm || (l.dm === 'partner' && partnerOf(s)?.pubkey !== dm.from)) return;
-    const createdAt = dm.createdAt ?? this.world.now;
-    const expiresAt = liveMessageExpiration(dm.body.type as 'accept', createdAt);
-    if (expiresAt < this.world.now) return;
-    this.feed({ type: 'dm', sender: dm.from, eventId: this.world.nextEventId(), createdAt, expiresAt, message: dm.body });
-  }
 
   get status() {
     return this.state?.status;

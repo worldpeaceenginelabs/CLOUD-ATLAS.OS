@@ -69,6 +69,7 @@ export function initLive(args: {
     ownPubkey: args.ownPubkey,
     model: args.model,
     dTag: args.dTag,
+    claimNo: 0,
     content: args.content,
     location,
     geohash: encode(location.latitude, location.longitude, LIVE_G6_PRECISION),
@@ -77,20 +78,18 @@ export function initLive(args: {
     expiresAt: 0,
     status: 'searching' as const,
     seen: [],
+    newest: {},
     notice: null,
     endReason: null,
     share: null,
     oldCells: [],
-    attemptSeq: 0,
     deadlines: {},
-    outbox: [],
-    outboxSeq: 0,
   };
 
   const state: LiveState =
     args.role === 'requester'
-      ? ({ ...base, role: 'requester', offers: {}, pending: [], handled: [], attempt: null } satisfies RiderState)
-      : ({ ...base, role: 'provider', matchCode: args.matchCode, candidateQueue: [], currentOffer: null, awaitingConfirmation: false, accepting: null, declined: [], abortsSent: [] } satisfies DriverState);
+      ? ({ ...base, role: 'requester', attempt: null } satisfies RiderState)
+      : ({ ...base, role: 'provider', matchCode: args.matchCode, candidateQueue: [], currentOffer: null, declined: [] } satisfies DriverState);
 
   return { state, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'start' }] };
 }

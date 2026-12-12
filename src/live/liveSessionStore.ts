@@ -46,7 +46,7 @@ function looksLikeLiveState(value: any): value is LiveState {
     (value.role === 'requester' || value.role === 'provider') &&
     typeof value.status === 'string' &&
     typeof value.geohash === 'string' &&
-    Array.isArray(value.outbox) &&
+    typeof value.claimNo === 'number' &&
     Array.isArray(value.oldCells) &&
     typeof value.deadlines === 'object'
   );
