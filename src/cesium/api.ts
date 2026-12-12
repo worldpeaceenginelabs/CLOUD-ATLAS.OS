@@ -2,6 +2,7 @@ import { getActiveViewer } from './viewer';
 import { flyTo, setView, zoomIn, zoomOut, getCameraState, flyToRectangle } from './camera';
 import type { FlyToTarget, CameraState } from './camera';
 import { getCurrentLocation, isGeolocationSupported, watchLocation, clearWatch } from './location';
+import { devicePosition } from './devicePosition';
 import { createLocationPicker } from './pickLocation';
 import type { LocationPicker, PickedLocation } from './pickLocation';
 import { createEntityPicker } from './pickEntity';
@@ -93,6 +94,8 @@ export const camera = {
 export const location = {
   /** Whether the browser supports geolocation at all. Doesn't need a viewer. */
   isSupported: isGeolocationSupported,
+  /** The one shared watch of the device position (see devicePosition.ts). */
+  position: devicePosition,
   /** One-shot request for the device's current position, as a plain { longitude, latitude } pair. */
   async getCurrentPosition(): Promise<{ longitude: number; latitude: number }> {
     const position = await getCurrentLocation();

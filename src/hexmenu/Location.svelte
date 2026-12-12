@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-  import { globe, type RoutePreview } from '../cesium/api';
+  import { globe, location as deviceLocation, type RoutePreview } from '../cesium/api';
   import { autocomplete, reverse, formatShortAddress, type NominatimResult } from '../services/nominatimService';
   import CloseButton from '../shared/CloseButton.svelte';
 
@@ -322,10 +322,16 @@
     dispatch('cancel');
   }
 
+  // A route starts where the person is: held while this dialog is open. The
+  // position is already there when the menu opened it (the shared watch runs).
+  let releasePosition: (() => void) | null = null;
+
   onMount(async () => {
     try {
       if (geometry === 'route') {
-        fromCoords = await globe.location.getCurrentPosition();
+        releasePosition = deviceLocation.position.retain();
+        const fix = await deviceLocation.position.waitForFix();
+        fromCoords = { latitude: fix.lat, longitude: fix.lon };
       }
 
       status = 'picking';
@@ -345,6 +351,7 @@
   });
 
   onDestroy(() => {
+    releasePosition?.();
     // Do not clear the picker here. After a successful confirm,
     // HexMenu owns the confirmed location and clears the preview
     // when that workflow state is reset.

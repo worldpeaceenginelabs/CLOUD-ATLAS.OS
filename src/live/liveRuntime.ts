@@ -48,9 +48,6 @@ import {
   LIVE_ORDER_RETRY_MS,
   LIVE_TIMER_MIN_MS,
   LIVE_CLOCK_REFRESH_MS,
-  LIVE_GPS_TIMEOUT_MS,
-  LIVE_GPS_GIVE_UP_MS,
-  LIVE_GPS_MAX_AGE_MS,
 } from './liveTimings';
 import {
   LIVE_KIND,
@@ -58,6 +55,7 @@ import {
   liveMessageExpiration,
 } from '../orchestrator/SharedValidationRules';
 import { appStore } from '../orchestrator/appStore';
+import { devicePosition } from '../cesium/devicePosition';
 import {
   type IngestItem,
   type IngestResult,
@@ -125,11 +123,25 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   let liveWasBusy = false;
+  let releasePosition: (() => void) | null = null;
+
+  /**
+   * The position is watched for as long as there is a session on screen, also
+   * one that is over ("Search again" needs it): nothing else reads the GPS.
+   */
+  function syncPositionHold() {
+    if (liveState && !releasePosition) releasePosition = devicePosition.retain();
+    else if (!liveState && releasePosition) {
+      releasePosition();
+      releasePosition = null;
+    }
+  }
   /** The screen stays on while a ride runs (see live/wakeLock.ts). */
   const liveWakeLock = createLiveWakeLock();
 
   /** Called whenever the ride may have started or ended. */
   function reportBusy() {
+    syncPositionHold();
     const busy = liveBusy();
     if (busy === liveWasBusy) return;
     liveWasBusy = busy;
@@ -215,8 +227,8 @@ export function createLiveRuntime(host: LiveHost) {
    * menu: the rider's pickup and the driver's position. The destination stays.
    * Null without a position.
    */
-  async function withCurrentPosition(content: Record<string, any>): Promise<Record<string, any> | null> {
-    const pos = await devicePosition();
+  function withCurrentPosition(content: Record<string, any>): Record<string, any> | null {
+    const pos = devicePosition.latest();
     if (!pos) return null;
     const here = { latitude: pos.lat, longitude: pos.lon };
     const location =
@@ -226,7 +238,7 @@ export function createLiveRuntime(host: LiveHost) {
 
   /** A new ride from the menu. */
   async function start(role: 'requester' | 'provider', model: string, content: Record<string, any>): Promise<boolean> {
-    const current = await withCurrentPosition(content);
+    const current = withCurrentPosition(content);
     if (!current) {
       fail('Your position is not available.');
       return false;
@@ -449,6 +461,7 @@ export function createLiveRuntime(host: LiveHost) {
       case 'discard':
         stopLiveRuntime();
         liveState = null;
+        syncPositionHold();
         appStore.update((s) => ({ ...s, live: null }));
         return;
     }
@@ -577,7 +590,7 @@ export function createLiveRuntime(host: LiveHost) {
     const client = host.getClient();
     // The driver's search area moves with him: his position is read afresh for a renewal.
     if (purpose === 'heartbeat' && liveState?.dTag === dTag && liveState.role === 'provider') {
-      const pos = await devicePosition();
+      const pos = devicePosition.latest();
       if (pos && liveState?.dTag === dTag && liveState.status === 'searching') dispatch(dTag, { type: 'moved', ...pos });
     }
 
@@ -787,31 +800,10 @@ export function createLiveRuntime(host: LiveHost) {
   /** `created_at` of the last position event per match: every one is newer than the one before, or the relays would keep the old one. */
   const livePositionCreatedAt = new Map<string, number>();
 
-  /** The device position, once; null when there is none or it is not allowed. */
-  function devicePosition(): Promise<{ lat: number; lon: number } | null> {
-    return new Promise((resolve) => {
-      const geo = typeof navigator !== 'undefined' ? navigator.geolocation : undefined;
-      if (!geo) return resolve(null);
-
-      const timer = setTimeout(() => resolve(null), LIVE_GPS_GIVE_UP_MS);
-      geo.getCurrentPosition(
-        (p) => {
-          clearTimeout(timer);
-          resolve({ lat: p.coords.latitude, lon: p.coords.longitude });
-        },
-        () => {
-          clearTimeout(timer);
-          resolve(null);
-        },
-        { maximumAge: LIVE_GPS_MAX_AGE_MS, timeout: LIVE_GPS_TIMEOUT_MS, enableHighAccuracy: true },
-      );
-    });
-  }
-
   /** Tells the other side of the match where we are (and the latest quick reply), encrypted. */
   async function publishLivePosition(dTag: string) {
     const client = host.getClient();
-    const pos = await devicePosition();
+    const pos = devicePosition.latest();
     const now = await requireNow();
 
     if (!client || !liveState || liveState.dTag !== dTag) return;
@@ -846,7 +838,7 @@ export function createLiveRuntime(host: LiveHost) {
 
   let liveRestarting = false;
 
-  /** "Search again" / "Offer again": a plain new session with the inputs of the last one; the position is read afresh. */
+  /** "Search again" / "Offer again": a plain new session with the inputs of the last one, from the position as it is now. */
   async function liveAgain() {
     const s = liveState;
     if (!s || liveRestarting || (s.status !== 'expired' && s.status !== 'ended')) return;
@@ -854,7 +846,7 @@ export function createLiveRuntime(host: LiveHost) {
 
     try {
       const { role, model } = s;
-      const content = await withCurrentPosition(s.content);
+      const content = withCurrentPosition(s.content);
       if (!content) {
         fail('Your position is not available.');
         return;

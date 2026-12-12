@@ -22,14 +22,26 @@ g.WebSocket = class extends NativeWebSocket {
   }
 };
 
-// A device position the test can set: none until a `position` command comes.
-let devicePosition: { latitude: number; longitude: number } | null = null;
+// A device position the test can set: none until a `position` command comes. The GPS is a watch
+// (like the real one): every watcher gets the position at once, and again whenever the test moves the device.
+let devicePos: { latitude: number; longitude: number } | null = null;
+const watchers = new Map<number, (p: any) => void>();
+let nextWatch = 1;
+const fix = () => ({ coords: { latitude: devicePos!.latitude, longitude: devicePos!.longitude } });
+const notifyWatchers = () => {
+  if (devicePos) for (const ok of watchers.values()) ok(fix());
+};
 Object.defineProperty(dom.window.navigator, 'geolocation', {
   configurable: true,
   value: {
-    getCurrentPosition(ok: (p: any) => void, fail: () => void) {
-      if (devicePosition) ok({ coords: { latitude: devicePosition.latitude, longitude: devicePosition.longitude } });
-      else fail();
+    watchPosition(ok: (p: any) => void) {
+      const id = nextWatch++;
+      watchers.set(id, ok);
+      if (devicePos) ok(fix());
+      return id;
+    },
+    clearWatch(id: number) {
+      watchers.delete(id);
     },
   },
 });
@@ -53,6 +65,9 @@ console.warn = (...args: unknown[]) => log({ warn: args.map(String).join(' ') })
 const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
 const { appStore } = await import('../../src/orchestrator/appStore');
 const { setLiveTimings } = await import('../../src/live/liveTimings');
+const { devicePosition } = await import('../../src/cesium/devicePosition');
+// The open menu form holds the position watch, as in the app.
+devicePosition.retain();
 
 let component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
 
@@ -78,12 +93,16 @@ rl.on('line', (line) => {
   if (cmd.cmd === 'submit') {
     // A device that has not been moved by the test stands where its form says.
     const location = JSON.parse(cmd.payload.content).location;
-    devicePosition ??= location?.from ?? location?.point ?? null;
+    devicePos ??= location?.from ?? location?.point ?? null;
+    notifyWatchers();
     component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
   }
   if (cmd.cmd === 'click') click(cmd.label);
   if (cmd.cmd === 'missionSubmit') component.$set({ missionSubmit: cmd.value });
-  if (cmd.cmd === 'position') devicePosition = cmd.value;
+  if (cmd.cmd === 'position') {
+    devicePos = cmd.value;
+    notifyWatchers();
+  }
   if (cmd.cmd === 'timings') setLiveTimings(cmd.values);
   if (cmd.cmd === 'reload') {
     // The page goes away and comes back: only what is on disk (the IndexedDB) survives.

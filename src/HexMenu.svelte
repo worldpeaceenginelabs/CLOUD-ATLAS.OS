@@ -336,6 +336,14 @@
       delete values.vehicle;
     }
 
+    // A live ride starts from the position as it is now.
+    const here = livePosition ? devicePosition.latest() : null;
+    const place = here && selLocation
+      ? selLocation.geometry === 'route'
+        ? { ...selLocation, from: { latitude: here.lat, longitude: here.lon } }
+        : { geometry: 'point', point: { latitude: here.lat, longitude: here.lon } }
+      : selLocation;
+
     return {
       tags: [
         ['domain', selDomain],
@@ -348,7 +356,7 @@
         // definition — but every listing states it explicitly.
         ...(inPersonOnlyModel ? { interactionMode: 'in_person' } : {}),
         ...values,
-        location: selLocation,
+        location: place,
       }),
     };
   }
@@ -441,9 +449,10 @@
     if (id === 'anypay') { anypayModalOpen = true; return; }
     if (id === 'details') { detailsModalOpen = true; return; }
     if (id === 'location') {
-    if (locationSchema?.source === 'device') {
-      fetchDeviceLocation();
-      return;
+    if (livePosition) {
+      // No position, no location step: a tap after an outage looks again. The driver has nothing to pick.
+      if (!positionOk) { devicePosition.retry(); return; }
+      if (locationSchema?.source === 'device') return;
     }
     locationModalOpen = true;
     return;
@@ -601,43 +610,38 @@
   // real model via its fixed binding (see activeShortcut), same as any
   // 'listings' model. detailsFor() is the one place that knows whether
   // a model's Details schema varies by action; HexMenu doesn't need to.
-  let deviceLocationStatus: 'idle' | 'loading' | 'error' = 'idle';
-
-  // For a 'device'-sourced schema (today: ridehailing's Driver side)
-  // there is no picker step at all — the person's own live position IS
-  // the location. Called both automatically (see the reactive block
-  // below) and as a manual retry when the person taps the location hex
-  // again after a failure.
-  async function fetchDeviceLocation() {
-    if (!deviceLocation.isSupported()) {
-      deviceLocationStatus = 'error';
-      return;
-    }
-
-    deviceLocationStatus = 'loading';
-
-    try {
-      const point = await deviceLocation.getCurrentPosition();
-      selLocation = { geometry: 'point', point };
-      deviceLocationStatus = 'idle';
-    } catch {
-      deviceLocationStatus = 'error';
+  // ─── DEVICE POSITION ───
+  // While a LIVE form is open, the one shared position watch runs
+  // (cesium/devicePosition.ts): nothing else reads the GPS. The driver's
+  // location IS that position; the rider's pickup is that position, and the
+  // drop off is chosen on top of it. The position keeps both up to date.
+  // The Location step is only done while the position is there.
+  const devicePosition = deviceLocation.position;
+  $: livePosition = showFormShortcut;
+  let releasePosition: (() => void) | null = null;
+  $: {
+    if (livePosition && !releasePosition) releasePosition = devicePosition.retain();
+    else if (!livePosition && releasePosition) {
+      releasePosition();
+      releasePosition = null;
     }
   }
+  $: positionOk = $devicePosition.status === 'ok';
+  $: positionFix = $devicePosition.fix;
 
-  // Auto-fetch the instant a device-sourced schema is in effect and
-  // nothing's been fetched yet — the Driver never has to interact with
-  // the location step at all in the common case. Re-fires on its own if
-  // selLocation gets cleared elsewhere (e.g. an action switch away from
-  // and back to a device-sourced schema — see isLocationComplete()'s
-  // comment in domains.ts for why selLocation isn't itself reset on an
-  // action switch).
-  $: if (
-    locationSchema?.source === 'device' &&
-    !locationDone &&
-    deviceLocationStatus === 'idle'
-  ) {
-    fetchDeviceLocation();
+  function samePlace(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }) {
+    return a.latitude === b.latitude && a.longitude === b.longitude;
+  }
+
+  // The assignments are made right here, not in a function: Svelte only sees
+  // what a block assigns itself, and locationDone has to follow.
+  $: if (livePosition && positionFix && locationSchema) {
+    const here = { latitude: positionFix.lat, longitude: positionFix.lon };
+    if (locationSchema.geometry === 'point') {
+      if (selLocation?.geometry !== 'point' || !samePlace(selLocation.point, here)) selLocation = { geometry: 'point', point: here };
+    } else if (selLocation?.geometry === 'route' && !samePlace(selLocation.from, here)) {
+      selLocation = { ...selLocation, from: here };
+    }
   }
 
   $: detailsSchema = effectiveModel ? detailsFor(effectiveModel, selAction) : null;
@@ -732,7 +736,6 @@
     if (closed && effectiveModel?.preselect) {
       if (lastRideDone || locationSchema?.source === 'device') {
         selLocation = null;
-        deviceLocationStatus = 'idle';
       }
       if (lastRideDone) {
         selAnypay = [];
@@ -756,7 +759,7 @@
   // marker on the globe (the block below only reacts to a step turning
   // incomplete, which this switch is not).
   $: locationRequired = isLocationRequired(detailsSchema, detailsValues);
-  $: locationDone = !locationRequired || isLocationComplete(locationSchema, selLocation);
+  $: locationDone = !locationRequired || ((!livePosition || positionOk) && isLocationComplete(locationSchema, selLocation));
   let previousLocationDone = false;
 
   $: if (!locationRequired && selLocation) {
@@ -797,14 +800,15 @@
     const base = [
       {
         id: 'location',
-        label:
-          locationSchema?.source === 'device'
-            ? deviceLocationStatus === 'loading'
+        label: livePosition
+          ? $devicePosition.status === 'error'
+            ? 'Location — retry'
+            : !positionOk
               ? 'Locating…'
-              : deviceLocationStatus === 'error'
-                ? 'Location — retry'
+              : locationSchema?.source !== 'device' && !locationDone
+                ? 'Choose drop off'
                 : FORM_STEP_LABELS.location
-            : FORM_STEP_LABELS.location,
+          : FORM_STEP_LABELS.location,
         col: 0, lrow: formLrow, formRow: true, done: locationDone,
       },
       { id: 'details',  label: FORM_STEP_LABELS.details,  col: 1, lrow: formLrow, formRow: true, done: detailsDone },
@@ -921,6 +925,7 @@
   });
 
   onDestroy(() => {
+    releasePosition?.();
     if (resizeObserver) resizeObserver.disconnect();
     if (moveLightInterval) clearInterval(moveLightInterval);
     if (showMessageTimeout) clearTimeout(showMessageTimeout);
