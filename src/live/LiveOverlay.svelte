@@ -12,8 +12,9 @@
   // All state changes are dispatched as events, never called directly:
   // 'accept' / 'reject' (driver decision on the current offer), 'cancel'
   // (stop a still-running session), 'done' (the "Close" of a session that is
-  // over), 'again', 'pill', and 'abort' / 'finish' (end a match; only
-  // dispatched after the person confirmed here, "Back" changes nothing).
+  // over), 'again', 'pill', 'abort' / 'finish' (end a match) and 'block' (the
+  // partner of a cancelled ride). The last three are only dispatched after the
+  // person confirmed here, "Back" changes nothing.
   // The Orchestrator passes each one on to liveRuntime.ts (tap).
 
   import { slide } from 'svelte/transition';
@@ -29,9 +30,9 @@
 
   $: view = liveView(record, now);
 
-  /** The question that is open. It closes by itself when the other side's end arrives. */
-  let asking: 'abort' | 'finish' | null = null;
-  $: if (record.status !== 'matched') asking = null;
+  /** The question that is open. It closes by itself when the screen no longer asks it (the other side's end arrives). */
+  let asking: 'abort' | 'finish' | 'block' | null = null;
+  $: if (asking && !view?.confirm?.[asking]) asking = null;
 
   // Before the first trip to Maps a driver on Android is told how to keep this
   // app in front: in the background his position may stop being shared.
@@ -77,7 +78,7 @@
   }
 
   function press(id: string) {
-    if (view?.confirm && (id === 'abort' || id === 'finish')) asking = id;
+    if (view?.confirm && (id === 'abort' || id === 'finish' || id === 'block')) asking = id;
     else dispatch(id);
   }
 
@@ -181,7 +182,7 @@
           <p class="hint">{view.reminder}</p>
         {/if}
       {/if}
-      {#if view.confirm}
+      {#if record.status === 'matched'}
         <div class="match-actions">
           {#each view.buttons as button}
             <button class="btn {button.style} {button.id}" on:click={() => press(button.id)}>{button.label}</button>
@@ -190,7 +191,7 @@
       {:else}
         <div class="actions">
           {#each view.buttons as button}
-            <button class="btn {button.style}" on:click={() => dispatch(button.id)}>{button.label}</button>
+            <button class="btn {button.style}" on:click={() => press(button.id)}>{button.label}</button>
           {/each}
         </div>
       {/if}
@@ -224,7 +225,7 @@
         {/if}
         <div class="actions">
           <button class="btn back" on:click={() => (asking = null)}>Back</button>
-          <button class="btn {asking === 'abort' ? 'danger' : 'primary'}" on:click={sure}>Sure</button>
+          <button class="btn {asking === 'finish' ? 'primary' : 'danger'}" on:click={sure}>Sure</button>
         </div>
       </div>
     </div>

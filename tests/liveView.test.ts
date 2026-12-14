@@ -104,6 +104,22 @@ test('ended: the match screen stays, frozen; only the driver can offer again', (
   assert.deepEqual(labels(driver), ['again:Offer Again', 'done:Close']);
 });
 
+test('after a cancelled ride the other side can be blocked, after "Sure"; after a completed one not', () => {
+  const cancelled = { status: 'ended' as const, endReason: 'partner_aborted', peerPubkey: 'p', share };
+  const rider = liveView(record(cancelled))!;
+  assert.deepEqual(labels(rider), ['block:Block', 'done:Close']);
+  assert.equal(rider.confirm!.block!.title, 'Block this driver for 90 days?');
+
+  const own = liveView(record({ ...cancelled, role: 'provider', endReason: 'self_aborted' }))!;
+  assert.deepEqual(labels(own), ['block:Block', 'again:Offer Again', 'done:Close']);
+
+  const blocked = liveView(record({ ...cancelled, partnerBlocked: true }))!;
+  assert.deepEqual(labels(blocked), ['done:Close']);
+  assert.equal(blocked.notice, 'This driver is blocked for 90 days.');
+
+  assert.deepEqual(labels(liveView(record({ ...cancelled, endReason: 'partner_done' }))), ['done:Close']);
+});
+
 test('a cancel that has not arrived yet is said', () => {
   const v = liveView(record({ status: 'ended', endReason: 'self_aborted', share, partnerNotInformed: true }))!;
   assert.equal(v.notice, 'Partner not informed yet');

@@ -402,7 +402,7 @@
         return null;
       }
     },
-    fetchAuthorEvents: (pubkey) => fetchAuthorEvents(pubkey),
+    fetchAuthorEvents: (pubkey, now) => fetchAuthorEvents(pubkey, now),
     onBlacklisted: (info) => dropBlacklisted(info),
     onRelayBlocked: (url) => handleRelayBlocked(url),
   });
@@ -527,7 +527,7 @@
    * flood of events does not make the check endless — it is over the limit
    * long before the cap.
    */
-  async function fetchAuthorEvents(pubkey: string): Promise<void> {
+  async function fetchAuthorEvents(pubkey: string, now: number): Promise<void> {
     if (!client) return;
 
     const base = buildFilter({ kinds: [LISTING_KIND, MISSION_KIND, LIVE_KIND], authors: [pubkey] });
@@ -537,7 +537,7 @@
     await Promise.all(
       client.getConnectedRelayUrls().map((url) =>
         runRelayPages(relayPage(url, LISTING_QUERY_TIMEOUT_MS), base, {
-          since: horizonSecs(),
+          since: horizonSecs(now),
           limit: AUTHOR_FETCH_PAGE_LIMIT,
           maxPages: AUTHOR_FETCH_MAX_PAGES,
           shouldStop: () => destroyed,
@@ -555,31 +555,9 @@
   const TIME_UNAVAILABLE =
     'The time could not be checked online right now, so nothing can be done that depends on it. Check your connection and try again.';
 
-  /**
-   * The time as of the last `requireNow()`, carried forward by a stopwatch
-   * (performance.now, no device clock). Every action that needs the time
-   * (submit, search, delete, startup) asks `getNow()` first through
-   * `requireNow()`; everything it triggers afterwards reads `nowSecs()`.
-   */
-  let workTime: { secs: number; perf: number } | null = null;
-
-  /** The validated time from TimeSync (`getNow()`), or null if there is none: the caller must then do nothing. */
-  async function requireNow(): Promise<number | null> {
-    const secs = await getNow();
-    if (secs === null) return null;
-
-    workTime = { secs, perf: performance.now() };
-    return secs;
-  }
-
-  /** The time to stamp an event we publish with. Null if there is no validated time: nothing is published then. */
-  function publishTime(): Promise<number | null> {
-    return requireNow();
-  }
-
-  /** `publishTime()`, but never older than the newest version we know of for `id`: an edit or a tombstone must be strictly newer than what it replaces. */
+  /** The validated time, but never older than the newest version we know of for `id`: an edit or a tombstone must be strictly newer than what it replaces. */
   async function stampFor(id: string): Promise<number | null> {
-    const now = await publishTime();
+    const now = await getNow();
     if (now === null) return null;
 
     const next = nextCreatedAt(id);
@@ -592,12 +570,13 @@
    * expirations apply), and says whether one more of this class may be
    * published. Sets the error and returns false if not.
    */
-  async function checkPublishLimit(entityClass: 'listing' | 'mission'): Promise<boolean> {
+  async function checkPublishLimit(entityClass: 'listing' | 'mission', createdAt: number): Promise<boolean> {
     if (!client) return false;
 
-    await fetchAuthorEvents(client.pubkey);
+    await fetchAuthorEvents(client.pubkey, createdAt);
 
-    const active = await pipeline.activeEntities(client.pubkey);
+    // Counted as every receiver will count: at the `created_at` of the event that is about to be signed.
+    const active = await pipeline.activeEntities(client.pubkey, createdAt);
 
     if (remainingSlots(active, entityClass) > 0) return true;
 
@@ -783,13 +762,16 @@
     const token = beginWorkflow();
 
     // Everything below depends on the time: without a validated one nothing is searched or published.
-    if ((await requireNow()) === null) {
+    const now = await getNow();
+
+    if (now === null) {
       setError(TIME_UNAVAILABLE);
       return;
     }
 
     void startTimeDependent();
     void runSweepThrottled();
+    void startMissionBackground();
 
     if (policy.mode === 'LIVE') {
       const role = action === 'offer' ? 'provider' : 'requester';
@@ -798,7 +780,7 @@
     } else if (policy.mode === 'LISTING' && action === 'offer') {
       await publishListing(domain, effectiveModel, anypay, content, policy, token);
     } else {
-      await searchListings(effectiveModel, content, policy, token);
+      await searchListings(effectiveModel, content, policy, token, now);
     }
   }
 
@@ -827,14 +809,13 @@
 
   const live = createLiveRuntime({
     getClient: () => client,
-    requireNow,
-    nowSecs,
     ingestRaw,
+    block: (pubkey) => pipeline.block(pubkey),
     forgetSeen: (ids) => pipeline.forget(ids),
     fail: setError,
     timeUnavailable: TIME_UNAVAILABLE,
     releaseSubmitLock,
-    onBusyChange: (busy) => (busy ? pauseMissionBackground() : startMissionBackground()),
+    onBusyChange: (busy) => (busy ? pauseMissionBackground() : void startMissionBackground()),
     isDestroyed: () => destroyed,
   });
 
@@ -885,11 +866,11 @@
     domain: string,
     model: string,
     content: Record<string, any>,
+    now: number,
   ): Promise<ListingRecord | null> {
     if (!client) return null;
 
     const own = client.pubkey;
-    const now = nowSecs();
     const fingerprint = canonicalize(content);
 
     let persisted: ListingRecord[] = [];
@@ -938,7 +919,7 @@
       return;
     }
 
-    const createdAt = await publishTime();
+    const createdAt = await getNow();
 
     if (activeWorkflowToken !== token) return;
 
@@ -984,12 +965,12 @@
 
     const expiresAt = expiration.expiresAt;
 
-    if (!(await checkPublishLimit('listing'))) return;
+    if (!(await checkPublishLimit('listing', createdAt))) return;
 
     if (activeWorkflowToken !== token) return;
 
     // Same offer already published and synced? Then don't publish it again.
-    const duplicate = await findOwnDuplicateListing(domain, model, publishedContent);
+    const duplicate = await findOwnDuplicateListing(domain, model, publishedContent, createdAt);
 
     if (activeWorkflowToken !== token) return;
 
@@ -1111,16 +1092,9 @@
   // LISTING search — snapshots over the local cache
   // ═══════════════════════════════════════════════════════════════════
 
-  /** The validated time as of the last `requireNow()`. Only called inside work that started with one. */
-  function nowSecs(): number {
-    if (!workTime) throw new Error('nowSecs() called before a validated time was obtained');
-
-    return workTime.secs + Math.floor((performance.now() - workTime.perf) / 1000);
-  }
-
   /** The oldest `created_at` a live listing can have: the rules (SharedValidationRules.ts) let nothing live longer than ABSOLUTE_MAX_VALIDITY_DAYS after its `created_at`. */
-  function horizonSecs(): number {
-    return nowSecs() - ABSOLUTE_MAX_VALIDITY_DAYS * 86400;
+  function horizonSecs(now: number): number {
+    return now - ABSOLUTE_MAX_VALIDITY_DAYS * 86400;
   }
 
   function ownPubkey(): string {
@@ -1148,12 +1122,12 @@
     return own;
   }
 
-  function addCoverage(s: ListingSearchSession, from: number, to: number) {
+  function addCoverage(s: ListingSearchSession, from: number, to: number, now: number) {
     const key = segmentKey(s);
 
     coverage = { ...coverage, [key]: addInterval(coverage[key] ?? [], from, to) };
 
-    void saveCoverageSegment(key, coverage[key], horizonSecs());
+    void saveCoverageSegment(key, coverage[key], horizonSecs(now));
   }
 
   function areaLabelOf(s: ListingSearchSession): string {
@@ -1184,9 +1158,7 @@
   }
 
   /** Fills the list from the cache and redraws the map to the caller's own listings plus (map search) the matching ones. */
-  function rebuildListingView(s: ListingSearchSession) {
-    const now = nowSecs();
-
+  function rebuildListingView(s: ListingSearchSession, now: number) {
     s.viewIds = new Set();
 
     for (const record of cachedListings.values()) {
@@ -1213,7 +1185,8 @@
     appStore.update((st) => ({ ...st, listings: drawn }));
   }
 
-  function publishListingView() {
+  async function publishListingView() {
+    const now = await getNow();
     const s = listingSession;
 
     if (!s) {
@@ -1221,8 +1194,10 @@
       return;
     }
 
+    if (now === null) return;
+
     const covered = coverageOf(s);
-    const gaps = findGaps(covered, horizonSecs());
+    const gaps = findGaps(covered, horizonSecs(now));
     const records = [...s.viewIds]
       .map((id) => cachedListings.get(id))
       .filter((r): r is ListingRecord => !!r);
@@ -1252,7 +1227,7 @@
 
     queueMicrotask(() => {
       listingViewScheduled = false;
-      publishListingView();
+      void publishListingView();
     });
   }
 
@@ -1290,14 +1265,14 @@
   async function fetchListingPage(
     s: ListingSearchSession,
     token: symbol,
-    since: number,
-    until: number | undefined,
+    now: number,
+    since = 0,
+    until?: number,
   ): Promise<ListingFetchOutcome | null> {
     if (!client) return null;
 
     const relays = client.getConnectedRelayUrls();
-    const fetchedAt = nowSecs();
-    const floor = Math.max(since, horizonSecs());
+    const floor = Math.max(since, horizonSecs(now));
     const base = listingSegmentFilter(s);
 
     const runs = await Promise.all(
@@ -1319,22 +1294,22 @@
 
     if (activeWorkflowToken !== token) return null;
 
-    const claim = combineClaims(runs.map((run) => claimFromRun(run, floor, until, fetchedAt)));
+    const claim = combineClaims(runs.map((run) => claimFromRun(run, floor, until, now)));
 
-    if (claim) addCoverage(s, claim[0], claim[1]);
+    if (claim) addCoverage(s, claim[0], claim[1], now);
 
     const answered = runs.filter((run) => run.complete).length;
 
     // Only the newest page counts as "loaded", and only if enough relays answered it. Gap fetches never touch the entry.
     if (until === undefined && answered >= MIN_COMPLETE_RELAYS) {
-      s.fetched[areaKey(s)] = { at: nowSecs() * 1000 };
+      s.fetched[areaKey(s)] = { at: now * 1000 };
     }
 
-    await checkNewTombstones(s, token);
+    await checkNewTombstones(s, token, now);
 
     if (activeWorkflowToken !== token) return null;
 
-    publishListingView();
+    await publishListingView();
 
     return { answered };
   }
@@ -1352,7 +1327,7 @@
    * Asks every connected relay which of these listings have been deleted and applies what it hears.
    * Returns the ids of the listings whose question enough relays answered completely; the rest stays open.
    */
-  async function fetchTombstonesFor(records: ListingRecord[], token: symbol | null): Promise<Set<string>> {
+  async function fetchTombstonesFor(records: ListingRecord[], token: symbol | null, now: number): Promise<Set<string>> {
     const answeredIds = new Set<string>();
 
     if (!client || records.length === 0) return answeredIds;
@@ -1365,7 +1340,7 @@
         blockSize: LISTING_TOMBSTONE_BLOCK,
       },
     );
-    const since = horizonSecs();
+    const since = horizonSecs(now);
 
     const perRelay = await Promise.all(
       client.getConnectedRelayUrls().map(async (url) => {
@@ -1403,7 +1378,7 @@
   }
 
   /** Tombstone check for what the list shows — only the listings that came in since the last check, never the whole list again. */
-  async function checkNewTombstones(s: ListingSearchSession, token: symbol) {
+  async function checkNewTombstones(s: ListingSearchSession, token: symbol, now: number) {
     const pending: ListingRecord[] = [];
 
     for (const id of s.viewIds) {
@@ -1415,13 +1390,14 @@
     }
 
     // Only what was answered counts as checked; the rest is asked again on the next fetch.
-    for (const id of await fetchTombstonesFor(pending, token)) s.checked.add(id);
+    for (const id of await fetchTombstonesFor(pending, token, now)) s.checked.add(id);
   }
 
   /** On every relay connect: which of the caller's own listings have been deleted (e.g. from another device)? */
   async function checkOwnTombstonesOnRelay(url: string) {
     if (!client) return;
-    if ((await requireNow()) === null) return;
+    const now = await getNow();
+    if (now === null) return;
 
     await runRelayPages(
       relayPage(url, LISTING_QUERY_TIMEOUT_MS),
@@ -1431,7 +1407,7 @@
         tags: { t: [DELETION_TAG_VALUE] },
       }),
       {
-        since: horizonSecs(),
+        since: horizonSecs(now),
         limit: LISTING_PAGE_LIMIT,
         maxPages: Infinity,
         shouldStop: () => destroyed || live.isBusy(),
@@ -1444,6 +1420,7 @@
     content: Record<string, any>,
     _policy: ListingModelPolicy,
     token: symbol,
+    now: number,
   ) {
     if (!client) return;
 
@@ -1499,10 +1476,10 @@
     listingWorkflowToken = token;
 
     // The cache answers first: what is already known is on screen at once.
-    rebuildListingView(session);
-    publishListingView();
+    rebuildListingView(session, now);
+    void publishListingView();
 
-    const outcome = await fetchListingPage(session, token, horizonSecs(), undefined);
+    const outcome = await fetchListingPage(session, token, now);
 
     if (outcome === null) return;
 
@@ -1524,12 +1501,14 @@
 
     listingWorkflowToken = token;
 
-    if ((await requireNow()) === null) {
+    const now = await getNow();
+
+    if (now === null) {
       setError(TIME_UNAVAILABLE);
       return;
     }
 
-    const outcome = await fetchListingPage(session, token, lo, hi);
+    const outcome = await fetchListingPage(session, token, now, lo, hi);
 
     if (outcome === null) return;
 
@@ -1551,19 +1530,21 @@
 
     listingWorkflowToken = token;
 
-    if ((await requireNow()) === null) {
+    const now = await getNow();
+
+    if (now === null) {
       setError(TIME_UNAVAILABLE);
       return;
     }
 
     session.scope = scope;
 
-    rebuildListingView(session);
-    publishListingView();
+    rebuildListingView(session, now);
+    void publishListingView();
 
     // An area looked at for the first time in this search gets its newest page.
     if (!session.fetched[areaKey(session)]) {
-      const outcome = await fetchListingPage(session, token, horizonSecs(), undefined);
+      const outcome = await fetchListingPage(session, token, now);
 
       if (outcome === null) return;
 
@@ -1654,11 +1635,12 @@
 
   async function runSweep() {
     try {
-      if ((await requireNow()) === null) return;
+      const now = await getNow();
+      if (now === null) return;
 
       for (const url of await pipeline.releaseExpiredRelays()) client?.unblockRelay(url);
 
-      const removed = await sweepExpired(nowSecs());
+      const removed = await sweepExpired(now);
 
       for (const id of removed.listings) forgetListing(id);
       for (const id of removed.missions) removeMissionFromStore(id);
@@ -1717,7 +1699,7 @@
     });
   }
 
-  function startTombstoneWatchers() {
+  function startTombstoneWatchers(now: number) {
     if (!client) return;
 
     // Only what is deleted from now on (minus the clock-skew overlap): the
@@ -1731,7 +1713,7 @@
       buildFilter({
         kinds: [MISSION_KIND],
         tags: { t: [DELETION_TAG_VALUE] },
-        since: nowSecs() - MISSION_SYNC_OVERLAP_SECS,
+        since: now - MISSION_SYNC_OVERLAP_SECS,
       }),
       (raw, relay) => {
         void ingestRaw([{ raw, relay, source: 'subscription' }]);
@@ -1776,7 +1758,7 @@
     }
 
     // Editing a mission replaces it; only a new one counts against the limit.
-    if (!payload.dTag && !(await checkPublishLimit('mission'))) return;
+    if (!payload.dTag && !(await checkPublishLimit('mission', createdAt))) return;
 
     if (activeWorkflowToken !== token) return;
 
@@ -1969,7 +1951,7 @@
 
     missionSyncRunning.add(url);
 
-    const validNow = await requireNow();
+    const validNow = await getNow();
 
     if (validNow === null) {
       // No validated time: no sync now; the next relay connect or the next action tries again.
@@ -2035,7 +2017,7 @@
    * each one that connects later (first connect or reconnect) the moment it
    * does.
    */
-  function startRelaySync() {
+  function startRelaySync(now: number) {
     if (!client) return;
 
     client.onRelayConnect(handleRelayConnect);
@@ -2046,7 +2028,7 @@
       buildFilter({
         kinds: [MISSION_KIND],
         tags: { t: ['mission'] },
-        since: nowSecs() - MISSION_SYNC_OVERLAP_SECS,
+        since: now - MISSION_SYNC_OVERLAP_SECS,
       }),
       (raw, relay) => {
         void ingestRaw([{ raw, relay, source: 'subscription' }]);
@@ -2062,10 +2044,16 @@
   let missionWorkReady = false;
 
   /** Starts the standing mission work, or starts it again after a LIVE ride. Does nothing while a ride runs or when it is up already. */
-  function startMissionBackground() {
-    if (!client || destroyed || !missionWorkReady || live.isBusy() || missionLiveSub) return;
-    startRelaySync();
-    startTombstoneWatchers();
+  async function startMissionBackground() {
+    const notNow = () => !client || destroyed || !missionWorkReady || live.isBusy() || !!missionLiveSub;
+    if (notNow()) return;
+
+    // Without a validated time the next submit or the end of the next ride tries again.
+    const now = await getNow();
+    if (now === null || notNow()) return;
+
+    startRelaySync(now);
+    startTombstoneWatchers(now);
   }
 
   /** A LIVE ride starts: the mission subscriptions and retry timers stop, so the ride has the phone's attention and the relays' bandwidth. */
@@ -2150,18 +2138,16 @@
       try {
         if (!client || destroyed) return;
 
-        if ((await requireNow()) === null) return;
+        const now = await getNow();
+        if (now === null) return;
 
         timeDependentStarted = true;
 
         // Expired records are removed from the database before anything is read from it.
         await runSweep();
-        if (!workTime) return;
 
         const cached =
           await loadAllListings();
-
-        const now = nowSecs();
 
         for (const record of cached) {
           // `createdAt`, `expiresAt` and an explicit participation mode are
@@ -2181,7 +2167,7 @@
           cachedListings.set(record.id, record);
         }
 
-        coverage = await loadCoverage(horizonSecs());
+        coverage = await loadCoverage(horizonSecs(now));
 
         // Only the caller's own listings are on the map after a start; anyone
         // else's appear through a search.
@@ -2240,7 +2226,7 @@
         }
 
         missionWorkReady = true;
-        startMissionBackground();
+        void startMissionBackground();
 
 
       } catch (err) {
@@ -2369,6 +2355,7 @@
     on:again={() => live.tap('again')}
     on:abort={() => live.tap('abort')}
     on:finish={() => live.tap('finish')}
+    on:block={() => live.tap('block')}
   />
 {/if}
 

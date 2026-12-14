@@ -1,5 +1,5 @@
 // DIAG: temporary diagnosis of LIVE on real devices. To remove: delete this file and LiveDiag.svelte,
-// and every line marked DIAG (liveRuntime.ts, nostr.ts, App.svelte).
+// and every line marked DIAG (liveRuntime.ts, nostr.ts, App.svelte, TimeSync.ts).
 import { writable, get } from 'svelte/store';
 
 export const DIAG_VERSION = 'Diagnose 2';

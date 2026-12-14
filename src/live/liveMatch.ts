@@ -79,6 +79,7 @@ export function initLive(args: {
     status: 'searching' as const,
     seen: [],
     newest: {},
+    declined: [],
     notice: null,
     endReason: null,
     share: null,
@@ -89,7 +90,7 @@ export function initLive(args: {
   const state: LiveState =
     args.role === 'requester'
       ? ({ ...base, role: 'requester', attempt: null } satisfies RiderState)
-      : ({ ...base, role: 'provider', matchCode: args.matchCode, candidateQueue: [], currentOffer: null, declined: [] } satisfies DriverState);
+      : ({ ...base, role: 'provider', matchCode: args.matchCode, candidateQueue: [], currentOffer: null } satisfies DriverState);
 
   return { state, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'start' }] };
 }

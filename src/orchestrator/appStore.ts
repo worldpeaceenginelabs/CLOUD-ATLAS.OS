@@ -42,6 +42,8 @@ export interface LiveRecord {
   notice: string | null;
   /** Why a session that is over is over (a code the view turns into a text). */
   endReason: string | null;
+  /** After a ride: the person has blocked the other side. */
+  partnerBlocked?: boolean;
   /** While a match stands: the four digits both sides compare. */
   matchCode: string | null;
   /** The ride was cancelled here and the other side has not been reached yet (set by the Orchestrator). */

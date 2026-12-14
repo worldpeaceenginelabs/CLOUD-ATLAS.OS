@@ -968,12 +968,12 @@ export interface LiveAccept {
   since: number;
 }
 
-export function validateAcceptPlaintext(plaintext: string, claimCreatedAt: number): Verdict<LiveAccept> {
+export function validateAcceptPlaintext(plaintext: string): Verdict<LiveAccept> {
   const body = parseJsonObject(plaintext);
 
   if (!body || typeof body.requestId !== 'string') return violation('accept does not name the request');
   if (typeof body.code !== 'string' || !/^\d{4}$/.test(body.code)) return violation('accept has no match code');
-  if (!Number.isInteger(body.since) || (body.since as number) > claimCreatedAt) return violation('accept is not older than its claim');
+  if (!Number.isInteger(body.since)) return violation('accept has no time');
 
   return pass({ requestId: body.requestId, code: body.code, since: body.since as number });
 }

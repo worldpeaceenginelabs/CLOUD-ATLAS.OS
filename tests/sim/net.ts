@@ -178,8 +178,9 @@ export class SimPeer {
 
   constructor(readonly world: SimWorld, readonly name: string) {}
 
-  start(role: 'requester' | 'provider', content: Record<string, any>) {
-    const started = initLive({ role, model: 'ridehailing', content, ownPubkey: this.name, dTag: `live-${role}-${this.name}`, matchCode: this.matchCode });
+  /** `search`: tells a later search of the same peer apart from the first one. */
+  start(role: 'requester' | 'provider', content: Record<string, any>, search = '') {
+    const started = initLive({ role, model: 'ridehailing', content, ownPubkey: this.name, dTag: `live-${role}-${this.name}${search}`, matchCode: this.matchCode });
     if ('error' in started) throw new Error(started.error);
     this.state = started.state;
     this.history = [started.state];

@@ -40,12 +40,12 @@ function tellFailed(state: RiderState): LiveAction[] {
 }
 
 /**
- * Back to searching. `tellDriver`: false if the driver has said himself that he
- * is out.
+ * Back to searching, and nothing more is taken from this driver in this search.
+ * `tellDriver`: false if the driver has said himself that he is out.
  */
 function failAttempt(state: RiderState, now: number, notice: LiveNoticeCode, tellDriver: boolean): LiveStep {
   const first = tellDriver ? tellFailed(state) : [];
-  const back = backToSearching(state, notice, now);
+  const back = backToSearching({ ...state, declined: [...state.declined, state.attempt!.driver] }, notice, now);
   return { state: back.state, actions: [...first, ...back.actions] };
 }
 
@@ -56,18 +56,20 @@ function onOffer(state: RiderState, input: ClaimInput, body: any, now: number): 
 
   const s = noteSighting(state, input.pubkey, now) as RiderState;
   const accept = input.accept;
-  // An accept for an earlier claim id of this session, or one whose window is over, is not taken.
+  // Not taken: an accept for an earlier claim id of this session, one whose window is over, or one of a driver it already failed with.
   if (!accept || accept.requestId !== claimIdOf(s) || now >= accept.since + liveTimings.handshakeSecs) return none(s);
+  if (s.declined.includes(input.pubkey)) return none(s);
 
-  const until = accept.since + liveTimings.handshakeSecs;
+  // The rider never waits longer than one window from now, whatever time the driver names.
+  const waitUntil = Math.min(accept.since, now) + liveTimings.handshakeSecs;
   const confirming: RiderState = {
     ...s,
     status: 'confirming',
     peerPubkey: input.pubkey,
-    attempt: { driver: input.pubkey, offerId: input.requestId, code: accept.code },
+    attempt: { driver: input.pubkey, offerId: input.requestId, code: accept.code, until: accept.since + liveTimings.handshakeSecs },
     notice: null,
-    handshakeUntil: until,
-    deadlines: { windowAt: until },
+    handshakeUntil: waitUntil,
+    deadlines: { windowAt: waitUntil },
   };
   return { state: heardPartner(confirming, now), actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'match' }] };
 }
@@ -79,11 +81,11 @@ function onDriverClaim(state: RiderState, input: ClaimInput, body: any, now: num
   if (body?.status === 'cancelled') return failAttempt(state, now, 'driver_withdrew', false);
   if (body?.status !== 'matched') return none(heardPartner(state, now));
 
-  if (body.winnerPubkey !== state.ownPubkey || body.winnerRequestId !== claimIdOf(state)) {
-    return failAttempt(state, now, 'handshake_failed', false);
-  }
-  const until = state.handshakeUntil ?? 0;
-  if (input.createdAt > until || now > until) return none(state);
+  // He has taken another rider: nothing against him.
+  if (body.winnerPubkey !== state.ownPubkey) return backToSearching(state, 'handshake_failed', now);
+  if (body.winnerRequestId !== claimIdOf(state)) return failAttempt(state, now, 'handshake_failed', false);
+  // His time against the end of his window, ours against the end of our waiting.
+  if (input.createdAt > state.attempt!.until || now > state.handshakeUntil!) return none(state);
   return {
     state: startSharing({ ...state, status: 'matched', notice: null, deadlines: {} }, now),
     actions: [{ type: 'syncStore' }],

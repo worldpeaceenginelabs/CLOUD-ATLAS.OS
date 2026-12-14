@@ -10,7 +10,7 @@ import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValu
 import type { LiveRecord } from '../orchestrator/appStore';
 import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
 
-export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'again';
+export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'again' | 'block';
 
 export interface LiveButton {
   id: LiveButtonId;
@@ -45,13 +45,14 @@ export interface LiveView {
   /** The safety notes shown while a match stands. */
   safety: boolean;
   buttons: LiveButton[];
-  /** While a match stands: what is asked before `abort` or `finish` is carried out. `code`: shown large. */
-  confirm: Partial<Record<'abort' | 'finish', { title: string; code: string | null }>> | null;
+  /** What is asked before `abort`, `finish` or `block` is carried out. `code`: shown large. */
+  confirm: Partial<Record<'abort' | 'finish' | 'block', { title: string; code: string | null }>> | null;
 }
 
 const CANCEL = (label: string): LiveButton => ({ id: 'cancel', label, style: 'danger' });
 const AGAIN = (label: string): LiveButton => ({ id: 'again', label, style: 'primary' });
 const DONE: LiveButton = { id: 'done', label: 'Close', style: 'primary' };
+const BLOCK: LiveButton = { id: 'block', label: 'Block', style: 'danger' };
 
 function findModel(modelId: string): ModelConfig | null {
   for (const domain of DOMAINS) {
@@ -210,6 +211,13 @@ function endedView(record: LiveRecord): LiveView {
         ? 'You cancelled the ride.'
         : 'The ride is complete.';
 
+  // Whoever did not show up, or cancelled, can be blocked; a completed ride offers no such thing.
+  const canBlock = cancelled && !!record.peerPubkey && !record.partnerBlocked;
+  const notices = [
+    record.partnerNotInformed ? 'Partner not informed yet' : null,
+    record.partnerBlocked ? `This ${other} is blocked for 90 days.` : null,
+  ].filter(Boolean);
+
   return {
     // now = 0: no "40 s ago" that would go on counting.
     ...matchView(record, 0),
@@ -218,8 +226,9 @@ function endedView(record: LiveRecord): LiveView {
     info: null,
     navigate: [],
     safety: false,
-    notice: record.partnerNotInformed ? 'Partner not informed yet' : null,
-    buttons: rider ? [DONE] : [AGAIN('Offer Again'), DONE],
+    notice: notices.join(' · ') || null,
+    buttons: [...(canBlock ? [BLOCK] : []), ...(rider ? [DONE] : [AGAIN('Offer Again'), DONE])],
+    confirm: canBlock ? { block: { title: `Block this ${other} for 90 days?`, code: null } } : null,
   };
 }
 

@@ -149,6 +149,8 @@ export interface RiderAttempt {
   offerId: string;
   /** The driver's match code. */
   code: string;
+  /** The end of the driver's handshake window: what he says after it does not count. */
+  until: number;
 }
 
 interface LiveBase {
@@ -174,8 +176,15 @@ interface LiveBase {
    * (also of different claim ids); an older one must never undo what a newer one said.
    */
   newest: Record<string, number>;
+  /**
+   * Who is not taken again after an attempt that came to nothing. Rider: drivers (pubkey), for this search. Driver:
+   * a rejected rider (pubkey), or one search of a rider (pubkey:search) he accepted without a match.
+   */
+  declined: string[];
   notice: LiveNoticeCode | null;
   endReason: LiveEndReason | null;
+  /** The person has blocked the partner of the ride that is over. */
+  partnerBlocked?: boolean;
   /** The end of the handshake window, from the accept on. */
   handshakeUntil?: number;
   /** Cells of positions the driver has left, still watched for a short while. */
@@ -198,8 +207,6 @@ export interface DriverState extends LiveBase {
   currentOffer: LiveCandidate | null;
   /** When the driver accepted the current offer; set while confirming. */
   acceptedAt?: number;
-  /** Riders this driver does not want to see again in this session: rejected, or no answer to the accept in time. */
-  declined: string[];
 }
 
 export type LiveState = RiderState | DriverState;
@@ -210,8 +217,6 @@ export type LiveInput =
   | { type: 'claimResult'; purpose: ClaimPurpose; ok: boolean; expiresAt: number; claimNo: number }
   /** Time has passed: the machine looks at its deadlines. */
   | { type: 'tick' }
-  /** A tick was due, but there is no validated time. */
-  | { type: 'clockLost' }
   /** `requestId`: the claim id. `accept`: what a driver's claim says to this rider only. */
   | { type: 'counterpartClaim'; pubkey: string; requestId: string; content: string; createdAt: number; expiresAt: number; accept?: LiveAccept }
   /** The other side has ended the match, or (`failed`) never had it. */
@@ -220,6 +225,8 @@ export type LiveInput =
   | { type: 'moved'; lat: number; lon: number }
   | { type: 'userAccept' }
   | { type: 'userReject' }
+  /** The partner of a ride that is over has been blocked. */
+  | { type: 'partnerBlocked' }
   | { type: 'cancel' }
   | { type: 'dismiss' }
   /** After a match: the person cancels the ride, or confirms the match code (done). */
@@ -265,6 +272,9 @@ export const ownTagOf = (s: Pick<LiveState, 'role' | 'model'>): string =>
 
 /** The d tag of the own claim: the session, and after a failed handshake a new one each time. */
 export const claimIdOf = (s: Pick<LiveState, 'dTag' | 'claimNo'>): string => (s.claimNo === 0 ? s.dTag : `${s.dTag}.${s.claimNo}`);
+
+/** The session a claim id belongs to: the same for every attempt of one search. */
+export const searchIdOf = (claimId: string): string => claimId.split('.')[0];
 
 /** The categories of a claim or request. */
 export const categoriesOf = (content: Record<string, any>): string[] => categoryIdsOf(content);
@@ -366,6 +376,7 @@ export function toLiveRecord(s: LiveState): LiveRecord {
     matchCode: s.status !== 'matched' ? null : s.role === 'provider' ? s.matchCode : (s.attempt?.code ?? null),
     notice: s.notice,
     endReason: s.endReason,
+    partnerBlocked: s.partnerBlocked,
     share: s.share
       ? {
           own: s.share.own,
@@ -404,14 +415,13 @@ export function heartbeatAt(expiresAt: number, now: number): number {
  * is what the frozen picture shows. The own claim is withdrawn.
  */
 export function endSession(state: LiveState, finalStatus: 'ended' | 'expired' | 'cancelled', endReason: LiveEndReason | null = null): LiveStep {
-  const common = { status: finalStatus, deadlines: {}, oldCells: [], seen: [], newest: {}, notice: null, endReason, handshakeUntil: undefined };
+  const common = { status: finalStatus, deadlines: {}, oldCells: [], seen: [], newest: {}, declined: [], notice: null, endReason, handshakeUntil: undefined };
   const next: LiveState =
     state.role === 'provider'
       ? {
           ...state,
           ...common,
           candidateQueue: [],
-          declined: [],
           acceptedAt: undefined,
           // The matched ride stays on the picture.
           currentOffer: state.status === 'matched' ? state.currentOffer : null,
@@ -587,9 +597,15 @@ function onPartnerEnd(state: LiveState, input: Extract<LiveInput, { type: 'partn
 
   if (input.end === 'failed') {
     // Only a rider says this: the match the driver shows never stood on the other side.
-    return state.role === 'provider' ? backToSearching(state, 'handshake_failed', now) : none(state);
+    return state.role === 'provider' ? backToSearching(declineSearch(state), 'handshake_failed', now) : none(state);
   }
   return endSession(state, 'ended', input.end === 'done' ? 'partner_done' : 'partner_aborted');
+}
+
+/** The driver accepted this rider and it came to nothing: not offered again for the search the rider is on. */
+export function declineSearch(state: DriverState): DriverState {
+  const offer = state.currentOffer!;
+  return { ...state, declined: [...state.declined, `${offer.pubkey}:${searchIdOf(offer.requestId)}`] };
 }
 
 /**
@@ -684,6 +700,7 @@ function onPositionResult(state: LiveState, input: Extract<LiveInput, { type: 'p
 export function stepShared(state: LiveState, input: LiveInput, now: number, tick: LiveTick): LiveStep {
   // What is over stays as it is; it can only be closed.
   if (state.status === 'ended' || state.status === 'expired' || state.status === 'cancelled') {
+    if (input.type === 'partnerBlocked') return { state: { ...state, partnerBlocked: true }, actions: [{ type: 'syncStore' }] };
     return input.type === 'dismiss' ? { state, actions: [{ type: 'discard' }] } : none(state);
   }
 
@@ -720,10 +737,6 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, tick
 
     case 'tick':
       return onTick(state, now, tick);
-
-    case 'clockLost':
-      // Without a validated time nothing can be published or judged; liveRuntime.ts asks again shortly.
-      return none(state);
 
     case 'moved':
       return onMoved(state, input, now);

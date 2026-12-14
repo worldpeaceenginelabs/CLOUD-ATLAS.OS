@@ -85,7 +85,6 @@ import {
   type LiveAccept,
   validateEvent,
   type ActiveEntities,
-  type RuleContext,
   type Validated,
   type ValidatedListing,
   type ValidatedLive,
@@ -96,7 +95,7 @@ import {
 import {
   LIVE_END_TTL_SECS,
 } from '../live/liveTimings';
-import { getNow } from './TimeSync';
+import { getNow, cachedNow } from './TimeSync';
 
 export type { NostrEvent };
 
@@ -162,6 +161,8 @@ export type IngestResult =
 export interface PipelineDeps {
   /** The validated current time in unix seconds, or null if there is none (default: TimeSync's `getNow`). Without it the pipeline does nothing. */
   getNow?: () => Promise<number | null>;
+  /** The same without fetching, for checks that cannot wait (default: TimeSync's `cachedNow`). */
+  cachedNow?: () => number | null;
   computeId?: (event: NostrEvent) => string;
   verifySignature?: (event: NostrEvent) => boolean;
   /** Decrypts what the author encrypted for us; null if it cannot be read. Needs the secret key, so the caller provides it. */
@@ -172,7 +173,7 @@ export interface PipelineDeps {
    * with the relay named, before the next one is looked at. Without it a
    * rate-limit suspicion cannot be confirmed and nobody is blacklisted for it.
    */
-  fetchAuthorEvents?: (pubkey: string) => Promise<void>;
+  fetchAuthorEvents?: (pubkey: string, nowSecs: number) => Promise<void>;
   /** Called whenever a pubkey was blacklisted, with what was deleted. */
   onBlacklisted?: (info: BlacklistInfo) => void;
   /** Called when a relay was blocked, so the connection can be closed. */
@@ -368,6 +369,7 @@ function rejected(stage: 'receive' | 'verify' | 'apply', reason: string, blackli
 export function createPipeline(overrides: PipelineDeps = {}) {
   const deps = {
     getNow: overrides.getNow ?? getNow,
+    cachedNow: overrides.cachedNow ?? cachedNow,
     computeId:
       overrides.computeId ??
       ((event: NostrEvent) => {
@@ -407,25 +409,11 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   const background = new Set<Promise<void>>();
 
   /**
-   * The validated time, as of the last `refreshTime()`, carried forward by a
-   * monotonic stopwatch (no device clock). Every public entry point asks
-   * `getNow()` first, so everything below it works with this one value.
-   * Until a time has been validated it is 0, which keeps blocks and
-   * blacklist entries in force and expires nothing.
+   * For the block and blacklist lookups only. 0 while no validated time is at
+   * hand, which keeps every entry in force. Everything that stamps or judges by
+   * the time asks `getNow()` itself.
    */
-  let timeBase: { secs: number; perf: number } | null = null;
-
-  const currentSecs = () => (timeBase ? timeBase.secs + Math.floor((performance.now() - timeBase.perf) / 1000) : 0);
-  const ruleContext = (): RuleContext => ({ nowSecs: currentSecs() });
-
-  /** Asks `getNow()`; false if there is no validated time (the caller then does nothing). */
-  async function refreshTime(): Promise<boolean> {
-    const secs = await deps.getNow();
-    if (secs === null) return false;
-
-    timeBase = { secs, perf: performance.now() };
-    return true;
-  }
+  const heldSecs = () => deps.cachedNow() ?? 0;
 
   // ─── blacklist ───────────────────────────────────────────────────────
 
@@ -452,7 +440,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     const until = blacklist.get(pubkey);
     if (until === undefined) return false;
 
-    if (until <= currentSecs()) {
+    if (until <= heldSecs()) {
       blacklist.delete(pubkey);
       return false;
     }
@@ -464,9 +452,8 @@ export function createPipeline(overrides: PipelineDeps = {}) {
    * Blacklists a pubkey and deletes everything of it that is held, in one
    * transaction. The size limit drops the oldest entries.
    */
-  async function blacklistPubkey(pubkey: string, reason: string): Promise<BlacklistInfo> {
+  async function blacklistPubkey(pubkey: string, reason: string, at: number): Promise<BlacklistInfo> {
     const db = await getDb();
-    const at = currentSecs();
     const record: BlacklistRecord = { pubkey, at, expiresAt: at + BLACKLIST_TTL_SECS };
 
     const removed = await db.runTransaction(
@@ -519,13 +506,23 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     return info;
   }
 
+  /** The person blocks a pubkey: the same entry and clean-up as for a violation. False without a validated time. */
+  async function block(pubkey: string): Promise<boolean> {
+    await init();
+    const now = await deps.getNow();
+    if (now === null) return false;
+
+    await blacklistPubkey(pubkey, 'blocked by the user', now);
+    return true;
+  }
+
   // ─── relays ──────────────────────────────────────────────────────────
 
   function isRelayBlocked(url: string | undefined): boolean {
     if (!url) return false;
 
     const until = relayBlocks.get(url);
-    return until !== undefined && until > currentSecs();
+    return until !== undefined && until > heldSecs();
   }
 
   /** The relays that are blocked right now. */
@@ -536,10 +533,11 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   /** Forgets the blocks that have run out and returns those relays, so the caller can connect to them again. */
   async function releaseExpiredRelays(): Promise<string[]> {
     const released: string[] = [];
-    if (!(await refreshTime())) return released;
+    const now = await deps.getNow();
+    if (now === null) return released;
 
     for (const [url, until] of relayBlocks) {
-      if (until <= currentSecs()) {
+      if (until <= now) {
         relayBlocks.delete(url);
         released.push(url);
       }
@@ -552,10 +550,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
    * Blocks a relay for RELAY_BLOCK_SECS. It takes effect at once (in memory);
    * the database write finishes with the ingest call that caused it.
    */
-  function faultRelay(url: string, reason: string): void {
+  function faultRelay(url: string, reason: string, at: number): void {
     if (isRelayBlocked(url)) return;
 
-    const at = currentSecs();
     const record: RelayBlockRecord = { url, reason, at, expiresAt: at + RELAY_BLOCK_SECS };
 
     relayBlocks.set(url, record.expiresAt);
@@ -577,23 +574,24 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
   /** For a relay fault reported from outside the pipeline (the transport saw a message that is not JSON). */
   async function reportRelayFault(url: string, reason: string): Promise<void> {
-    if (!(await refreshTime())) return;
+    const now = await deps.getNow();
+    if (now === null) return;
 
-    faultRelay(url, reason);
+    faultRelay(url, reason, now);
     return Promise.all([...relayBlockWrites]).then(() => undefined);
   }
 
   // ─── RECEIVE ─────────────────────────────────────────────────────────
 
 
-  function receive(item: IngestItem): { event: NostrEvent } | { result: IngestResult } {
+  function receive(item: IngestItem, now: number): { event: NostrEvent } | { result: IngestResult } {
     let value = item.raw;
 
     if (typeof value === 'string') {
       try {
         value = JSON.parse(value);
       } catch {
-        if (item.relay) faultRelay(item.relay, 'sent a message that is not JSON');
+        if (item.relay) faultRelay(item.relay, 'sent a message that is not JSON', now);
         return { result: { status: 'rejected', stage: 'receive', reason: 'not valid JSON', malformed: true } };
       }
     }
@@ -602,7 +600,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
     if (shape.ok === false) {
       // An oversized event is something anybody can sign; everything else cannot come from an honest relay.
-      if (item.relay && !shape.tooLarge) faultRelay(item.relay, `sent something that is not an event: ${shape.reason}`);
+      if (item.relay && !shape.tooLarge) faultRelay(item.relay, `sent something that is not an event: ${shape.reason}`, now);
       return { result: { status: 'rejected', stage: 'receive', reason: shape.reason, malformed: true } };
     }
 
@@ -639,7 +637,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       return items.map(() => failure);
     }
 
-    if (!(await refreshTime())) {
+    const now = await deps.getNow();
+
+    if (now === null) {
       const failure: IngestResult = { status: 'error', reason: 'no validated time' };
       return items.map(() => failure);
     }
@@ -654,7 +654,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
         return;
       }
 
-      const received = receive(item);
+      const received = receive(item, now);
 
       if ('result' in received) {
         results[index] = received.result;
@@ -665,7 +665,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
         const key = `${item.relay}\n${received.event.id}`;
 
         if (delivered.has(key)) {
-          faultRelay(item.relay, 'delivered the same event twice in one answer');
+          faultRelay(item.relay, 'delivered the same event twice in one answer', now);
           results[index] = relayDropped(item.relay);
           return;
         }
@@ -710,7 +710,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
         const outcome = await dedupAndProcess(event, snapshot);
         results[index] = outcome.result;
 
-        if (outcome.relayFault && relay) faultRelay(relay, outcome.relayFault);
+        if (outcome.relayFault && relay) faultRelay(relay, outcome.relayFault, now);
 
         // A failed verification leaves the id open: a genuine copy from another relay may follow.
         if (outcome.result.status !== 'error' && !(outcome.result.status === 'rejected' && outcome.result.stage !== 'apply')) {
@@ -806,15 +806,19 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     }
 
     // APPLY
-    const verdict = validateEvent(event, ruleContext());
-    if (verdict.ok === false) return { result: await reject(event.pubkey, verdict), closes: true };
+    // Asked right before the event is judged: it may have waited, or the device slept, since it arrived.
+    const now = await deps.getNow();
+    if (now === null) return { result: { status: 'error', reason: 'no validated time' }, closes: false };
+
+    const verdict = validateEvent(event, { nowSecs: now });
+    if (verdict.ok === false) return { result: await reject(event.pubkey, verdict, now), closes: true };
 
     const validated = verdict.value;
     let accept: LiveAccept | undefined;
 
     if (validated.type === 'position') {
       const parsed = validatePositionPlaintext(plaintext as string);
-      if (parsed.ok === false) return { result: await reject(event.pubkey, parsed), closes: true };
+      if (parsed.ok === false) return { result: await reject(event.pubkey, parsed, now), closes: true };
       // The long lifetime belongs to the end of a match and to nothing else.
       if ((parsed.value.end !== undefined) !== (validated.expiresAt - event.created_at === LIVE_END_TTL_SECS)) {
         return { result: rejected('apply', 'position lifetime does not fit its content'), closes: true };
@@ -828,20 +832,20 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       // Readable only for the rider it is meant for; for everybody else this is a claim like any other.
       const text = deps.decrypt ? await deps.decrypt({ ...event, content: validated.content.accept }) : null;
       if (text !== null) {
-        const parsed = validateAcceptPlaintext(text, event.created_at);
-        if (parsed.ok === false) return { result: await reject(event.pubkey, parsed), closes: true };
+        const parsed = validateAcceptPlaintext(text);
+        if (parsed.ok === false) return { result: await reject(event.pubkey, parsed, now), closes: true };
         accept = parsed.value;
       }
     }
 
     // PERSIST
-    return persist(event, validated, accept);
+    return persist(event, validated, accept, now);
   }
 
-  async function reject(pubkey: string, verdict: Extract<Verdict<unknown>, { ok: false }>): Promise<IngestResult> {
+  async function reject(pubkey: string, verdict: Extract<Verdict<unknown>, { ok: false }>, now: number): Promise<IngestResult> {
     if (!verdict.blacklist) return rejected('apply', verdict.reason);
 
-    const info = await blacklistPubkey(pubkey, verdict.reason);
+    const info = await blacklistPubkey(pubkey, verdict.reason, now);
     return rejected('apply', verdict.reason, info);
   }
 
@@ -849,6 +853,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     event: NostrEvent,
     validated: Validated,
     accept: LiveAccept | undefined,
+    now: number,
   ): Promise<Outcome> {
     switch (validated.type) {
       case 'live':
@@ -856,23 +861,23 @@ export function createPipeline(overrides: PipelineDeps = {}) {
         return { result: { status: 'live', event, claim: validated, accept }, closes: true };
 
       case 'tombstone':
-        return persistTombstone(event, validated);
+        return persistTombstone(event, validated, now);
 
       // Handled before persisting (see verifyApplyPersist).
       case 'position':
         return { result: { status: 'stale' }, closes: true };
 
       default:
-        return persistEntity(event, validated);
+        return persistEntity(event, validated, now);
     }
   }
 
-  async function persistEntity(event: NostrEvent, validated: ValidatedListing | ValidatedMission): Promise<Outcome> {
+  async function persistEntity(event: NostrEvent, validated: ValidatedListing | ValidatedMission, now: number): Promise<Outcome> {
     const db = await getDb();
     const storeName = entityStoreOf(event.kind);
     const entityId = `${event.pubkey}:${validated.dTag}`;
     const key = tombstoneId(event.kind, event.pubkey, validated.dTag);
-    const expired = validated.expiresAt <= currentSecs();
+    const expired = validated.expiresAt <= now;
 
     const record = validated.type === 'listing' ? buildListingRecord(event, validated) : buildMissionRecord(event, validated);
 
@@ -913,9 +918,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     return { result: outcome, closes: true };
   }
 
-  async function persistTombstone(event: NostrEvent, validated: ValidatedTombstone): Promise<Outcome> {
+  async function persistTombstone(event: NostrEvent, validated: ValidatedTombstone, now: number): Promise<Outcome> {
     // An expired tombstone is not considered (see SharedValidationRules): the entity it retires has run out as well.
-    if (validated.expiresAt <= currentSecs()) return { result: { status: 'stale' }, closes: true };
+    if (validated.expiresAt <= now) return { result: { status: 'stale' }, closes: true };
 
     const db = await getDb();
     const storeName = entityStoreOf(event.kind);
@@ -984,21 +989,26 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
   // ─── rate limit ──────────────────────────────────────────────────────
 
-  /** What a pubkey has active right now, from the database. */
-  async function activeNow(pubkey: string): Promise<ActiveEntities> {
-    await refreshTime();
+  /**
+   * What a pubkey has active, from the database. `at` is the `created_at` of the
+   * event its publisher is about to sign. Without it the count is made at the
+   * newest `created_at` held of the pubkey, per class: only the sender's own
+   * stamps are compared, never his with ours.
+   */
+  async function activeEntities(pubkey: string, at?: number): Promise<ActiveEntities> {
     const db = await getDb();
-    const nowSecs = currentSecs();
 
     const [listings, missions] = await Promise.all([
       db.getAllFromIndex<ListingRecord>(STORE_LISTINGS, IDX_AUTHOR, { query: pubkey }),
       db.getAllFromIndex<MissionRecord>(STORE_MISSIONS, IDX_AUTHOR, { query: pubkey }),
     ]);
 
-    return {
-      listing: listings.filter((r) => r.expiresAt > nowSecs).map((r) => r.dTag),
-      mission: missions.filter((r) => r.expiresAt > nowSecs).map((r) => r.dTag),
+    const activeOf = (records: Array<ListingRecord | MissionRecord>) => {
+      const moment = at ?? records.reduce((newest, r) => Math.max(newest, r.createdAt), 0);
+      return records.filter((r) => r.expiresAt > moment).map((r) => r.dTag);
     };
+
+    return { listing: activeOf(listings), mission: activeOf(missions) };
   }
 
   function scheduleLimitCheck(pubkey: string): void {
@@ -1030,11 +1040,12 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     if (!deps.fetchAuthorEvents) return;
     if (isBlacklisted(pubkey)) return;
 
-    const startedAt = currentSecs();
+    const startedAt = await deps.getNow();
+    if (startedAt === null) return;
     const last = lastChecked.get(pubkey);
     if (last !== undefined && startedAt - last < RECHECK_COOLDOWN_SECS) return;
 
-    const violated = limitViolation(await activeNow(pubkey));
+    const violated = limitViolation(await activeEntities(pubkey));
     if (violated === null || checking.size >= MAX_CONCURRENT_RECHECKS) return;
 
     checking.add(pubkey);
@@ -1042,13 +1053,15 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
     try {
       // Each relay's answer goes through this pipeline on its own, relay by relay; only then is the count made.
-      await deps.fetchAuthorEvents(pubkey);
+      await deps.fetchAuthorEvents(pubkey, startedAt);
 
-      const confirmed = limitViolation(await activeNow(pubkey));
+      const confirmed = limitViolation(await activeEntities(pubkey));
+      if (confirmed === null) return;
 
-      if (confirmed !== null) {
-        await blacklistPubkey(pubkey, `more than ${LIMITS[confirmed]} ${confirmed} entities active at the same time`);
-      }
+      const now = await deps.getNow();
+      if (now === null) return;
+
+      await blacklistPubkey(pubkey, `more than ${LIMITS[confirmed]} ${confirmed} entities active at the same time`, now);
     } finally {
       checking.delete(pubkey);
     }
@@ -1066,7 +1079,8 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     isBlacklisted,
     idle,
     forget,
-    activeEntities: activeNow,
+    activeEntities,
+    block,
     isRelayBlocked,
     blockedRelays,
     releaseExpiredRelays,

@@ -13,12 +13,14 @@ import type { LocationValue } from '../hexmenu/domains';
 import {
   backToSearching,
   claimIdOf,
+  declineSearch,
   endSession,
   fits,
   heardPartner,
   liveTimings,
   none,
   noteSighting,
+  searchIdOf,
   startSharing,
   stepShared,
   takeClaim,
@@ -58,13 +60,9 @@ const tick: LiveTick = (state, now) => {
 
   if (state.status === 'confirming') {
     const { windowAt, silenceAt } = state.deadlines;
-    // The whole window without an answer: this rider is not offered again.
-    if (windowAt !== undefined && windowAt <= now) {
-      return backToSearching({ ...state, declined: [...state.declined, state.currentOffer!.pubkey] }, 'not_selected', now);
-    }
-    // The rider has gone quiet; if he comes back, he is offered again.
-    if (silenceAt !== undefined && silenceAt <= now) return backToSearching(state, 'not_selected', now);
-    return none(state);
+    // The whole window without an answer, or the rider has gone quiet.
+    const over = (windowAt !== undefined && windowAt <= now) || (silenceAt !== undefined && silenceAt <= now);
+    return over ? backToSearching(declineSearch(state), 'not_selected', now) : none(state);
   }
 
   if (state.status !== 'searching') return none(state);
@@ -105,19 +103,21 @@ function onRiderAnswer(state: DriverState, input: ClaimInput, body: any, now: nu
 
   // A new claim id: the rider has given this attempt up and searches again. That claim is looked at like any other.
   if (input.requestId !== offer.requestId) {
-    const back = backToSearching(state, 'not_selected', now);
+    const back = backToSearching(declineSearch(state), 'not_selected', now);
     const next = onRequest(back.state as DriverState, input, body, now);
     return { state: next.state, actions: [...back.actions, ...next.actions] };
   }
-  if (body?.status === 'cancelled') return backToSearching(state, 'request_withdrawn', now);
+  if (body?.status === 'cancelled') return backToSearching(declineSearch(state), 'request_withdrawn', now);
   if (body?.status !== 'matched') {
     return none(heardPartner({ ...state, currentOffer: { ...offer, expiresAt: input.expiresAt } }, now));
   }
 
-  // Another driver was taken.
-  if (body.winnerPubkey !== state.ownPubkey || body.winnerOfferId !== claimIdOf(state)) return backToSearching(state, 'not_selected', now);
-  // Made after the accept, and received within the window.
-  if (input.createdAt < state.acceptedAt! || now >= state.handshakeUntil!) return none(state);
+  // Another driver was taken: nothing against this rider.
+  if (body.winnerPubkey !== state.ownPubkey) return backToSearching(state, 'not_selected', now);
+  // This driver, but another attempt of his.
+  if (body.winnerOfferId !== claimIdOf(state)) return backToSearching(declineSearch(state), 'not_selected', now);
+  // Received within the window.
+  if (now >= state.handshakeUntil!) return none(state);
   return confirmMatch(state, now);
 }
 
@@ -127,7 +127,7 @@ function onRequest(state: DriverState, input: ClaimInput, body: any, now: number
   if (body?.status === 'cancelled') return dropCandidate(state, input.pubkey, 'request_withdrawn');
   if (body?.status === 'matched') return dropCandidate(state, input.pubkey);
   if (body?.status !== 'searching' || !fits(body, state.content)) return none(state);
-  if (state.declined.includes(input.pubkey)) return none(state);
+  if (state.declined.includes(input.pubkey) || state.declined.includes(`${input.pubkey}:${searchIdOf(input.requestId)}`)) return none(state);
 
   const loc = body?.location as LocationValue | undefined;
   if (loc?.geometry === 'route' && (!isCoordinate(loc.from) || !isCoordinate(loc.to))) return none(state);

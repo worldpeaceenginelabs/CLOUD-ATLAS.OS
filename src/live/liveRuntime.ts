@@ -54,6 +54,7 @@ import {
 } from '../orchestrator/SharedValidationRules';
 import { appStore } from '../orchestrator/appStore';
 import { devicePosition } from '../cesium/location';
+import { getNow, cachedNow } from '../orchestrator/TimeSync';
 import {
   type IngestItem,
   type IngestResult,
@@ -80,14 +81,12 @@ export interface IngestHooks {
 export interface LiveHost {
   /** Null until the keys are loaded and the client exists. */
   getClient(): NostrClient | null;
-  /** The validated time, asked afresh; null when it cannot be checked. */
-  requireNow(): Promise<number | null>;
-  /** The validated time carried forward since the last requireNow(). */
-  nowSecs(): number;
   /** Runs relay events through ReceiveVerifyApply. */
   ingestRaw(items: IngestItem[], hooks: IngestHooks): Promise<unknown>;
   /** The pipeline forgets the ids of a session that is over. */
   forgetSeen(ids: Iterable<string>): void;
+  /** Blocks a pubkey like a violation would; false without a validated time. */
+  block(pubkey: string): Promise<boolean>;
   /** Shows an error to the person. */
   fail(message: string): void;
   timeUnavailable: string;
@@ -97,13 +96,12 @@ export interface LiveHost {
   isDestroyed(): boolean;
 }
 
-export type LiveButton = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'again' | 'pill';
+export type LiveButton = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'again' | 'block' | 'pill';
 
 export type LiveRuntimeApi = ReturnType<typeof createLiveRuntime>;
 
 export function createLiveRuntime(host: LiveHost) {
-  const { requireNow, nowSecs, ingestRaw, fail } = host;
-  const publishTime = requireNow;
+  const { ingestRaw, fail } = host;
 
   /** `created_at` of the last claim we published per LIVE session: a status change within the second of a heartbeat must still be newer. */
   const liveLastCreatedAt = new Map<string, number>();
@@ -161,18 +159,14 @@ export function createLiveRuntime(host: LiveHost) {
     positions?: { key: string; sub: SubscriptionHandle };
   }
 
-  /** The validated time for "40 s ago" (overlay and map): refreshed every few seconds, never read from the device clock. */
-  function refreshLiveNow() {
+  /** The validated time for "40 s ago" (overlay and map): asked every few seconds. */
+  async function refreshLiveNow() {
     if (liveState) diagState(); // DIAG
     if (!liveState) return;
-    try {
-      const liveNow = nowSecs();
-      appStore.update((s) => (s.liveNow === liveNow ? s : { ...s, liveNow }));
-    } catch {
-      // No validated time yet.
-    }
+    const liveNow = await getNow();
+    if (liveNow !== null) appStore.update((s) => (s.liveNow === liveNow ? s : { ...s, liveNow }));
   }
-  const liveClock = setInterval(refreshLiveNow, LIVE_CLOCK_REFRESH_MS);
+  const liveClock = setInterval(() => void refreshLiveNow(), LIVE_CLOCK_REFRESH_MS);
 
   let liveState: LiveState | null = null;
   let liveRuntime: LiveRuntime = {};
@@ -257,11 +251,11 @@ export function createLiveRuntime(host: LiveHost) {
 
   /** Takes up a stored session: its deadlines are absolute, so it simply goes on. */
   async function resumeStoredLive(stored: LiveState) {
-    let now = await requireNow();
+    let now = await getNow();
     // Without a validated time nothing can be judged: asked again shortly, the session waits.
     while (now === null && !host.isDestroyed()) {
       await new Promise((r) => setTimeout(r, LIVE_HEARTBEAT_RETRY_SECS * 1000));
-      now = await requireNow();
+      now = await getNow();
     }
     if (now === null || host.isDestroyed() || liveState) return;
 
@@ -272,8 +266,8 @@ export function createLiveRuntime(host: LiveHost) {
     void saveStoredLiveSession(liveState);
     reportBusy();
     runLiveActions(liveState.dTag, step.actions);
-    syncLiveSubs();
-    armLiveTimer();
+    syncLiveSubs(now);
+    armLiveTimer(now);
   }
 
   /** At the start: first a session that was running, then what an earlier one still has to tell its partner. */
@@ -328,21 +322,45 @@ export function createLiveRuntime(host: LiveHost) {
    * pipeline), the timer, GPS and the results of sending all come through
    * here. Inputs of a session that is gone or replaced are dropped.
    */
-  function dispatch(dTag: string, input: LiveInput, now?: number) {
+  function dispatch(dTag: string, input: LiveInput, now: number | null = cachedNow()) {
     if (!liveState || liveState.dTag !== dTag) return;
-    const step = stepLive(liveState, input, now ?? nowSecs());
+    // Closing a picture needs no time: the machine does not look at it.
+    if (input.type === 'dismiss') now ??= 0;
+    if (now === null) {
+      void dispatchLater(dTag, input);
+      return;
+    }
+    const step = stepLive(liveState, input, now);
     liveState = step.state;
     // Stored before anything is done: whatever the actions start, a reload finds the state they started from.
     // A session that is over is not stored: it is host.isDestroyed() (action 'destroy').
     if (liveBusy()) void saveStoredLiveSession(liveState);
     runLiveActions(dTag, step.actions);
-    syncLiveSubs();
-    armLiveTimer();
+    syncLiveSubs(now);
+    armLiveTimer(now);
     reportBusy();
   }
 
+  /**
+   * No validated time at hand (the hour is over, or the device slept): it is
+   * fetched first. Without one nothing happens to the ride: a tap is answered
+   * with the error, everything else waits.
+   */
+  async function dispatchLater(dTag: string, input: LiveInput) {
+    let now = await getNow();
+    while (now === null && liveState?.dTag === dTag && !host.isDestroyed()) {
+      if (input.type === 'cancel' || input.type.startsWith('user')) {
+        fail(host.timeUnavailable);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, LIVE_HEARTBEAT_RETRY_SECS * 1000));
+      now = await getNow();
+    }
+    if (now !== null) dispatch(dTag, input, now);
+  }
+
   /** Wakes the machine at its nearest deadline: one timer, replaced after every step, never stacked. */
-  function armLiveTimer() {
+  function armLiveTimer(now: number) {
     clearTimeout(liveRuntime.timer);
     liveRuntime.timer = undefined;
     if (!liveState) return;
@@ -351,17 +369,16 @@ export function createLiveRuntime(host: LiveHost) {
     if (next === null) return;
 
     const dTag = liveState.dTag;
-    const delayMs = Math.max(LIVE_TIMER_MIN_MS, (next - nowSecs()) * 1000);
+    const delayMs = Math.max(LIVE_TIMER_MIN_MS, (next - now) * 1000);
     liveRuntime.timer = setTimeout(() => void liveTick(dTag), delayMs);
   }
 
-  /** The timer fired: the time is asked for afresh (never taken from a stopwatch that may have stood still) and the machine looks at its deadlines. */
+  /** The timer fired: the time is asked for and the machine looks at its deadlines. */
   async function liveTick(dTag: string) {
-    const now = await requireNow();
+    const now = await getNow();
     if (!liveState || liveState.dTag !== dTag) return;
 
     if (now === null) {
-      dispatch(dTag, { type: 'clockLost' });
       // The deadline is overdue but cannot be judged: ask again in a moment instead of spinning.
       clearTimeout(liveRuntime.timer);
       liveRuntime.timer = setTimeout(() => void liveTick(dTag), LIVE_HEARTBEAT_RETRY_SECS * 1000);
@@ -391,11 +408,9 @@ export function createLiveRuntime(host: LiveHost) {
     diagInfo('Kategorie', categoriesOf(s.content).join(',') || 'KEINE');
     diagInfo('Fahrzeug', vehiclesOf(s.content).join(',') || 'KEINE');
     diagInfo('AnyPay', anypayOf(s.content).join(',') || 'KEINE');
-    try {
-      diagClock(nowSecs());
-    } catch {
-      diagInfo('Zeit (UTC)', 'nicht geprüft');
-    }
+    const time = cachedNow();
+    if (time === null) diagInfo('Zeit (UTC)', 'nicht geprüft');
+    else diagClock(time);
   }
 
   function syncLiveStore() {
@@ -407,7 +422,7 @@ export function createLiveRuntime(host: LiveHost) {
       partnerNotInformed: liveOrders.some((o) => o.kind === 'cancel' && o.session === dTag),
     };
     appStore.update((s) => ({ ...s, live: record }));
-    refreshLiveNow();
+    void refreshLiveNow();
   }
 
   function runLiveAction(dTag: string, action: LiveAction) {
@@ -471,7 +486,7 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   /** Opens, changes and closes the subscriptions so that they fit the state. */
-  function syncLiveSubs() {
+  function syncLiveSubs(now: number) {
     const client = host.getClient();
     if (!client || !liveState) return;
     const s = liveState;
@@ -480,7 +495,7 @@ export function createLiveRuntime(host: LiveHost) {
     const partner = s.status === 'matched' ? partnerOf(s)?.pubkey : undefined;
     const peer = watchedPeer(s);
     // Claims older than a minute are of no use any more.
-    const recent = () => nowSecs() - LIVE_LOOKBACK_SECS;
+    const recent = () => now - LIVE_LOOKBACK_SECS;
 
     const tags = looking ? { t: [counterTagOf(s)], g: searchCells(s), m: matchValuesOf(s.content) } : null;
     liveRuntime.discovery = syncLiveSub(liveRuntime.discovery, `live-disc-${s.dTag}`, tags && JSON.stringify(tags), () =>
@@ -498,7 +513,7 @@ export function createLiveRuntime(host: LiveHost) {
 
     // From the match on: the partner's positions, nothing else.
     liveRuntime.positions = syncLiveSub(liveRuntime.positions, `live-pos-${s.dTag}`, partner ?? null, () =>
-      buildFilter({ kinds: [POSITION_KIND], authors: [partner!], tags: { p: [host.getClient()!.pubkey] }, since: nowSecs() - LIVE_END_TTL_SECS }),
+      buildFilter({ kinds: [POSITION_KIND], authors: [partner!], tags: { p: [host.getClient()!.pubkey] }, since: now - LIVE_END_TTL_SECS }),
     );
   }
 
@@ -574,7 +589,7 @@ export function createLiveRuntime(host: LiveHost) {
     const result = await (async (): Promise<{ ok: boolean; expiresAt: number } | null> => {
       if (!client) return { ok: false, expiresAt: 0 };
 
-      const now = await publishTime();
+      const now = await getNow();
       if (now === null) return { ok: false, expiresAt: 0 };
       // Nothing is sent from a session that is over.
       if (!liveState || liveState.dTag !== dTag || !liveBusy()) return null;
@@ -619,7 +634,7 @@ export function createLiveRuntime(host: LiveHost) {
     const client = host.getClient();
     if (!client) return;
 
-    const now = await publishTime();
+    const now = await getNow();
     if (now === null) return;
 
     const createdAt = Math.max(now, lastCreatedAt + 1);
@@ -673,7 +688,7 @@ export function createLiveRuntime(host: LiveHost) {
 
   /** "Done" is sent once. */
   async function sendLiveEnd(action: Extract<LiveAction, { type: 'sendEnd' }>, lastCreatedAt: number) {
-    const now = await publishTime();
+    const now = await getNow();
     if (now !== null) await sendEndEvent(action.to, action.requestId, action.end, Math.max(now, lastCreatedAt + 1));
   }
 
@@ -691,7 +706,7 @@ export function createLiveRuntime(host: LiveHost) {
 
     try {
       for (const order of liveOrders.filter((o) => o.from === host.getClient()!.pubkey)) {
-        const now = await publishTime();
+        const now = await getNow();
         if (now === null || !client) break;
         const createdAt = Math.max(now, order.notBefore);
 
@@ -718,7 +733,7 @@ export function createLiveRuntime(host: LiveHost) {
   async function publishLivePosition(dTag: string) {
     const client = host.getClient();
     const pos = devicePosition.latest();
-    const now = await requireNow();
+    const now = await getNow();
 
     if (!client || !liveState || liveState.dTag !== dTag) return;
     const s = liveState;
@@ -762,7 +777,7 @@ export function createLiveRuntime(host: LiveHost) {
       const { role, model } = s;
       const content = withCurrentPosition(s.content);
       if (!content) return;
-      if ((await requireNow()) === null) {
+      if ((await getNow()) === null) {
         fail(host.timeUnavailable);
         return;
       }
@@ -779,10 +794,26 @@ export function createLiveRuntime(host: LiveHost) {
     }
   }
 
-  /** A button of the overlay was tapped. 'abort' and 'finish' arrive here only after "Sure". */
+  /** The partner of the ride that is over is blocked, on this device only. */
+  async function blockPartner() {
+    const s = liveState;
+    const partner = s && partnerOf(s)?.pubkey;
+    if (!s || !partner) return;
+    if (!(await host.block(partner))) {
+      fail(host.timeUnavailable);
+      return;
+    }
+    dispatch(s.dTag, { type: 'partnerBlocked' });
+  }
+
+  /** A button of the overlay was tapped. 'abort', 'finish' and 'block' arrive here only after "Sure". */
   function tap(button: LiveButton, pillId?: string) {
     if (button === 'again') {
       void liveAgain();
+      return;
+    }
+    if (button === 'block') {
+      void blockPartner();
       return;
     }
     if (!liveState) return;

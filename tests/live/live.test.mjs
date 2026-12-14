@@ -270,9 +270,17 @@ test('the driver\'s confirmation is lost: the rider gives up after the silence a
     await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched');
     await rider.waitFor((p) => p.live?.status === 'searching' && p.live?.notice === 'handshake_failed', 'rider searching again', 12000);
     await driver.waitFor((p) => p.live?.status === 'searching' && p.live?.notice === 'handshake_failed', 'driver searching again', 12000);
-    // The new request is offered to him, and the second attempt goes through.
+    // Neither side takes the other again in this search.
     relay.faults.handle = () => 'ok';
-    await driver.waitFor((p) => p.live?.offer?.requestId === `${rider.live.id}.1`, 'the new request', 25000);
+    await sleep(2000);
+    assert.ok(claims(relay, 'need-').some((e) => e.tags.find((t) => t[0] === 'd')[1] === `${rider.live.id}.1`), 'the rider searches on');
+    assert.equal(driver.live.offer, null);
+    // A new search of the rider is offered, and that one goes through.
+    const before = rider.live.id;
+    rider.click('Cancel Request');
+    await rider.waitFor((p) => !p.live, 'the old search closed');
+    rider.submit('search', RIDER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer && !p.live.offer.requestId.startsWith(before), 'the new search', 25000);
     driver.click('Accept');
     await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched', 12000);
     await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched', 12000);
@@ -436,6 +444,31 @@ test('the rider cancels the ride: asked first, then both end on a frozen screen;
 
     rider.click('Close');
     await rider.waitFor((p) => p.live === null, 'rider closed');
+  } finally { close(); }
+});
+
+test('a driver blocks the rider of a cancelled ride: asked first, and a new search of his is not offered', async () => {
+  const { peers: [rider, driver], close } = await matchedPeers();
+  try {
+    rider.click('Cancel');
+    await sleep(300);
+    rider.click('Sure');
+    await driver.waitFor((p) => p.live?.endReason === 'partner_aborted', 'driver told');
+    await rider.waitFor((p) => p.live?.status === 'ended', 'rider ended');
+
+    driver.click('Block');
+    await sleep(300);
+    driver.click('Sure');
+    await driver.waitFor((p) => p.live?.partnerBlocked === true, 'blocked');
+
+    driver.click('Offer Again');
+    await driver.waitFor((p) => p.live?.status === 'searching', 'driver offers again');
+    rider.click('Close');
+    await rider.waitFor((p) => p.live === null, 'rider closed');
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching again');
+    await sleep(3000);
+    assert.equal(driver.live.offer, null);
   } finally { close(); }
 });
 
