@@ -46,6 +46,8 @@ export class Peer {
   }
   /** The device position this peer reports from now on. */
   position(latitude, longitude) { this.send({ cmd: 'position', value: { latitude, longitude } }); }
+  /** No time service answers any more (and the time the app had is gone), or they are back. */
+  time(down) { this.send({ cmd: 'time', down }); }
   /** Shortens the handshake's waiting times for a test. */
   timings(values) { this.send({ cmd: 'timings', values }); }
   /** The page is reloaded; resolves once the new instance has been created. */

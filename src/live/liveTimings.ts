@@ -32,6 +32,8 @@ export const LIVE_OLD_CELL_SECS = 30;
 
 // ─── Handshake ──────────────────────────────────────────────────────
 
+/** A driver's accept that could not be sent (no time, no relays, request not heard of) is given up this long after the tap. */
+export const LIVE_ACCEPT_WAIT_SECS = 30;
 /** Pause before a failed publish of a `matched` claim is tried again. */
 export const LIVE_MATCH_RETRY_SECS = 2;
 /**
@@ -48,6 +50,7 @@ export const liveTimings = {
   /** The whole handshake, counted from the accept. */
   handshakeSecs: LIVE_HANDSHAKE_SECS,
   silenceSecs: LIVE_PARTNER_SILENCE_SECS,
+  acceptWaitSecs: LIVE_ACCEPT_WAIT_SECS,
 };
 
 export function setLiveTimings(values: Partial<typeof liveTimings>): void {

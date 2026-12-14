@@ -5,7 +5,6 @@
  */
 
 const BASE_URL = 'https://nominatim.openstreetmap.org';
-const USER_AGENT = 'CloudAtlasOS/1.0';
 
 export interface NominatimResult {
   place_id: number;
@@ -47,9 +46,7 @@ async function throttledFetch(url: string): Promise<Response> {
     await new Promise(resolve => setTimeout(resolve, MIN_INTERVAL_MS - elapsed));
   }
   lastRequestTime = performance.now();
-  return fetch(url, {
-    headers: { 'User-Agent': USER_AGENT },
-  });
+  return fetch(url);
 }
 
 // Simple LRU cache

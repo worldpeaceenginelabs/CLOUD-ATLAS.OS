@@ -93,10 +93,16 @@ export interface LiveCandidate {
   expiresAt: number;
 }
 
-/** Something that has to reach the partner although the session that says it may be gone: kept until two relays confirmed it. */
+/**
+ * The outbox: what the person (or the handshake) has decided and still has to be carried out, although the session
+ * that says it may be gone. A message is kept until two relays confirmed it, a block until it is entered.
+ */
 export interface LiveOrder {
-  /** `failed`: the handshake did not stand on the rider's side, although he has published `matched`. */
-  kind: 'cancel' | 'failed';
+  /**
+   * `failed`: the handshake did not stand on the rider's side, although he has published `matched`.
+   * `block`: entered on this device only, nothing is sent.
+   */
+  kind: 'cancel' | 'done' | 'failed' | 'block';
   to: string;
   /** The rider's claim id of this match. */
   requestId: string;
@@ -205,8 +211,10 @@ export interface DriverState extends LiveBase {
   matchCode: string;
   candidateQueue: LiveCandidate[];
   currentOffer: LiveCandidate | null;
-  /** When the driver accepted the current offer; set while confirming. */
+  /** When the accept of the current offer was sent. While confirming without it, the accept still waits to be sent. */
   acceptedAt?: number;
+  /** Two relays have confirmed a claim that carries the accept. */
+  acceptOut?: boolean;
 }
 
 export type LiveState = RiderState | DriverState;
@@ -214,7 +222,7 @@ export type LiveState = RiderState | DriverState;
 export type ClaimPurpose = 'start' | 'heartbeat' | 'accept' | 'match' | 'confirm' | 'revert';
 
 export type LiveInput =
-  | { type: 'claimResult'; purpose: ClaimPurpose; ok: boolean; expiresAt: number; claimNo: number }
+  | { type: 'claimResult'; purpose: ClaimPurpose; ok: boolean; expiresAt: number; claimNo: number; accept?: boolean }
   /** Time has passed: the machine looks at its deadlines. */
   | { type: 'tick' }
   /** `requestId`: the claim id. `accept`: what a driver's claim says to this rider only. */
@@ -224,6 +232,10 @@ export type LiveInput =
   /** The driver's own position, read again before a renewal of his claim. */
   | { type: 'moved'; lat: number; lon: number }
   | { type: 'userAccept' }
+  /** Driver: time and relays are there, the waiting accept goes out now. */
+  | { type: 'acceptSend' }
+  /** Driver: the accept of this attempt has waited long enough. */
+  | { type: 'acceptTimeout'; claimNo: number }
   | { type: 'userReject' }
   /** The partner of a ride that is over has been blocked. */
   | { type: 'partnerBlocked' }
@@ -244,10 +256,10 @@ export type LiveAction =
   | { type: 'publishClaim'; purpose: ClaimPurpose }
   /** The last claim of a session that is going away: body and tags are complete, no state is read. */
   | { type: 'publishFinal'; claimId: string; tags: string[][]; body: string }
-  /** Keep and send until two relays confirmed it. */
+  /** Into the outbox. */
   | { type: 'order'; order: LiveOrder }
-  /** "The ride is done": the position event that says so, sent once. */
-  | { type: 'sendEnd'; end: 'done'; to: string; requestId: string }
+  /** Driver: wait for time, relays and a live request, then report back with `acceptSend`; `acceptTimeout` after LIVE_ACCEPT_WAIT_SECS. */
+  | { type: 'sendAccept' }
   /** Send the own position and quick reply; the executor reads the device position and builds the message from the state, then reports back with `positionResult`. */
   | { type: 'sendPosition' }
   /** The session is over: everything it holds outside this state goes (subscriptions, storage, caches, locks). */
@@ -573,18 +585,12 @@ export function partnerOf(state: LiveState): { pubkey: string; requestId: string
   return state.currentOffer ? { pubkey: state.currentOffer.pubkey, requestId: state.currentOffer.requestId } : null;
 }
 
-/**
- * The person ends the ride: it is over here at once. A cancel is kept and sent
- * until it has arrived; "done" is sent once.
- */
+/** The person ends the ride: it is over here at once. Telling the partner goes through the outbox. */
 function onUserEnd(state: LiveState, kind: 'abort' | 'done'): LiveStep {
   const partner = partnerOf(state);
   if (state.status !== 'matched' || !partner) return none(state);
 
-  const tell: LiveAction =
-    kind === 'abort'
-      ? { type: 'order', order: { kind: 'cancel', to: partner.pubkey, requestId: partner.requestId } }
-      : { type: 'sendEnd', end: 'done', to: partner.pubkey, requestId: partner.requestId };
+  const tell: LiveAction = { type: 'order', order: { kind: kind === 'abort' ? 'cancel' : 'done', to: partner.pubkey, requestId: partner.requestId } };
 
   const ended = endSession(state, 'ended', kind === 'done' ? 'self_done' : 'self_aborted');
   return { state: ended.state, actions: [tell, ...ended.actions] };
@@ -731,6 +737,7 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, tick
         actions.push({ type: 'syncStore' });
       }
       if (renewsClaim(s)) s = { ...s, expiresAt: input.expiresAt, deadlines: { ...s.deadlines, heartbeatAt: heartbeatAt(input.expiresAt, now) } };
+      if (input.accept && s.role === 'provider' && s.status === 'confirming') s = { ...s, acceptOut: true };
 
       return { state: s, actions };
     }
@@ -763,15 +770,31 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, tick
 }
 
 /**
- * A session that was stored and is picked up again (after a reload, or in
- * another window): the deadlines are absolute, so the machine simply goes on.
- * The subscriptions follow from the state; what the reload interrupted is
- * sent again. Nothing ends because of the reload. A session that was already
- * over is not shown again.
+ * A stored session is judged when the app starts again (deadlines are absolute). What is still running goes on and
+ * what the restart interrupted is sent again. What has run out in the meantime is dropped without a picture: a search
+ * or offer whose claim has lapsed, a handshake whose window is over. A matched ride never runs out.
  */
 export function restoreLive(state: LiveState, now: number): LiveStep {
-  if (state.status === 'cancelled' || state.status === 'expired' || state.status === 'ended') {
-    return { state, actions: [{ type: 'destroy' }, { type: 'discard' }] };
+  const dropped = (first: LiveAction[] = []): LiveStep => ({
+    state: { ...state, status: 'expired', deadlines: {} },
+    actions: [...first, { type: 'destroy' }, { type: 'discard' }],
+  });
+
+  if (state.status === 'cancelled' || state.status === 'expired' || state.status === 'ended') return dropped();
+  if (state.status === 'searching' && state.expiresAt <= now) return dropped();
+
+  if (state.status === 'confirming') {
+    if (state.role === 'requester' && state.handshakeUntil !== undefined && state.handshakeUntil <= now) {
+      // The driver may show the match already: he still has to hear that it did not stand.
+      return dropped(state.attempt ? [{ type: 'order', order: { kind: 'failed', to: state.attempt.driver, requestId: claimIdOf(state) } }] : []);
+    }
+    if (state.role === 'provider') {
+      if (state.acceptedAt === undefined) {
+        // An accept that was still waiting is not taken up again.
+        return state.expiresAt <= now ? dropped() : backToSearching(state, 'request_unavailable', now);
+      }
+      if (state.handshakeUntil !== undefined && state.handshakeUntil <= now) return dropped();
+    }
   }
 
   const actions: LiveAction[] = [{ type: 'syncStore' }];

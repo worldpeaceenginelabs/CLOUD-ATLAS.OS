@@ -30,7 +30,7 @@ import {
   type LiveOrder,
 } from '../../src/live/liveMatch';
 import type { LivePositionMessage } from '../../src/orchestrator/SharedValidationRules';
-import { LIVE_END_TTL_SECS, LIVE_TTL_SECS } from '../../src/live/liveTimings';
+import { LIVE_ACCEPT_WAIT_SECS, LIVE_END_TTL_SECS, LIVE_TTL_SECS } from '../../src/live/liveTimings';
 
 export interface Claim {
   author: string;
@@ -262,8 +262,8 @@ export class SimPeer {
           this.orders.push({ ...a.order, notBefore: this.positionCreated + 1 });
           this.flushOrders();
           break;
-        case 'sendEnd':
-          if (!this.noClock && !this.offline) this.sendEnd(a.to, a.requestId, a.end, Math.max(this.world.now, this.positionCreated + 1));
+        case 'sendAccept':
+          this.sendAccept();
           break;
         case 'sendPosition': {
           const s = this.state!;
@@ -294,6 +294,21 @@ export class SimPeer {
     }
   }
 
+  /** As the Orchestrator does it: out as soon as there is time, network and a living request; given up after the wait. */
+  private sendAccept() {
+    const claimNo = this.state!.claimNo;
+    this.world.after(LIVE_ACCEPT_WAIT_SECS, () => {
+      if (this.state?.claimNo === claimNo) this.feed({ type: 'acceptTimeout', claimNo });
+    });
+    const attempt = () => {
+      const s = this.state;
+      if (!s || s.role !== 'provider' || s.claimNo !== claimNo || s.status !== 'confirming' || s.acceptedAt !== undefined) return;
+      if (!this.noClock && !this.offline && s.currentOffer!.expiresAt > this.world.now) this.feed({ type: 'acceptSend' });
+      else this.world.after(2, attempt);
+    };
+    attempt();
+  }
+
   private sendEnd(to: string, requestId: string, end: NonNullable<LivePositionMessage['end']>, createdAt: number) {
     this.world.sendPosition({ from: this.name, to, matchId: requestId, createdAt, message: { pos: null, end } });
   }
@@ -302,7 +317,7 @@ export class SimPeer {
   flushOrders() {
     if (this.noClock || this.offline) return;
     this.orders = this.orders.filter((o) => {
-      this.sendEnd(o.to, o.requestId, o.kind, Math.max(this.world.now, o.notBefore));
+      if (o.kind !== 'block') this.sendEnd(o.to, o.requestId, o.kind, Math.max(this.world.now, o.notBefore));
       return false;
     });
   }
@@ -333,7 +348,7 @@ export class SimPeer {
     // "Encrypted" for one reader: only the addressee gets it back out of the claim.
     const accept = acceptOf(s);
     if (fate !== 'lost') this.publishRaw(claimIdOf(s), claimTags(s, expiresAt), claimBody(s, accept ? JSON.stringify(accept) : undefined), createdAt, expiresAt);
-    this.feed({ type: 'claimResult', purpose, ok: fate === 'ok', expiresAt, claimNo: s.claimNo });
+    this.feed({ type: 'claimResult', purpose, ok: fate === 'ok', expiresAt, claimNo: s.claimNo, accept: fate === 'ok' && !!accept });
   }
 
   onClaim(c: Claim) {

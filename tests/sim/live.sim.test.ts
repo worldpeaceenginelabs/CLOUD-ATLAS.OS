@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SimWorld, type Claim, type SimPeer } from './net';
-import { initLive, searchCells, discoveryCells, claimTags, liveTimings, type DriverState, type LiveState, type RiderState } from '../../src/live/liveMatch';
+import { initLive, searchCells, discoveryCells, claimTags, liveTimings, restoreLive, type DriverState, type LiveState, type RiderState } from '../../src/live/liveMatch';
 import { cellsInParent, cells5x5, encode } from '../../src/orchestrator/geohash';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
@@ -679,4 +679,127 @@ test('a "matched" of the rider stamped a few seconds before the accept still mat
 
 test('the handshake window is 60 s', () => {
   assert.equal(liveTimings.handshakeSecs, 60);
+});
+
+// ─── accept: waiting to be sent ────────────────────────────────────────
+
+test('an accept waits for time and network; the 60 s start when it is sent, not at the tap', () => {
+  const { world, rider, driver } = pair();
+  driver.noClock = true;
+  const tapped = world.now;
+  driver.feed({ type: 'userAccept' });
+  assert.equal(driver.status, 'confirming', 'the screen changes with the tap');
+  assert.equal(world.claimLog.filter(isAccept).length, 0);
+  world.advance(20);
+  assert.equal(driver.status, 'confirming');
+  driver.noClock = false;
+  world.advance(3);
+  assert.equal(rider.status, 'matched');
+  assert.equal(driver.status, 'matched');
+  assert.ok(r(rider).attempt!.until >= tapped + 20 + 60, 'the window counts from the sending');
+});
+
+test('an accept that cannot go out in 30 s is given up; the rider is offered again', () => {
+  const { world, rider, driver } = pair();
+  driver.offline = true;
+  driver.feed({ type: 'userAccept' });
+  world.advance(29);
+  assert.equal(driver.status, 'confirming');
+  world.advance(2);
+  assert.equal(driver.status, 'searching');
+  assert.equal(driver.state!.notice, 'request_unavailable');
+  assert.deepEqual(driver.state!.declined, []);
+  driver.offline = false;
+  world.advance(25);
+  assert.equal(d(driver).currentOffer?.pubkey, 'rider');
+  assert.equal(rider.status, 'searching');
+});
+
+test('an accept no relay confirmed does not put the rider on the list; a confirmed one without an answer does', () => {
+  const unconfirmed = pair();
+  unconfirmed.rider.deaf = true;
+  unconfirmed.driver.claimFate = () => 'unconfirmed';
+  unconfirmed.driver.feed({ type: 'userAccept' });
+  unconfirmed.world.advance(31);
+  assert.equal(unconfirmed.driver.status, 'searching');
+  assert.deepEqual(unconfirmed.driver.state!.declined, []);
+
+  const confirmed = pair();
+  confirmed.rider.deaf = true;
+  confirmed.driver.feed({ type: 'userAccept' });
+  confirmed.world.advance(31);
+  assert.equal(confirmed.driver.status, 'confirming', 'confirmed: the handshake has its full time');
+  confirmed.world.advance(31);
+  assert.equal(confirmed.driver.status, 'searching');
+  assert.equal(confirmed.driver.state!.declined.length, 1);
+});
+
+test('while the accept waits, a withdrawn request ends it, and Stop Offering discards it', () => {
+  const withdrawn = pair();
+  withdrawn.driver.noClock = true;
+  withdrawn.driver.feed({ type: 'userAccept' });
+  withdrawn.rider.feed({ type: 'cancel' });
+  withdrawn.world.advance(1);
+  assert.equal(withdrawn.driver.status, 'searching');
+  assert.equal(withdrawn.driver.state!.notice, 'request_withdrawn');
+  assert.deepEqual(withdrawn.driver.state!.declined, []);
+
+  const stopped = pair();
+  stopped.driver.noClock = true;
+  stopped.driver.feed({ type: 'userAccept' });
+  stopped.driver.feed({ type: 'cancel' });
+  stopped.driver.noClock = false;
+  stopped.world.advance(40);
+  assert.equal(stopped.world.claimLog.filter(isAccept).length, 0);
+});
+
+// ─── restart ───────────────────────────────────────────────────────────
+
+const kinds = (actions: { type: string }[]) => actions.map((a) => a.type);
+const copy = (s: LiveState): LiveState => JSON.parse(JSON.stringify(s));
+
+test('restart: a lapsed search or offer is dropped, a running one goes on, a match never lapses', () => {
+  const { world, rider, driver } = pair();
+  for (const p of [rider, driver]) {
+    assert.equal(restoreLive(copy(p.state!), world.now + 5).state.status, 'searching');
+    assert.deepEqual(kinds(restoreLive(copy(p.state!), world.now + 3600).actions), ['destroy', 'discard']);
+  }
+  const m = matched();
+  for (const p of [m.rider, m.driver]) assert.equal(restoreLive(copy(p.state!), m.world.now + 86_400).state.status, 'matched');
+});
+
+test('restart: an expired confirming is dropped; a rider still tells the driver that it did not stand', () => {
+  const { world, rider, driver } = pair();
+  // The driver does not hear the rider's answer: both are left confirming.
+  world.claimDelay = (c, to) => (to === 'driver' && c.author === 'rider' ? 1000 : 0);
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(rider.status, 'confirming');
+  const later = restoreLive(copy(rider.state!), world.now + 120);
+  assert.deepEqual(kinds(later.actions), ['order', 'destroy', 'discard']);
+  assert.equal((later.actions[0] as any).order.kind, 'failed');
+  assert.deepEqual(kinds(restoreLive(copy(driver.state!), world.now + 120).actions), ['destroy', 'discard']);
+});
+
+test('restart: an accept that was still waiting is not taken up again', () => {
+  const { world, driver } = pair();
+  driver.noClock = true;
+  driver.feed({ type: 'userAccept' });
+  const step = restoreLive(copy(driver.state!), world.now + 5);
+  assert.equal(step.state.status, 'searching');
+  assert.deepEqual((step.state as DriverState).declined, []);
+});
+
+test('cancel and done both go through the outbox', () => {
+  for (const kind of ['abort', 'done'] as const) {
+    const { world, rider, driver } = matched();
+    driver.offline = true;
+    driver.feed({ type: 'userEnd', kind });
+    assert.equal(driver.status, 'ended');
+    assert.equal(driver.orders.length, 1);
+    driver.offline = false;
+    driver.flushOrders();
+    world.advance(1);
+    assert.equal(rider.status, 'ended');
+  }
 });

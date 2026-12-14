@@ -692,3 +692,140 @@ test('after a cancel, the next search keeps the destination and takes the pickup
     assert.deepEqual(rider.live.content.location.to, RIDER_CONTENT.location.to);
   } finally { close(); }
 });
+
+// ─── without a validated time a tap still takes effect ─────────────────
+
+async function matchedPair() {
+  const env = await setup(['rider', 'driver']);
+  const [rider, driver] = env.peers;
+  rider.submit('search', RIDER_CONTENT);
+  await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+  driver.submit('offer', DRIVER_CONTENT);
+  await driver.waitFor((p) => p.live?.offer, 'offer');
+  driver.click('Accept');
+  await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched');
+  await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched');
+  return { ...env, rider, driver };
+}
+
+/** A button that asks first. */
+async function sure(peer, label) {
+  peer.click(label);
+  await sleep(200);
+  peer.click('Sure');
+}
+
+test('no time: Cancel Request and Stop Offering close at once', async () => {
+  const { peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+    rider.time(true);
+    driver.time(true);
+    await sleep(300);
+    rider.click('Cancel Request');
+    driver.click('Decline');
+    await rider.waitFor((p) => p.live === null, 'rider closed', 2000);
+    await driver.waitFor((p) => p.live && p.live.offer === null, 'request declined', 2000);
+    driver.click('Stop Offering');
+    await driver.waitFor((p) => p.live === null, 'driver closed', 2000);
+    assert.equal(driver.states.at(-1).lastError, null);
+  } finally { close(); }
+});
+
+for (const [label, endReason] of [['Cancel', 'partner_aborted'], ['Match Code', 'partner_done']]) {
+  test(`no time: "${label}" ends the ride here at once; the rider hears it when the time is back`, async () => {
+    const { rider, driver, close } = await matchedPair();
+    try {
+      driver.time(true);
+      await sleep(300);
+      await sure(driver, label);
+      await driver.waitFor((p) => p.live?.status === 'ended' && p.live.partnerNotInformed, 'ended, not informed yet', 2000);
+      await sleep(1500);
+      assert.equal(rider.live.status, 'matched');
+      driver.time(false);
+      await rider.waitFor((p) => p.live?.endReason === endReason, 'rider hears it', 20000);
+      await driver.waitFor((p) => p.live?.partnerNotInformed === false, 'informed', 5000);
+    } finally { close(); }
+  });
+}
+
+test('restart without time: the matched ride is there at once and can be ended; the message goes out later', async () => {
+  const { rider, driver, close } = await matchedPair();
+  try {
+    driver.time(true);
+    await sleep(300);
+    await driver.reload();
+    await driver.waitFor((p) => p.live?.status === 'matched', 'shown again without time', 3000);
+    await sure(driver, 'Match Code');
+    await driver.waitFor((p) => p.live?.status === 'ended', 'ended', 2000);
+    await driver.reload();
+    await sleep(500);
+    driver.time(false);
+    await rider.waitFor((p) => p.live?.endReason === 'partner_done', 'rider hears it', 20000);
+    await sleep(2500);
+    assert.equal(driver.live, null, 'the ride that was ended does not come back');
+  } finally { close(); }
+});
+
+test('no time: Block is shown at once and holds once the time is back', async () => {
+  const { relay, rider, driver, close } = await matchedPair();
+  try {
+    await sure(rider, 'Cancel');
+    await driver.waitFor((p) => p.live?.status === 'ended', 'driver sees the cancel');
+    driver.time(true);
+    await sleep(300);
+    await sure(driver, 'Block');
+    await driver.waitFor((p) => p.live?.partnerBlocked, 'shown as blocked', 2000);
+    driver.time(false);
+    await sleep(500);
+    driver.click('Offer Again');
+    await driver.waitFor((p) => p.live?.status === 'searching', 'offering again', 20000);
+    rider.click('Close');
+    await rider.waitFor((p) => p.live === null, 'rider closed');
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching again');
+    await claimOnRelay(relay, 'need-');
+    await sleep(2000);
+    assert.equal(driver.live.offer, null, 'the blocked rider is not offered');
+  } finally { close(); }
+});
+
+test('no time: an accept waits and goes out when the time is back', async () => {
+  const { peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+    driver.time(true);
+    await sleep(300);
+    driver.click('Accept');
+    await driver.waitFor((p) => p.live?.status === 'confirming', 'waiting', 2000);
+    await sleep(2500);
+    assert.equal(rider.live.status, 'searching');
+    driver.time(false);
+    await rider.waitFor((p) => p.live?.status === 'matched', 'rider matched', 12000);
+    await driver.waitFor((p) => p.live?.status === 'matched', 'driver matched', 5000);
+  } finally { close(); }
+});
+
+test('an accept that cannot go out is given up after the wait; the rider is offered again', async () => {
+  const { peers: [rider, driver], close } = await setup(['rider', 'driver']);
+  try {
+    driver.timings({ acceptWaitSecs: 3 });
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    driver.submit('offer', DRIVER_CONTENT);
+    await driver.waitFor((p) => p.live?.offer, 'offer');
+    driver.time(true);
+    await sleep(300);
+    driver.click('Accept');
+    await driver.waitFor((p) => p.live?.status === 'searching' && p.live.notice === 'request_unavailable', 'given up', 8000);
+    driver.time(false);
+    await driver.waitFor((p) => p.live?.offer, 'offered again', 40000);
+    assert.equal(rider.live.status, 'searching');
+  } finally { close(); }
+});

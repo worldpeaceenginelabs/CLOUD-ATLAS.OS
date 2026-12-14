@@ -36,6 +36,7 @@ import {
   type LiveInput,
   type LiveAction,
   type ClaimPurpose,
+  type DriverState,
 } from './liveMatch';
 import {
   LIVE_TTL_SECS,
@@ -46,6 +47,7 @@ import {
   LIVE_ORDER_RETRY_MS,
   LIVE_TIMER_MIN_MS,
   LIVE_CLOCK_REFRESH_MS,
+  liveTimings,
 } from './liveTimings';
 import {
   LIVE_KIND,
@@ -67,7 +69,6 @@ import {
   saveLiveOrders,
   type StoredLiveOrder,
 } from './liveSessionStore';
-import { acquireLiveLock, releaseLiveLock } from './liveLock';
 import { createLiveWakeLock } from './wakeLock';
 import { diagReset, diagInfo, diagClock, diagLine, diagConnected, diagFrame } from './liveDiag'; // DIAG
 
@@ -99,6 +100,15 @@ export interface LiveHost {
 export type LiveButton = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'again' | 'block' | 'pill';
 
 export type LiveRuntimeApi = ReturnType<typeof createLiveRuntime>;
+
+/**
+ * Taps (and the end of the accept's waiting time) take effect at once, also without a validated time: none of these
+ * steps looks at it. What they send waits in the outbox for one.
+ */
+const WITHOUT_TIME: ReadonlySet<LiveInput['type']> = new Set(['dismiss', 'cancel', 'userEnd', 'userAccept', 'userReject', 'userPill', 'partnerBlocked', 'acceptTimeout']);
+
+/** Fewer relays than this cannot confirm anything: the accept is not sent yet. */
+const RELAYS_TO_CONFIRM = 2;
 
 export function createLiveRuntime(host: LiveHost) {
   const { ingestRaw, fail } = host;
@@ -152,6 +162,8 @@ export function createLiveRuntime(host: LiveHost) {
    */
   interface LiveRuntime {
     timer?: ReturnType<typeof setTimeout>;
+    /** How long a driver's accept may wait to be sent. */
+    acceptTimer?: ReturnType<typeof setTimeout>;
     /** The three subscriptions a session can have; which are open follows from its state (syncLiveSubs). */
     discovery?: { key: string; sub: SubscriptionHandle };
     accepts?: { key: string; sub: SubscriptionHandle };
@@ -179,11 +191,6 @@ export function createLiveRuntime(host: LiveHost) {
     const client = host.getClient();
     if (!client) return false;
 
-    if (!(await acquireLiveLock(false, onLiveLockLost))) {
-      fail('A live ride is open in another window.');
-      return false;
-    }
-
     const started = initLive({
       role,
       model,
@@ -194,7 +201,6 @@ export function createLiveRuntime(host: LiveHost) {
     });
 
     if ('error' in started) {
-      releaseLiveLock();
       fail(started.error);
       return false;
     }
@@ -226,22 +232,17 @@ export function createLiveRuntime(host: LiveHost) {
 
   /** A new ride from the menu. */
   async function start(role: 'requester' | 'provider', model: string, content: Record<string, any>): Promise<boolean> {
+    // Nobody who has been blocked is met in a new ride.
+    await applyBlocks();
     const current = withCurrentPosition(content);
     if (!current) return false;
     return startLiveSession(role, model, current);
   }
 
-  /** Another window took the session over: this one lets go at once and ends nothing. */
-  function onLiveLockLost() {
-    stopLiveRuntime();
-    liveState = null;
-    reportBusy();
-    appStore.update((s) => ({ ...s, live: null, liveElsewhere: true }));
-  }
-
-  /** Stops the timer and the subscriptions of the session on this window; the session itself, stored, stays as it is. */
+  /** Stops the timers and the subscriptions of the session; the session itself, stored, stays as it is. */
   function stopLiveRuntime() {
     clearTimeout(liveRuntime.timer);
+    clearTimeout(liveRuntime.acceptTimer);
     liveRuntime.discovery?.sub.close();
     liveRuntime.accepts?.sub.close();
     liveRuntime.peer?.sub.close();
@@ -249,40 +250,35 @@ export function createLiveRuntime(host: LiveHost) {
     liveRuntime = {};
   }
 
-  /** Takes up a stored session: its deadlines are absolute, so it simply goes on. */
-  async function resumeStoredLive(stored: LiveState) {
-    let now = await getNow();
-    // Without a validated time nothing can be judged: asked again shortly, the session waits.
-    while (now === null && !host.isDestroyed()) {
-      await new Promise((r) => setTimeout(r, LIVE_HEARTBEAT_RETRY_SECS * 1000));
-      now = await getNow();
-    }
-    if (now === null || host.isDestroyed() || liveState) return;
+  /** The stored matched ride that is shown before it could be judged: nothing runs for it until then. */
+  let unjudged: string | null = null;
 
-    const step = restoreLive(stored, now);
-    liveState = step.state;
-    liveRuntime = {};
-    appStore.update((s) => ({ ...s, liveElsewhere: false }));
-    void saveStoredLiveSession(liveState);
-    reportBusy();
-    runLiveActions(liveState.dTag, step.actions);
-    syncLiveSubs(now);
-    armLiveTimer(now);
-  }
+  /** Resolved once the stored session has been dealt with: a new ride is only started after that. */
+  let markRestored: () => void;
+  const restored = new Promise<void>((resolve) => (markRestored = resolve));
 
-  /** At the start: first a session that was running, then what an earlier one still has to tell its partner. */
+  const isRestored = () => appStore.update((s) => (s.liveRestored ? s : { ...s, liveRestored: true }));
+
+  /**
+   * The start of the app, one step after the other: the outbox is loaded, a matched ride is shown at once, then (with a
+   * validated time) the blocks are entered, the stored ride is judged, and what waits is sent.
+   */
   async function restore() {
     try {
       await restoreLiveSession();
     } finally {
-      appStore.update((s) => ({ ...s, liveRestored: true }));
+      unjudged = null;
+      isRestored();
+      markRestored();
     }
-    liveOrders = await loadLiveOrders();
+    if (host.isDestroyed()) return;
     void flushLiveOrders();
     if (liveState) syncLiveStore();
   }
 
   async function restoreLiveSession() {
+    liveOrders = await loadLiveOrders();
+
     const client = host.getClient();
     if (!client) return;
 
@@ -294,27 +290,37 @@ export function createLiveRuntime(host: LiveHost) {
       return;
     }
 
-    if (!(await acquireLiveLock(false, onLiveLockLost))) {
-      appStore.update((s) => ({ ...s, liveElsewhere: true }));
-      return;
+    const shown = stored.status === 'matched';
+    if (shown) {
+      // A ride that was matched is on screen (and can be ended) without waiting for anything.
+      liveState = stored;
+      unjudged = stored.dTag;
+      reportBusy();
+      syncLiveStore();
+      isRestored();
     }
 
-    await resumeStoredLive(stored);
-  }
-
-  /** "Take over here": the session of the other window comes to this one. */
-  async function takeOverLive() {
-    const client = host.getClient();
-    if (!client) return;
-    if (!(await acquireLiveLock(true, onLiveLockLost))) return;
-
-    const stored = await loadStoredLiveSession();
-    if (!stored || stored.ownPubkey !== client.pubkey) {
-      releaseLiveLock();
-      appStore.update((s) => ({ ...s, liveElsewhere: false }));
-      return;
+    let now = await getNow();
+    // Without a validated time nothing can be judged: asked again shortly, the session waits.
+    while (now === null && !host.isDestroyed()) {
+      await new Promise((r) => setTimeout(r, LIVE_HEARTBEAT_RETRY_SECS * 1000));
+      now = await getNow();
     }
-    await resumeStoredLive(stored);
+    if (now === null || host.isDestroyed()) return;
+
+    await applyBlocks();
+
+    // The ride that was shown has been ended in the meantime: there is nothing to take up.
+    if (shown ? liveState?.dTag !== stored.dTag || liveState.status !== 'matched' : liveState) return;
+
+    unjudged = null;
+    const step = restoreLive(shown ? liveState! : stored, now);
+    liveState = step.state;
+    if (liveBusy()) void saveStoredLiveSession(liveState);
+    reportBusy();
+    runLiveActions(step.state.dTag, step.actions);
+    syncLiveSubs(now);
+    armLiveTimer(now);
   }
 
   /**
@@ -324,39 +330,59 @@ export function createLiveRuntime(host: LiveHost) {
    */
   function dispatch(dTag: string, input: LiveInput, now: number | null = cachedNow()) {
     if (!liveState || liveState.dTag !== dTag) return;
-    // Closing a picture needs no time: the machine does not look at it.
-    if (input.type === 'dismiss') now ??= 0;
-    if (now === null) {
+    if (now === null && !WITHOUT_TIME.has(input.type)) {
       void dispatchLater(dTag, input);
       return;
     }
-    const step = stepLive(liveState, input, now);
+    const step = stepLive(liveState, input, now ?? 0);
     liveState = step.state;
     // Stored before anything is done: whatever the actions start, a reload finds the state they started from.
     // A session that is over is not stored: it is host.isDestroyed() (action 'destroy').
     if (liveBusy()) void saveStoredLiveSession(liveState);
     runLiveActions(dTag, step.actions);
-    syncLiveSubs(now);
-    armLiveTimer(now);
+    if (now !== null) {
+      syncLiveSubs(now);
+      armLiveTimer(now);
+    } else if (liveState && unjudged !== dTag) {
+      // Deadlines and subscriptions follow with the next validated time.
+      clearTimeout(liveRuntime.timer);
+      liveRuntime.timer = setTimeout(() => void liveTick(dTag), LIVE_TIMER_MIN_MS);
+    }
     reportBusy();
   }
 
-  /**
-   * No validated time at hand (the hour is over, or the device slept): it is
-   * fetched first. Without one nothing happens to the ride: a tap is answered
-   * with the error, everything else waits.
-   */
+  /** No validated time at hand (the hour is over, or the device slept): what came in waits for one. */
   async function dispatchLater(dTag: string, input: LiveInput) {
     let now = await getNow();
     while (now === null && liveState?.dTag === dTag && !host.isDestroyed()) {
-      if (input.type === 'cancel' || input.type.startsWith('user')) {
-        fail(host.timeUnavailable);
-        return;
-      }
       await new Promise((r) => setTimeout(r, LIVE_HEARTBEAT_RETRY_SECS * 1000));
       now = await getNow();
     }
     if (now !== null) dispatch(dTag, input, now);
+  }
+
+  /**
+   * A driver's accept goes out as soon as there is a validated time, enough relays and a request that is still alive.
+   * After LIVE_ACCEPT_WAIT_SECS it is given up, unless two relays have confirmed it by then.
+   */
+  async function sendAccept(dTag: string) {
+    const claimNo = liveState!.claimNo;
+    const waiting = () =>
+      liveState?.dTag === dTag && liveState.role === 'provider' && liveState.claimNo === claimNo && liveState.status === 'confirming' && liveState.acceptedAt === undefined;
+
+    clearTimeout(liveRuntime.acceptTimer);
+    liveRuntime.acceptTimer = setTimeout(() => dispatch(dTag, { type: 'acceptTimeout', claimNo }), liveTimings.acceptWaitSecs * 1000);
+
+    while (waiting() && !host.isDestroyed()) {
+      const now = await getNow();
+      if (!waiting()) return;
+      const connected = host.getClient()?.getConnectedRelayUrls().length ?? 0;
+      if (now !== null && connected >= RELAYS_TO_CONFIRM && (liveState as DriverState).currentOffer!.expiresAt > now) {
+        dispatch(dTag, { type: 'acceptSend' }, now);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, LIVE_HEARTBEAT_RETRY_SECS * 1000));
+    }
   }
 
   /** Wakes the machine at its nearest deadline: one timer, replaced after every step, never stacked. */
@@ -419,7 +445,7 @@ export function createLiveRuntime(host: LiveHost) {
     const dTag = liveState.dTag;
     const record = {
       ...toLiveRecord(liveState),
-      partnerNotInformed: liveOrders.some((o) => o.kind === 'cancel' && o.session === dTag),
+      partnerNotInformed: liveOrders.some((o) => (o.kind === 'cancel' || o.kind === 'done') && o.session === dTag),
     };
     appStore.update((s) => ({ ...s, live: record }));
     void refreshLiveNow();
@@ -443,8 +469,8 @@ export function createLiveRuntime(host: LiveHost) {
         addLiveOrder(dTag, action.order);
         return;
 
-      case 'sendEnd':
-        void sendLiveEnd(action, livePositionCreatedAt.get(dTag) ?? 0);
+      case 'sendAccept':
+        void sendAccept(dTag);
         return;
 
       case 'sendPosition':
@@ -482,7 +508,6 @@ export function createLiveRuntime(host: LiveHost) {
     host.forgetSeen(liveSeenIds);
     liveSeenIds.clear();
     void clearStoredLiveSession();
-    releaseLiveLock();
   }
 
   /** Opens, changes and closes the subscriptions so that they fit the state. */
@@ -586,7 +611,7 @@ export function createLiveRuntime(host: LiveHost) {
       if (pos && liveState?.dTag === dTag && liveState.status === 'searching') dispatch(dTag, { type: 'moved', ...pos });
     }
 
-    const result = await (async (): Promise<{ ok: boolean; expiresAt: number } | null> => {
+    const result = await (async (): Promise<{ ok: boolean; expiresAt: number; accept?: boolean } | null> => {
       if (!client) return { ok: false, expiresAt: 0 };
 
       const now = await getNow();
@@ -618,10 +643,10 @@ export function createLiveRuntime(host: LiveHost) {
       });
 
       diagLine(`Eigene${liveState.role === 'provider' ? 's Angebot' : ' Anfrage'} gesendet: ${published.confirmedBy.length} Relays bestätigt`); // DIAG
-      return { ok: published.delivered, expiresAt };
+      return { ok: published.delivered, expiresAt, accept: published.delivered && !!accept };
     })();
 
-    if (result) dispatch(dTag, { type: 'claimResult', purpose, ok: result.ok, expiresAt: result.expiresAt, claimNo });
+    if (result) dispatch(dTag, { type: 'claimResult', purpose, claimNo, ...result });
   }
 
   /**
@@ -648,7 +673,7 @@ export function createLiveRuntime(host: LiveHost) {
     client.forgetReplaceable(action.claimId, LIVE_KIND);
   }
 
-  // ─── what has to arrive although its session is gone ────────────────
+  // ─── the outbox: what has to happen although its session is gone ───
 
   let liveOrders: StoredLiveOrder[] = [];
   let liveOrdersTimer: ReturnType<typeof setTimeout> | undefined;
@@ -686,13 +711,26 @@ export function createLiveRuntime(host: LiveHost) {
     return sent.delivered;
   }
 
-  /** "Done" is sent once. */
-  async function sendLiveEnd(action: Extract<LiveAction, { type: 'sendEnd' }>, lastCreatedAt: number) {
-    const now = await getNow();
-    if (now !== null) await sendEndEvent(action.to, action.requestId, action.end, Math.max(now, lastCreatedAt + 1));
+  function dropOrder(order: StoredLiveOrder) {
+    liveOrders = liveOrders.filter((o) => o !== order);
+    void saveLiveOrders(liveOrders);
+    syncLiveStore();
   }
 
-  /** Sends the waiting orders; each stays until two relays confirmed it. The event is built and signed now, with the validated time of now. */
+  /** The orders given with the key that is in use. */
+  const ownOrders = () => liveOrders.filter((o) => o.from === host.getClient()?.pubkey);
+
+  /** The blocks that wait are entered (that needs a validated time, no relays). */
+  async function applyBlocks() {
+    for (const order of ownOrders().filter((o) => o.kind === 'block')) {
+      if (await host.block(order.to)) dropOrder(order);
+    }
+  }
+
+  /**
+   * Works through the outbox: blocks first, then the messages; each stays until two relays confirmed it. A message is
+   * built and signed now, with the validated time of now.
+   */
   async function flushLiveOrders() {
     const client = host.getClient();
     clearTimeout(liveOrdersTimer);
@@ -705,22 +743,16 @@ export function createLiveRuntime(host: LiveHost) {
     liveOrdersAgain = false;
 
     try {
-      for (const order of liveOrders.filter((o) => o.from === host.getClient()!.pubkey)) {
+      await applyBlocks();
+      for (const order of ownOrders()) {
+        if (order.kind === 'block') continue;
         const now = await getNow();
-        if (now === null || !client) break;
-        const createdAt = Math.max(now, order.notBefore);
-
-        const delivered = await sendEndEvent(order.to, order.requestId, order.kind, createdAt);
-
-        if (delivered) {
-          liveOrders = liveOrders.filter((o) => o !== order);
-          void saveLiveOrders(liveOrders);
-          syncLiveStore();
-        }
+        if (now === null) break;
+        if (await sendEndEvent(order.to, order.requestId, order.kind, Math.max(now, order.notBefore))) dropOrder(order);
       }
     } finally {
       liveOrdersRunning = false;
-      if (!host.isDestroyed() && liveOrders.some((o) => o.from === client?.pubkey)) {
+      if (!host.isDestroyed() && ownOrders().length) {
         liveOrdersTimer = setTimeout(() => void flushLiveOrders(), liveOrdersAgain ? 0 : LIVE_ORDER_RETRY_MS);
       }
     }
@@ -786,6 +818,7 @@ export function createLiveRuntime(host: LiveHost) {
       // The menu stays locked across the change from the old session to the new one.
       appStore.update((st) => ({ ...st, submitting: true }));
       dispatch(s.dTag, { type: 'dismiss' });
+      await applyBlocks();
       void flushLiveOrders();
       await startLiveSession(role, model, content);
     } finally {
@@ -794,16 +827,13 @@ export function createLiveRuntime(host: LiveHost) {
     }
   }
 
-  /** The partner of the ride that is over is blocked, on this device only. */
-  async function blockPartner() {
+  /** The partner of the ride that is over is blocked, on this device only: shown at once, entered through the outbox. */
+  function blockPartner() {
     const s = liveState;
-    const partner = s && partnerOf(s)?.pubkey;
+    const partner = s && partnerOf(s);
     if (!s || !partner) return;
-    if (!(await host.block(partner))) {
-      fail(host.timeUnavailable);
-      return;
-    }
     dispatch(s.dTag, { type: 'partnerBlocked' });
+    addLiveOrder(s.dTag, { kind: 'block', to: partner.pubkey, requestId: partner.requestId });
   }
 
   /** A button of the overlay was tapped. 'abort', 'finish' and 'block' arrive here only after "Sure". */
@@ -813,7 +843,7 @@ export function createLiveRuntime(host: LiveHost) {
       return;
     }
     if (button === 'block') {
-      void blockPartner();
+      blockPartner();
       return;
     }
     if (!liveState) return;
@@ -831,7 +861,6 @@ export function createLiveRuntime(host: LiveHost) {
   function destroy() {
     stopLiveRuntime();
     clearTimeout(liveOrdersTimer);
-    releaseLiveLock();
     clearInterval(liveClock);
     liveWakeLock.dispose();
   }
@@ -839,7 +868,8 @@ export function createLiveRuntime(host: LiveHost) {
   return {
     start,
     restore,
-    takeOver: takeOverLive,
+    /** Resolved once the stored session has been dealt with. */
+    restored,
     tap,
     flushOrders: flushLiveOrders,
     isBusy: liveBusy,

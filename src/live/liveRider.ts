@@ -133,6 +133,8 @@ export function stepRider(state: RiderState, input: LiveInput, now: number): Liv
 
     // Decisions on offers belong to the driver.
     case 'userAccept':
+    case 'acceptSend':
+    case 'acceptTimeout':
     case 'userReject':
       return none(state);
 

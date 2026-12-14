@@ -46,9 +46,16 @@ Object.defineProperty(dom.window.navigator, 'geolocation', {
   },
 });
 
+// The device clock: the test can move it (a device that slept), which makes the app drop the time it has.
+const realNow = Date.now.bind(Date);
+let deviceShiftMs = 0;
+let timeDown = false;
+Date.now = () => realNow() + deviceShiftMs;
+
 // The three time services, answered with the real current time.
 g.fetch = async (url: string) => {
-  const now = Date.now() - Number(process.env.TIME_OFFSET_SECS ?? 0) * 1000;
+  if (timeDown) return { ok: false, status: 503, text: async () => '' };
+  const now = realNow() - Number(process.env.TIME_OFFSET_SECS ?? 0) * 1000;
   const iso = new Date(now).toISOString().replace('Z', '');
   const body = String(url).includes('1.1.1.1')
     ? `fl=1\nts=${(now / 1000).toFixed(3)}\n`
@@ -104,6 +111,11 @@ rl.on('line', (line) => {
     notifyWatchers();
   }
   if (cmd.cmd === 'timings') setLiveTimings(cmd.values);
+  if (cmd.cmd === 'time') {
+    timeDown = cmd.down;
+    if (cmd.down) deviceShiftMs += 3_600_000;
+    log({ timeDown });
+  }
   if (cmd.cmd === 'reload') {
     // The page goes away and comes back: only what is on disk (the IndexedDB) survives.
     component.$destroy();

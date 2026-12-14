@@ -117,11 +117,11 @@
   // Deep-link resolution: keeps checking every time the Store changes
   // (a fresh discovery result, a fetch Orchestrator triggered for this
   // exact resource via its own `openDeepLink` prop, ...) until the target
-  // record shows up, then stops — `deepLinkResolved` also stops it from
+  // record shows up, then stops — `resolvedLink` also stops it from
   // reopening itself if the person closes the panel afterward.
-  let deepLinkResolved = false;
+  let resolvedLink: DeepLink | null = null;
 
-  $: if (deepLink && !deepLinkResolved && $appStore) {
+  $: if (deepLink && deepLink !== resolvedLink && $appStore) {
     const state = appStore.get();
 
     const link = deepLink;
@@ -138,7 +138,7 @@
 
     if (match) {
       selectRecordById(match.id);
-      deepLinkResolved = true;
+      resolvedLink = link;
     }
   }
 
@@ -651,7 +651,7 @@
   }
 
   // Not before the start has looked for a stored LIVE session: after a restart in the middle of a ride there is no dot and no flight.
-  const userDotWanted = (state: AppState) => state.liveRestored && !state.live && !state.liveElsewhere;
+  const userDotWanted = (state: AppState) => state.liveRestored && !state.live;
 
   $: if (globeReady) {
     if (userDotWanted($appStore)) void showUserLocation();

@@ -55,6 +55,9 @@ function dropCandidate(state: DriverState, pubkey: string, notice: LiveNoticeCod
   return advanceQueue({ ...filtered, currentOffer: null, notice });
 }
 
+/** An accept that no relay has confirmed cannot be held against the rider: only one that got out is remembered. */
+const abandon = (state: DriverState): DriverState => (state.acceptOut ? declineSearch(state) : state);
+
 const tick: LiveTick = (state, now) => {
   if (state.role !== 'provider') return none(state);
 
@@ -62,7 +65,7 @@ const tick: LiveTick = (state, now) => {
     const { windowAt, silenceAt } = state.deadlines;
     // The whole window without an answer, or the rider has gone quiet.
     const over = (windowAt !== undefined && windowAt <= now) || (silenceAt !== undefined && silenceAt <= now);
-    return over ? backToSearching(declineSearch(state), 'not_selected', now) : none(state);
+    return over ? backToSearching(abandon(state), state.acceptOut ? 'not_selected' : 'request_unavailable', now) : none(state);
   }
 
   if (state.status !== 'searching') return none(state);
@@ -86,6 +89,7 @@ function confirmMatch(state: DriverState, now: number): LiveStep {
     ...state,
     status: 'matched',
     acceptedAt: undefined,
+    acceptOut: undefined,
     candidateQueue: [],
     notice: null,
     oldCells: [],
@@ -103,21 +107,24 @@ function onRiderAnswer(state: DriverState, input: ClaimInput, body: any, now: nu
 
   // A new claim id: the rider has given this attempt up and searches again. That claim is looked at like any other.
   if (input.requestId !== offer.requestId) {
-    const back = backToSearching(declineSearch(state), 'not_selected', now);
+    const back = backToSearching(abandon(state), 'not_selected', now);
     const next = onRequest(back.state as DriverState, input, body, now);
     return { state: next.state, actions: [...back.actions, ...next.actions] };
   }
-  if (body?.status === 'cancelled') return backToSearching(declineSearch(state), 'request_withdrawn', now);
+  if (body?.status === 'cancelled') return backToSearching(abandon(state), 'request_withdrawn', now);
+  // While the accept still waits there is nothing the rider could answer: his claim only says that he is still there.
+  const waiting = state.acceptedAt === undefined;
   if (body?.status !== 'matched') {
-    return none(heardPartner({ ...state, currentOffer: { ...offer, expiresAt: input.expiresAt } }, now));
+    const heard: DriverState = { ...state, currentOffer: { ...offer, expiresAt: input.expiresAt } };
+    return none(waiting ? heard : heardPartner(heard, now));
   }
 
   // Another driver was taken: nothing against this rider.
   if (body.winnerPubkey !== state.ownPubkey) return backToSearching(state, 'not_selected', now);
   // This driver, but another attempt of his.
-  if (body.winnerOfferId !== claimIdOf(state)) return backToSearching(declineSearch(state), 'not_selected', now);
+  if (body.winnerOfferId !== claimIdOf(state)) return backToSearching(abandon(state), 'not_selected', now);
   // Received within the window.
-  if (now >= state.handshakeUntil!) return none(state);
+  if (waiting || now >= state.handshakeUntil!) return none(state);
   return confirmMatch(state, now);
 }
 
@@ -174,18 +181,37 @@ export function stepDriver(state: DriverState, input: LiveInput, now: number): L
       const offer = state.currentOffer;
       if (state.status !== 'searching' || !offer) return none(state);
 
-      const until = now + liveTimings.handshakeSecs;
+      // The screen changes with the tap. The window starts when the accept is sent ('acceptSend').
       const confirming: DriverState = {
         ...state,
         status: 'confirming',
         peerPubkey: offer.pubkey,
-        acceptedAt: now,
+        acceptedAt: undefined,
+        acceptOut: false,
         notice: null,
+        handshakeUntil: undefined,
+        deadlines: { cellsAt: state.deadlines.cellsAt },
+      };
+      return { state: confirming, actions: [{ type: 'syncStore' }, { type: 'sendAccept' }] };
+    }
+
+    case 'acceptSend': {
+      const offer = state.currentOffer;
+      if (state.status !== 'confirming' || state.acceptedAt !== undefined || !offer || offer.expiresAt <= now) return none(state);
+
+      const until = now + liveTimings.handshakeSecs;
+      const sent: DriverState = {
+        ...state,
+        acceptedAt: now,
         handshakeUntil: until,
         deadlines: { windowAt: until, cellsAt: state.deadlines.cellsAt },
       };
-      return { state: heardPartner(confirming, now), actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'accept' }] };
+      return { state: heardPartner(sent, now), actions: [{ type: 'publishClaim', purpose: 'accept' }] };
     }
+
+    case 'acceptTimeout':
+      if (state.status !== 'confirming' || state.claimNo !== input.claimNo || state.acceptOut) return none(state);
+      return backToSearching(state, 'request_unavailable', now);
 
     case 'userReject': {
       const offer = state.currentOffer;

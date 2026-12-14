@@ -14,6 +14,8 @@
   import ProgressBar from "./shared/ProgressBar.svelte";
   import Onboarding from "./onboarding/Onboarding.svelte";
     import { exportNsec } from "./orchestrator/keyManager";
+  import { claimWindow, handLinkOver, takeHandedLink } from "./shared/windowLock";
+  import { loadLiveSession } from "./live/liveSessionStore";
 
   import {
     appStore,
@@ -29,6 +31,7 @@
     '"You never change things by fighting the existing reality. To change something, build a new model that makes the existing model obsolete." Buckminster Fuller';
 
   function enterApp() {
+    if (role !== 'main') return;
     showPicture = false;
 
     startOnboardingIfFirstRun();
@@ -51,7 +54,7 @@
   let onboardingOpen = false;
 
   function startOnboardingIfFirstRun() {
-    if (deepLink) return;
+    if (deepLink || pendingLink) return;
     let seen = false;
     try { seen = localStorage.getItem(ONBOARDING_KEY) === 'true'; } catch {}
     if (!seen) onboardingOpen = true;
@@ -62,7 +65,7 @@
     try { localStorage.setItem(ONBOARDING_KEY, 'true'); } catch {}
   }
 
-  // Web deep link: parsed once on mount from the current URL,
+  // Web deep link: the current URL, or the one a second window left for this one,
   // /<domain>/<author-pubkey-hex>/<dTag>, e.g. /move/<64 hex>/listing-<uuid>
   // or /mission/<64 hex>/mission-<uuid>. `domain` is a real Cloud Atlas
   // domain (move, goods, food, skills, ...) or the fixed segment `mission`
@@ -72,6 +75,69 @@
   // shape leaves `deepLink` null. This is the only URL handling in the
   // app — no router.
   let deepLink: DeepLink | null = null;
+
+  // ─── One window runs the app (shared/windowLock.ts) ─────────────────
+  //
+  // 'other': another window of this browser runs it; this one only says where to go.
+  let role: 'checking' | 'main' | 'other' = 'checking';
+  let elsewhere = '';
+
+  const OPEN_ELSEWHERE = 'Cloud Atlas OS is already open in another window. Please go back to it.';
+  const NO_LINKS_ELSEWHERE = 'Cloud Atlas OS is already open in another window. You can’t open links while live.';
+  const LINK_HANDED_OVER = 'The link will open in your other window. You can close this one and go back there.';
+  const NO_LINKS = 'You can’t open links while live.';
+  const TOAST_MS = 6000;
+
+  /** Live: from searching or offering until the ride is over. */
+  const isLive = (status: string | undefined) => status === 'searching' || status === 'confirming' || status === 'matched';
+
+  async function startAsSecondWindow(link: DeepLink | null) {
+    // The running window stores its ride: asked there, not at the window, which may be asleep.
+    const running = !!link && isLive((await loadLiveSession())?.status);
+    if (!link) elsewhere = OPEN_ELSEWHERE;
+    else if (running) elsewhere = NO_LINKS_ELSEWHERE;
+    else {
+      handLinkOver(window.location.pathname);
+      elsewhere = LINK_HANDED_OVER;
+    }
+    role = 'other';
+  }
+
+  /** A link that waits until it is known whether a ride runs. */
+  let pendingLink: DeepLink | null = null;
+  /** A link a second window has left, waiting for Yes or No. */
+  let offeredLink: DeepLink | null = null;
+  let toast = '';
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showToast(text: string) {
+    clearTimeout(toastTimer);
+    toast = text;
+    toastTimer = setTimeout(() => (toast = ''), TOAST_MS);
+  }
+
+  // The one way a link gets opened.
+  $: if (pendingLink && $appStore.liveRestored) {
+    if (isLive($appStore.live?.status)) showToast(NO_LINKS);
+    else deepLink = { ...pendingLink };
+    pendingLink = null;
+  }
+
+  function collectHandedLink() {
+    const path = takeHandedLink();
+    const link = path === null ? null : parseDeepLinkPath(path);
+    if (!link) return;
+    if (isLive($appStore.live?.status)) showToast(NO_LINKS);
+    else offeredLink = link;
+  }
+
+  function openOfferedLink() {
+    pendingLink = offeredLink;
+    offeredLink = null;
+    enterApp();
+  }
+
+  const shortLink = (link: DeepLink) => `…/${link.domain}/${link.author.slice(0, 4)}…${link.author.slice(-4)}/…`;
 
   function parseDeepLinkPath(pathname: string): DeepLink | null {
     const parts = pathname.split('/').filter(Boolean);
@@ -192,17 +258,34 @@
     updateLayout();
   }
 
-  onMount(() => {
-    deepLink = parseDeepLinkPath(window.location.pathname);
+  onMount(async () => {
+    const link = parseDeepLinkPath(window.location.pathname);
+    if (!(await claimWindow())) {
+      await startAsSecondWindow(link);
+      return;
+    }
+    role = 'main';
+    // A link left before this page was (re)loaded, then the one in the URL.
+    collectHandedLink();
+    pendingLink = link;
+    window.addEventListener('storage', collectHandedLink);
+    document.addEventListener('visibilitychange', collectHandedLink);
   });
 
   onDestroy(() => {
+    window.removeEventListener('storage', collectHandedLink);
+    document.removeEventListener('visibilitychange', collectHandedLink);
+    clearTimeout(toastTimer);
     if (resizeObserver) resizeObserver.disconnect();
   });
 </script>
 
 <div class="app-container">
-{#if showPicture}
+{#if role === 'other'}
+  <div class="elsewhere">
+    <p>{elsewhere}</p>
+  </div>
+{:else if showPicture}
   <div class="picture-container" on:click={enterApp}>
     <video
       autoplay
@@ -300,7 +383,7 @@
       <About on:close={() => (aboutOpen = false)} />
     {/if}
 
-    {#if $appStore.liveRestored && !$appStore.live && !$appStore.liveElsewhere}
+    {#if $appStore.liveRestored && !$appStore.live}
       <button class="corner-btn locate-btn" on:click={() => entityLayer?.locateMe()} title="My location" aria-label="My location">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"/>
@@ -324,6 +407,22 @@
   </div>
 {/if}
 </div>
+
+{#if offeredLink}
+  <div class="link-backdrop">
+    <div class="link-dialog" role="dialog" aria-modal="true" aria-label="Open link">
+      <p>Open <b>{shortLink(offeredLink)}</b> here? Unsaved changes will be lost.</p>
+      <div class="link-actions">
+        <button on:click={() => (offeredLink = null)}>No</button>
+        <button class="yes" on:click={openOfferedLink}>Yes</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if toast}
+  <button class="toast" aria-live="polite" on:click={() => (toast = '')}>{toast}</button>
+{/if}
 
 <!-- DIAG -->
 <LiveDiag />
@@ -421,6 +520,90 @@
     width: 100%;
     height: 100%;
     isolation: isolate;
+  }
+
+  /* The second window: nothing but where to go. */
+  .elsewhere {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    padding: 2em;
+    box-sizing: border-box;
+    background: #0b0b0d;
+    color: #fff;
+    font: 1.1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    text-align: center;
+  }
+
+  .elsewhere p {
+    max-width: 24em;
+  }
+
+  .link-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1em;
+    background: rgba(0, 0, 0, 0.65);
+  }
+
+  .link-dialog {
+    width: min(24em, 100%);
+    padding: 1.4em;
+    border-radius: 1.2em;
+    background: #14181f;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #fff;
+    text-align: center;
+    font: 1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+
+  .link-dialog b {
+    overflow-wrap: anywhere;
+  }
+
+  .link-actions {
+    display: flex;
+    gap: 0.7em;
+  }
+
+  .link-actions button {
+    flex: 1;
+    padding: 0.55em 1em;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    background: transparent;
+    color: #fff;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .link-actions button.yes {
+    border: none;
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
+    color: #0b0b0d;
+  }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 5.5em;
+    transform: translateX(-50%);
+    z-index: 1100;
+    width: max-content;
+    max-width: calc(100vw - 2em);
+    padding: 0.7em 1.2em;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: #14181f;
+    color: #fff;
+    font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    cursor: pointer;
   }
 
   /* Round-cornered glass buttons (MissionTV, About, Fullscreen/Split View)

@@ -181,8 +181,6 @@ export interface AppState {
   live: LiveRecord | null;
   /** The validated time (unix seconds) while a LIVE ride shows ages ("40 s ago"); 0 until it is known. Refreshed every few seconds by the Orchestrator. */
   liveNow: number;
-  /** A LIVE session is running in another window of this app; this one can take it over. */
-  liveElsewhere: boolean;
   /** True once the start has looked for a stored LIVE session (and taken it up, if there was one). */
   liveRestored: boolean;
   /** The LISTING records drawn on the map: the caller's own plus the results of the active map search, keyed by `${author}:${dTag}`. Everything ever received lives in the local cache (IndexedDB), not here. */
@@ -208,7 +206,6 @@ const initialState: AppState = {
   inFlight: false,
   live: null,
   liveNow: 0,
-  liveElsewhere: false,
   liveRestored: false,
   listings: {},
   missions: {},

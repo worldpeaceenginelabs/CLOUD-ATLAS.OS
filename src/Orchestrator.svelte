@@ -236,11 +236,7 @@
    */
   export let openDeepLink: DeepLink | null = null;
 
-  // Deep links are resolved explicitly from onMount after the Nostr client
-  // exists. There is deliberately no reactive `openDeepLink` fetch here:
-  // App.svelte may provide the prop before `client` has been initialized,
-  // and a reactive statement depending only on openDeepLink would then
-  // never rerun when client becomes available.
+  // When the link is fetched: see the statement below startTimeDependent.
 
   // ─── Single active workflow (§1/§2 of the second review) ────────────
   //
@@ -774,6 +770,12 @@
     void startMissionBackground();
 
     if (policy.mode === 'LIVE') {
+      // A stored ride is dealt with first; if it goes on, nothing new is started.
+      await live.restored;
+      if (live.isOpen()) {
+        endWorkflow();
+        return;
+      }
       const role = action === 'offer' ? 'provider' : 'requester';
       // A LIVE ride is not a workflow: it has its own lane and its own buttons.
       if (await live.start(role, effectiveModel, { ...content, anypay })) endWorkflow();
@@ -2218,12 +2220,8 @@
           }));
         }
 
-        // Resolve an App.svelte deep link only after the Nostr client exists and
-        // the local records are loaded: what the link fetches is then judged
-        // against what we already hold.
-        if (openDeepLink) {
-          fetchEntityByDeepLink(openDeepLink);
-        }
+        // A deep link is resolved only now (see the statement below startTimeDependent).
+        recordsLoaded = true;
 
         missionWorkReady = true;
         void startMissionBackground();
@@ -2238,6 +2236,16 @@
     })();
 
     return timeDependentStarting;
+  }
+
+  // Every link App.svelte passes down (the one of the URL, or one handed over by a second window) is fetched once,
+  // and only after the Nostr client exists and the local records are loaded: what it fetches is then judged against
+  // what we already hold.
+  let recordsLoaded = false;
+  let fetchedLink: DeepLink | null = null;
+  $: if (recordsLoaded && openDeepLink && openDeepLink !== fetchedLink) {
+    fetchedLink = openDeepLink;
+    void fetchEntityByDeepLink(openDeepLink);
   }
 
   onDestroy(() => {
@@ -2336,13 +2344,6 @@
   session has already ended its workflow, inFlight is back to false, but
   the session itself stays on screen until the person dismisses it).
 -->
-{#if $appStore.liveElsewhere && !$appStore.live}
-  <div class="live-elsewhere">
-    <p>A live ride is open in another window.</p>
-    <button type="button" on:click={live.takeOver}>Take over here</button>
-  </div>
-{/if}
-
 {#if $appStore.live}
   <LiveOverlay
     record={$appStore.live}
@@ -2360,24 +2361,6 @@
 {/if}
 
 <style>
-  .live-elsewhere {
-    position: fixed;
-    left: 50%;
-    bottom: 5em;
-    transform: translateX(-50%);
-    z-index: 31;
-    display: flex;
-    align-items: center;
-    gap: 1em;
-    padding: 0.7em 1em;
-    border-radius: 12px;
-    background: rgba(20, 24, 32, 0.92);
-    color: #fff;
-  }
-
-  .live-elsewhere p {
-    margin: 0;
-  }
   .orchestrator-status {
     position: fixed;
     left: 50%;
