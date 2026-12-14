@@ -239,11 +239,10 @@
   // Forwards a newly-created mission's payload straight out to whatever
   // mounts HexMenu (App.svelte) — the same "dispatch, don't reach past
   // the parent" shape as offerSubmit/searchSubmit above, just its own
-  // event name since it's a different payload shape. Closes the modal
-  // optimistically, same as the rest of this file's submit flows.
+  // event name since it's a different payload shape. The form closes itself
+  // once the mission is published.
   function handleMissionSubmit(e) {
     dispatch('missionSubmit', e.detail);
-    missionModal = null;
   }
 
   // ─── OPERATOR AGREEMENT ───
@@ -778,6 +777,9 @@
 
   /** Set while a submit is dealt with or a live ride is open. */
   export let locked = false;
+  /** Passed on to the "new mission" form: a workflow is running, and what was said about it. */
+  export let busy = false;
+  export let error: string | null = null;
   /** Whether a live ride is open: after its "Close" the form starts afresh. */
   export let liveOpen = false;
   /** Whether that ride was completed ("Done" by either side). */
@@ -1053,7 +1055,7 @@
   {#if missionModal === 1}
     <Mission1 on:complete={handleMission1Complete} on:close={() => (missionModal = null)} />
   {:else if missionModal === 2}
-    <SwarmGovernance on:submit={handleMissionSubmit} on:close={() => (missionModal = null)} />
+    <SwarmGovernance {busy} {error} on:submit={handleMissionSubmit} on:close={() => (missionModal = null)} />
     {:else if missionModal === 3}
       <Omnipedia
         domainName={currentDomain?.label ?? ''}

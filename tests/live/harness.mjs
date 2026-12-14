@@ -64,7 +64,7 @@ export class Peer {
   click(label) { this.send({ cmd: 'click', label }); }
   /** Publishes a mission (a workflow, like the "new mission" form). */
   publishMission(title) {
-    this.send({ cmd: 'missionSubmit', value: { title, description: 'test', location: { kind: 'point', latitude: 10.3, longitude: 123.9 }, lanes: { brainstorming: 'https://example.org/b', meetanddo: '', petition: '', crowdfunding: '' } } });
+    this.send({ cmd: 'missionSubmit', value: { dTag: `mission-${title.replace(/\W+/g, '-')}`, title, description: 'test', location: { kind: 'point', latitude: 10.3, longitude: 123.9 }, lanes: { brainstorming: 'https://example.org/b', meetanddo: '', petition: '', crowdfunding: '' } } });
   }
   /** The device position this peer reports from now on. */
   position(latitude, longitude) { this.send({ cmd: 'position', value: { latitude, longitude } }); }
@@ -73,12 +73,12 @@ export class Peer {
   /** Shortens the handshake's waiting times for a test. */
   timings(values) { this.send({ cmd: 'timings', values }); }
   /** The page is reloaded: the process ends, a new one starts with what was on disk. Resolves once it runs. */
-  async reload() {
+  async reload(forget = []) {
     const n = this.reloads ?? 0;
     const dir = mkdtempSync(join(tmpdir(), 'peer-'));
     const file = join(dir, 'state');
     const ended = new Promise((resolve) => this.proc.once('exit', resolve));
-    this.send({ cmd: 'reload', file });
+    this.send({ cmd: 'reload', file, forget });
     await ended;
     this.start(file);
     await this.waitFor((p) => (p.reloads ?? 0) > n, 'reload');

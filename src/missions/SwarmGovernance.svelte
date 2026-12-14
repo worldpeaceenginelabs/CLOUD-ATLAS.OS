@@ -40,6 +40,26 @@
 
   const dispatch = createEventDispatcher();
 
+  /** A workflow is running: the Orchestrator's own state, passed down. */
+  export let busy = false;
+  /** What the Orchestrator has to say, passed down. */
+  export let error: string | null = null;
+
+  /** One for this form, so that a second try replaces the first and does not add a mission. */
+  const dTag = `mission-${crypto.randomUUID()}`;
+  /** Submit was tapped: from here on the outcome is shown in the form. */
+  let sent = false;
+  let sawBusy = false;
+
+  // The form stays open until the mission is published.
+  $: if (sent) {
+    if (busy) sawBusy = true;
+    else if (sawBusy) {
+      sawBusy = false;
+      if (!error) dispatch('close');
+    }
+  }
+
   type LaneId = 'brainstorming' | 'meetanddo' | 'petition' | 'crowdfunding';
 
   const LANES: { id: LaneId; label: string; placeholder: string; required?: true }[] = [
@@ -77,11 +97,12 @@
   }
 
   function handleSubmit() {
-    if (!formValid || !pickedLocation) return;
+    if (busy || !formValid || !pickedLocation) return;
 
-    clearPickerPreview();
+    sent = true;
 
     dispatch('submit', {
+      dTag,
       title: title.trim(),
       description: description.trim(),
       location: pickedLocation,
@@ -268,8 +289,14 @@
         </div>
       {/if}
 
+      {#if sent && busy}
+        <span class="mf-status">Synchronizing…</span>
+      {:else if sent && error}
+        <span class="mf-status mf-error">{error}</span>
+      {/if}
+
       <div class="mf-actions">
-        <button type="submit" class="mf-submit" data-onboarding="m2-submit" disabled={!formValid}>
+        <button type="submit" class="mf-submit" data-onboarding="m2-submit" disabled={!formValid || busy}>
           Submit
         </button>
       </div>
@@ -497,6 +524,15 @@
     font-size: 0.95rem;
     font-weight: 600;
     cursor: pointer;
+  }
+
+  .mf-status {
+    color: #2ae9c9;
+    font-size: 0.85rem;
+  }
+
+  .mf-status.mf-error {
+    color: #ff6b6b;
   }
 
   .mf-submit:disabled {

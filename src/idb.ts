@@ -107,6 +107,20 @@ function requestToPromise<T>(request: IDBRequest<T>, errorContext: string): Prom
   });
 }
 
+/** How long the database may take to answer before the call counts as failed. */
+export const IDB_TIMEOUT_MS = 10_000;
+
+/** A database that answers neither with a result nor with an error is an error, too. `expired` cleans up. */
+function withDeadline<T>(work: Promise<T>, errorContext: string, expired: () => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      expired();
+      reject(new IdbError(`${errorContext}: no answer from the database`));
+    }, IDB_TIMEOUT_MS);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 /** Resolves when a transaction completes; rejects on error or abort. */
 function transactionDone(tx: IDBTransaction, errorContext: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
@@ -149,75 +163,94 @@ function applySchema(db: IDBDatabase, tx: IDBTransaction, schema: IdbSchema): vo
   }
 }
 
+/** Opens the raw connection; callers that race for the same name+version share it. */
+function openConnection(schema: IdbSchema): Promise<IDBDatabase> {
+  const cacheKey = `${schema.name}@${schema.version}`;
+  let pending = pendingOpens.get(cacheKey);
+
+  if (!pending) {
+    let abandoned = false;
+    const opening = new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(schema.name, schema.version);
+
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        const tx = request.transaction;
+        if (!tx) {
+          reject(new IdbError('onupgradeneeded fired without an active transaction'));
+          return;
+        }
+        try {
+          applySchema(db, tx, schema);
+        } catch (err) {
+          reject(new IdbError('Failed to apply schema during upgrade', err));
+        }
+      };
+
+      request.onsuccess = () => {
+        // Too late: nobody waits for it any more.
+        if (abandoned) request.result.close();
+        else resolve(request.result);
+      };
+
+      request.onerror = () => {
+        reject(new IdbError(`Failed to open database "${schema.name}": ${request.error?.message ?? 'unknown error'}`, request.error));
+      };
+
+      request.onblocked = () => {
+        reject(new IdbError(`Open of database "${schema.name}" is blocked by another open connection`));
+      };
+    });
+
+    pending = withDeadline(opening, `open() of "${schema.name}"`, () => (abandoned = true)).finally(() => {
+      pendingOpens.delete(cacheKey);
+    });
+    pendingOpens.set(cacheKey, pending);
+  }
+
+  return pending;
+}
+
 /**
- * Thin, promise-based wrapper around a single open IndexedDB connection.
+ * Thin, promise-based wrapper around one IndexedDB database.
  *
  * Instances are created via `IdbDatabase.open(schema)`, never directly.
  * All methods operate on store names declared in the schema the database
  * was opened with; this class does not know or care what's stored inside
  * them.
+ *
+ * Every operation goes through `runTransaction`, which gives the database
+ * IDB_TIMEOUT_MS to answer. A connection that did not, or that the browser
+ * closed, is dropped: the next operation opens a new one.
  */
 export class IdbDatabase {
   private closed = false;
+  private db: IDBDatabase | null = null;
 
-  private constructor(private readonly db: IDBDatabase) {
-    // If the underlying connection is closed elsewhere (e.g. by the
-    // browser during storage pressure), reflect that so subsequent calls
-    // fail clearly instead of hanging.
-    this.db.onclose = () => {
-      this.closed = true;
-    };
+  private constructor(private readonly schema: IdbSchema, first: IDBDatabase) {
+    this.adopt(first);
+  }
+
+  private adopt(db: IDBDatabase): IDBDatabase {
+    this.db = db;
+    db.onclose = () => this.drop(db);
+    // Another connection (e.g. a newer tab) requesting a version upgrade: close so it can proceed.
+    db.onversionchange = () => this.drop(db);
+    return db;
+  }
+
+  private drop(db: IDBDatabase): void {
+    if (this.db === db) this.db = null;
+    db.close();
   }
 
   /**
-   * Opens (or reuses) a connection to the database described by `schema`.
+   * Opens a connection to the database described by `schema`.
    * Concurrent calls for the same name+version share one underlying
    * `indexedDB.open` call.
    */
   static open(schema: IdbSchema): Promise<IdbDatabase> {
-    const cacheKey = `${schema.name}@${schema.version}`;
-    let pending = pendingOpens.get(cacheKey);
-    if (!pending) {
-      pending = new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(schema.name, schema.version);
-
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          const tx = request.transaction;
-          if (!tx) {
-            reject(new IdbError('onupgradeneeded fired without an active transaction'));
-            return;
-          }
-          try {
-            applySchema(db, tx, schema);
-          } catch (err) {
-            reject(new IdbError('Failed to apply schema during upgrade', err));
-          }
-        };
-
-        request.onsuccess = () => {
-          const db = request.result;
-          // Another connection (e.g. a newer tab) requesting a version
-          // upgrade will fire 'versionchange' here; close so it can proceed.
-          db.onversionchange = () => {
-            db.close();
-          };
-          resolve(db);
-        };
-
-        request.onerror = () => {
-          reject(new IdbError(`Failed to open database "${schema.name}": ${request.error?.message ?? 'unknown error'}`, request.error));
-        };
-
-        request.onblocked = () => {
-          reject(new IdbError(`Open of database "${schema.name}" is blocked by another open connection`));
-        };
-      }).finally(() => {
-        pendingOpens.delete(cacheKey);
-      });
-      pendingOpens.set(cacheKey, pending);
-    }
-    return pending.then((db) => new IdbDatabase(db));
+    return openConnection(schema).then((db) => new IdbDatabase(schema, db));
   }
 
   /**
@@ -236,20 +269,10 @@ export class IdbDatabase {
     });
   }
 
-  private assertOpen(): void {
-    if (this.closed) {
-      throw new IdbError('Database connection is closed');
-    }
-  }
-
   /** Retrieves the value stored under `key` in `storeName`, or `undefined` if absent. */
-  async get<T>(storeName: string, key: IdbKey): Promise<T | undefined> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readonly');
-    const store = tx.objectStore(storeName);
-    const result = await requestToPromise<T | undefined>(store.get(key) as IDBRequest<T | undefined>, `get() on "${storeName}"`);
-    await transactionDone(tx, `get() on "${storeName}"`);
-    return result;
+  get<T>(storeName: string, key: IdbKey): Promise<T | undefined> {
+    return this.runTransaction(storeName, 'readonly', (tx) => 
+      requestToPromise<T | undefined>(tx.objectStore(storeName).get(key) as IDBRequest<T | undefined>, `get() on "${storeName}"`), `get() on "${storeName}"`);
   }
 
   /**
@@ -258,106 +281,67 @@ export class IdbDatabase {
    * stores whose `keyPath`/`autoIncrement` supplies the key.
    * Resolves with the key the record was stored under.
    */
-  async set<T>(storeName: string, value: T, key?: IdbKey): Promise<IdbKey> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readwrite');
-    const store = tx.objectStore(storeName);
-    const request = key === undefined ? store.put(value) : store.put(value, key);
-    const resultKey = await requestToPromise(request, `set() on "${storeName}"`);
-    await transactionDone(tx, `set() on "${storeName}"`);
-    return resultKey;
+  set<T>(storeName: string, value: T, key?: IdbKey): Promise<IdbKey> {
+    return this.runTransaction(storeName, 'readwrite', (tx) => {
+      const store = tx.objectStore(storeName);
+      return requestToPromise(key === undefined ? store.put(value) : store.put(value, key), `set() on "${storeName}"`);
+    }, `set() on "${storeName}"`);
   }
 
   /** Deletes the record stored under `key` in `storeName`, if present. */
-  async delete(storeName: string, key: IdbKey): Promise<void> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readwrite');
-    const store = tx.objectStore(storeName);
-    await requestToPromise(store.delete(key), `delete() on "${storeName}"`);
-    await transactionDone(tx, `delete() on "${storeName}"`);
+  delete(storeName: string, key: IdbKey): Promise<void> {
+    return this.runTransaction(storeName, 'readwrite', async (tx) => {
+      await requestToPromise(tx.objectStore(storeName).delete(key), `delete() on "${storeName}"`);
+    }, `delete() on "${storeName}"`);
   }
 
   /** Returns all values in `storeName`, optionally bounded by a key range and/or count. */
-  async getAll<T>(storeName: string, options?: IdbRangeOptions): Promise<T[]> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readonly');
-    const store = tx.objectStore(storeName);
-    const request = store.getAll(options?.query, options?.count) as IDBRequest<T[]>;
-    const result = await requestToPromise(request, `getAll() on "${storeName}"`);
-    await transactionDone(tx, `getAll() on "${storeName}"`);
-    return result;
+  getAll<T>(storeName: string, options?: IdbRangeOptions): Promise<T[]> {
+    return this.runTransaction(storeName, 'readonly', (tx) =>
+      requestToPromise(tx.objectStore(storeName).getAll(options?.query, options?.count) as IDBRequest<T[]>, `getAll() on "${storeName}"`), `getAll() on "${storeName}"`);
   }
 
   /** Returns all keys in `storeName`, optionally bounded by a key range and/or count. */
-  async getAllKeys(storeName: string, options?: IdbRangeOptions): Promise<IdbKey[]> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readonly');
-    const store = tx.objectStore(storeName);
-    const request = store.getAllKeys(options?.query, options?.count);
-    const result = await requestToPromise(request, `getAllKeys() on "${storeName}"`);
-    await transactionDone(tx, `getAllKeys() on "${storeName}"`);
-    return result;
+  getAllKeys(storeName: string, options?: IdbRangeOptions): Promise<IdbKey[]> {
+    return this.runTransaction(storeName, 'readonly', (tx) =>
+      requestToPromise(tx.objectStore(storeName).getAllKeys(options?.query, options?.count), `getAllKeys() on "${storeName}"`), `getAllKeys() on "${storeName}"`);
   }
 
   /** Removes every record from `storeName`. */
-  async clear(storeName: string): Promise<void> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readwrite');
-    const store = tx.objectStore(storeName);
-    await requestToPromise(store.clear(), `clear() on "${storeName}"`);
-    await transactionDone(tx, `clear() on "${storeName}"`);
+  clear(storeName: string): Promise<void> {
+    return this.runTransaction(storeName, 'readwrite', async (tx) => {
+      await requestToPromise(tx.objectStore(storeName).clear(), `clear() on "${storeName}"`);
+    }, `clear() on "${storeName}"`);
   }
 
   /** Returns whether a record exists under `key` in `storeName`. */
-  async has(storeName: string, key: IdbKey): Promise<boolean> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readonly');
-    const store = tx.objectStore(storeName);
-    const count = await requestToPromise(store.count(key), `has() on "${storeName}"`);
-    await transactionDone(tx, `has() on "${storeName}"`);
-    return count > 0;
+  has(storeName: string, key: IdbKey): Promise<boolean> {
+    return this.runTransaction(storeName, 'readonly', (tx) =>
+      requestToPromise(tx.objectStore(storeName).count(key), `has() on "${storeName}"`).then((count) => count > 0), `has() on "${storeName}"`);
   }
 
   /** Returns the number of records in `storeName`, optionally only those within a key range. */
-  async count(storeName: string, query?: IDBValidKey | IDBKeyRange): Promise<number> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readonly');
-    const store = tx.objectStore(storeName);
-    const result = await requestToPromise(store.count(query), `count() on "${storeName}"`);
-    await transactionDone(tx, `count() on "${storeName}"`);
-    return result;
+  count(storeName: string, query?: IDBValidKey | IDBKeyRange): Promise<number> {
+    return this.runTransaction(storeName, 'readonly', (tx) =>
+      requestToPromise(tx.objectStore(storeName).count(query), `count() on "${storeName}"`), `count() on "${storeName}"`);
   }
 
   /** Returns the first record whose key in index `indexName` matches `query`, or `undefined`. */
-  async getFromIndex<T>(storeName: string, indexName: string, query: IDBValidKey | IDBKeyRange): Promise<T | undefined> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readonly');
-    const index = tx.objectStore(storeName).index(indexName);
-    const result = await requestToPromise<T | undefined>(index.get(query) as IDBRequest<T | undefined>, `getFromIndex() on "${storeName}.${indexName}"`);
-    await transactionDone(tx, `getFromIndex() on "${storeName}.${indexName}"`);
-    return result;
+  getFromIndex<T>(storeName: string, indexName: string, query: IDBValidKey | IDBKeyRange): Promise<T | undefined> {
+    return this.runTransaction(storeName, 'readonly', (tx) =>
+      requestToPromise(tx.objectStore(storeName).index(indexName).get(query) as IDBRequest<T | undefined>, `getFromIndex() on "${storeName}.${indexName}"`), `getFromIndex() on "${storeName}.${indexName}"`);
   }
 
   /** Returns all records of `storeName` in the order of index `indexName`, optionally bounded by an index-key range and/or count. */
-  async getAllFromIndex<T>(storeName: string, indexName: string, options?: IdbRangeOptions): Promise<T[]> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readonly');
-    const index = tx.objectStore(storeName).index(indexName);
-    const request = index.getAll(options?.query, options?.count) as IDBRequest<T[]>;
-    const result = await requestToPromise(request, `getAllFromIndex() on "${storeName}.${indexName}"`);
-    await transactionDone(tx, `getAllFromIndex() on "${storeName}.${indexName}"`);
-    return result;
+  getAllFromIndex<T>(storeName: string, indexName: string, options?: IdbRangeOptions): Promise<T[]> {
+    return this.runTransaction(storeName, 'readonly', (tx) =>
+      requestToPromise(tx.objectStore(storeName).index(indexName).getAll(options?.query, options?.count) as IDBRequest<T[]>, `getAllFromIndex() on "${storeName}.${indexName}"`), `getAllFromIndex() on "${storeName}.${indexName}"`);
   }
 
   /** Returns the primary keys of the records matching an index-key range, in the order of index `indexName`. */
-  async getAllKeysFromIndex(storeName: string, indexName: string, options?: IdbRangeOptions): Promise<IdbKey[]> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeName, 'readonly');
-    const index = tx.objectStore(storeName).index(indexName);
-    const request = index.getAllKeys(options?.query, options?.count);
-    const result = await requestToPromise(request, `getAllKeysFromIndex() on "${storeName}.${indexName}"`);
-    await transactionDone(tx, `getAllKeysFromIndex() on "${storeName}.${indexName}"`);
-    return result;
+  getAllKeysFromIndex(storeName: string, indexName: string, options?: IdbRangeOptions): Promise<IdbKey[]> {
+    return this.runTransaction(storeName, 'readonly', (tx) =>
+      requestToPromise(tx.objectStore(storeName).index(indexName).getAllKeys(options?.query, options?.count), `getAllKeysFromIndex() on "${storeName}.${indexName}"`), `getAllKeysFromIndex() on "${storeName}.${indexName}"`);
   }
 
   /**
@@ -369,25 +353,44 @@ export class IdbDatabase {
    * task yields with no pending requests) but may return a promise that
    * resolves once its own async bookkeeping (e.g. awaiting request
    * results) is done. The overall promise resolves once the transaction
-   * completes and rejects on error or abort.
+   * completes and rejects on error, abort or after IDB_TIMEOUT_MS without
+   * an answer.
    */
   async runTransaction<T>(
     storeNames: string | string[],
     mode: IDBTransactionMode,
     executor: (tx: IDBTransaction) => Promise<T> | T,
+    errorContext = 'runTransaction()',
   ): Promise<T> {
-    this.assertOpen();
-    const tx = this.db.transaction(storeNames, mode);
-    const resultPromise = Promise.resolve(executor(tx));
-    const [result] = await Promise.all([resultPromise, transactionDone(tx, 'runTransaction()')]);
-    return result;
+    if (this.closed) throw new IdbError('Database connection is closed');
+    const db = this.db ?? this.adopt(await openConnection(this.schema));
+
+    let tx: IDBTransaction;
+    try {
+      tx = db.transaction(storeNames, mode);
+    } catch (err) {
+      // The browser is closing this connection and has not said so yet.
+      this.drop(db);
+      throw new IdbError(`${errorContext}: the connection is gone`, err);
+    }
+
+    // Started at once, inside this task: the transaction closes with the task if nothing was asked of it.
+    const result = new Promise<T>((resolve) => resolve(executor(tx)));
+    const work = Promise.all([result, transactionDone(tx, errorContext)]).then(([value]) => value);
+
+    return withDeadline(work, errorContext, () => {
+      try {
+        tx.abort();
+      } catch {
+        // Already over.
+      }
+      this.drop(db);
+    });
   }
 
   /** Closes the underlying connection. Safe to call multiple times. */
   close(): void {
-    if (!this.closed) {
-      this.db.close();
-      this.closed = true;
-    }
+    this.closed = true;
+    if (this.db) this.drop(this.db);
   }
 }

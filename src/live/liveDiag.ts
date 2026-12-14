@@ -1,8 +1,8 @@
 // DIAG: temporary diagnosis of LIVE on real devices. To remove: delete this file and LiveDiag.svelte,
-// and every line marked DIAG (liveRuntime.ts, nostr.ts, App.svelte, TimeSync.ts).
+// and every line marked DIAG (liveRuntime.ts, nostr.ts, Orchestrator.svelte, App.svelte, TimeSync.ts).
 import { writable, get } from 'svelte/store';
 
-export const DIAG_VERSION = 'Diagnose 2';
+export const DIAG_VERSION = 'Diagnose 3';
 const MAX_LINES = 60;
 
 export interface RelayDiag {
@@ -68,6 +68,11 @@ export function diagConnected(urls: string[]): void {
     for (const url of urls) relay(s, url).connected = true;
     return { ...s };
   });
+}
+
+/** A connection was made or lost (hook in nostr.ts). */
+export function diagLink(url: string, up: boolean): void {
+  diagLine(`${up ? 'Verbunden' : 'Verbindung weg'}: ${short(url)}`);
 }
 
 /** Every message a relay sends (hook in nostr.ts). */

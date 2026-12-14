@@ -7,6 +7,7 @@
  */
 
 import { getDb, STORE_LIVE_SESSION, type LiveSessionRecord } from '../orchestrator/appDb';
+import type { NostrEvent } from '../nostr';
 import type { LiveOrder, LiveState } from './liveMatch';
 
 const KEY = 'current';
@@ -47,6 +48,16 @@ export async function loadLiveSession(): Promise<LiveState | null> {
   }
 }
 
+/** The deletion of one of the own listings or missions: the signed marker, sent until a relay confirmed it or it has run out. */
+export interface StoredDeleteOrder {
+  kind: 'delete';
+  id: string;
+  from: string;
+  event: NostrEvent;
+}
+
+export type StoredOrder = StoredLiveOrder | StoredDeleteOrder;
+
 /** An order that has not been delivered yet, with what the sender needs to build the event later. */
 export interface StoredLiveOrder extends LiveOrder {
   id: string;
@@ -56,12 +67,12 @@ export interface StoredLiveOrder extends LiveOrder {
   notBefore: number;
 }
 
-export async function loadLiveOrders(): Promise<StoredLiveOrder[]> {
+export async function loadLiveOrders(): Promise<StoredOrder[]> {
   await chain;
   try {
     const db = await getDb();
     const row = await db.get<LiveSessionRecord>(STORE_LIVE_SESSION, ORDERS_KEY);
-    return Array.isArray(row?.state) ? (row.state as StoredLiveOrder[]) : [];
+    return Array.isArray(row?.state) ? (row.state as StoredOrder[]) : [];
   } catch {
     return [];
   }
@@ -71,7 +82,7 @@ export async function loadLiveOrders(): Promise<StoredLiveOrder[]> {
  * One step, one write: the ride and the outbox. `session` null: there is no ride any more; undefined: the stored one
  * stays as it is (it has not been judged yet).
  */
-export function saveLive(session: LiveState | null | undefined, orders: StoredLiveOrder[]): Promise<void> {
+export function saveLive(session: LiveState | null | undefined, orders: StoredOrder[]): Promise<void> {
   // The copies are taken now: what is stored is the state of this step.
   const ride = session && JSON.parse(JSON.stringify(session));
   const outbox = JSON.parse(JSON.stringify(orders));

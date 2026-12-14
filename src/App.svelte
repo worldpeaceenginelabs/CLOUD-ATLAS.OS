@@ -169,7 +169,7 @@
   // just set the same reactive state and pass it down, same pattern as
   // everything else in this file.
   let missionSubmit: {
-    dTag?: string;
+    dTag: string;
     title: string;
     description: string;
     location: MissionLocation;
@@ -314,6 +314,8 @@
     <div class="background-layer" class:hidden={fullGlobe}>
       <HexMenu
         locked={$appStore.submitting || $appStore.inFlight || !!$appStore.live || !!$appStore.liveStart}
+        busy={$appStore.inFlight}
+        error={$appStore.lastError}
         liveOpen={!!$appStore.live}
         rideDone={$appStore.live?.endReason === 'self_done' || $appStore.live?.endReason === 'partner_done'}
         on:tooltip={(e) => (tooltip = e.detail)}

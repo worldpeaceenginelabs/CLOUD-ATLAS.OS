@@ -137,7 +137,7 @@ const component = new (Orchestrator as any)({ target: dom.window.document.body, 
 
 let last = '';
 appStore.subscribe((s: any) => {
-  const view = JSON.stringify({ live: s.live, liveStart: s.liveStart, submitting: s.submitting, inFlight: s.inFlight, lastError: s.lastError, missions: Object.keys(s.missions ?? {}).length });
+  const view = JSON.stringify({ live: s.live, liveStart: s.liveStart, submitting: s.submitting, inFlight: s.inFlight, lastError: s.lastError, missions: Object.keys(s.missions ?? {}).length, missionIds: Object.keys(s.missions ?? {}), listingIds: Object.keys(s.listings ?? {}) });
   if (view !== last) {
     last = view;
     log({ state: JSON.parse(view) });
@@ -168,6 +168,7 @@ rl.on('line', async (line) => {
     log({ screen: { view: find('.live-overlay'), pill: find('.orchestrator-status') } });
   }
   if (cmd.cmd === 'missionSubmit') component.$set({ missionSubmit: cmd.value });
+  if (cmd.cmd === 'delete') component.$set({ deleteRequest: { kind: cmd.kind, id: cmd.id } });
   if (cmd.cmd === 'position') {
     devicePos = cmd.value;
     notifyWatchers();
@@ -181,7 +182,10 @@ rl.on('line', async (line) => {
   if (cmd.cmd === 'reload') {
     // The page goes away: this process ends, and a new one starts with what is on disk.
     const storage = Array.from({ length: dom.window.localStorage.length }, (_, i) => dom.window.localStorage.key(i)!).map((k) => [k, dom.window.localStorage.getItem(k)!]);
-    writeFileSync(cmd.file, serialize({ databases: await dumpDatabases(), storage, devicePos, timings, timeDown, deviceShiftMs }));
+    const databases = await dumpDatabases();
+    // A device that does not have these records (any more): the key and everything else stays.
+    for (const db of databases) for (const store of db.stores) if (cmd.forget?.includes(store.name)) (store.keys = []), (store.values = []);
+    writeFileSync(cmd.file, serialize({ databases, storage, devicePos, timings, timeDown, deviceShiftMs }));
     process.exit(0);
   }
   if (cmd.cmd === 'submitAgain') component.$set({ submit: { payload: cmd.payload, action: cmd.action } });

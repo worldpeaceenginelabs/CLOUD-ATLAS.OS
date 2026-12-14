@@ -166,22 +166,22 @@ test('KNOWN RISK: somebody who accepts, confirms and then never shows up is a ma
   } finally { close(); }
 });
 
-// ─── Step 1: a message counts as delivered only when at least two relays answered OK ───
+// ─── Step 1: a message counts as delivered when a relay answered OK ───
 
-test('a claim that fewer than two relays confirm is not reliably out: the search ends', async () => {
+test('a claim that no relay confirms is not reliably out: the search ends', async () => {
   const { relay, peers: [rider], close } = await setup(['rider']);
   try {
-    // Only one of the seven relay URLs answers.
-    relay.faults.handle = (url) => (url.includes('nos.lol') ? 'ok' : 'silent');
+    relay.faults.handle = () => 'silent';
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'expired', 'search ended', 15000);
   } finally { close(); }
 });
 
-test('two answering relays are enough', async () => {
+test('one answering relay is enough', async () => {
   const { relay, peers: [rider], close } = await setup(['rider']);
   try {
-    relay.faults.handle = (url) => (url.includes('nos.lol') || url.includes('nostr.mom') ? 'ok' : 'silent');
+    // Only one of the seven relay URLs answers.
+    relay.faults.handle = (url) => (url.includes('nos.lol') ? 'ok' : 'silent');
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'searching');
     await sleep(6500);
@@ -1012,5 +1012,109 @@ test('an accept that cannot go out is given up after the wait; the rider is offe
     driver.time(false);
     await driver.waitFor((p) => p.live?.offer, 'offered again', 40000);
     assert.equal(rider.live.status, 'searching');
+  } finally { close(); }
+});
+
+// ─── publishing and deleting listings and missions ───
+
+const state = (p) => p.states.at(-1);
+const missionsOnRelay = (relay) => [...relay.events.values()].filter((e) => e.kind === 30080);
+const isDeleted = (e) => e.tags.some((t) => t[0] === 't' && t[1] === 'DELETE');
+const offerListing = (peer) =>
+  peer.send({
+    cmd: 'submit',
+    action: 'offer',
+    payload: {
+      tags: [['domain', 'goods'], ['model', 'goods_sharing'], ['anypay', 'share']],
+      content: JSON.stringify({ title: 'Ladder', categoryId: 'tools-equipment', interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } }),
+    },
+  });
+
+test('a mission that no relay confirms is not published; a second try does not add a second one', async () => {
+  const { relay, peers: [me], close } = await setup(['me']);
+  try {
+    // The worst case: the relay took it, only its answer is lost.
+    relay.faults.handle = () => 'silent';
+    me.publishMission('Beach cleanup');
+    await me.waitFor((p) => state(p)?.lastError === 'Failed to publish mission — no relay confirmed it.', 'the failure', 12000);
+    assert.equal(state(me).inFlight, false);
+
+    await sleep(1100); // a newer created_at, or the relay keeps the older one
+    relay.faults.handle = (url) => (url.includes('nos.lol') ? 'ok' : 'silent');
+    me.publishMission('Beach cleanup');
+    await me.waitFor((p) => state(p).missions === 1 && !state(p).inFlight, 'published', 12000);
+    assert.equal(missionsOnRelay(relay).length, 1);
+  } finally { close(); }
+});
+
+test('publishing cannot be aborted', async () => {
+  const { relay, peers: [me], close } = await setup(['me']);
+  try {
+    relay.faults.handle = () => 'silent';
+    me.publishMission('Beach cleanup');
+    await me.waitFor((p) => state(p)?.inFlight, 'publishing');
+    const screen = await me.screen();
+    assert.match(screen.pill, /Synchronizing/);
+    assert.doesNotMatch(screen.pill, /Abort/);
+  } finally { close(); }
+});
+
+test('a listing is published once a relay confirmed it; without one the person is told', async () => {
+  const { relay, peers: [me], close } = await setup(['me']);
+  try {
+    relay.faults.handle = () => 'silent';
+    offerListing(me);
+    await me.waitFor((p) => state(p)?.lastError === 'Failed to publish — no relay confirmed it.', 'the failure', 12000);
+    assert.equal(state(me).listingIds.length, 0);
+  } finally { close(); }
+
+  const second = await setup(['me']);
+  try {
+    second.relay.faults.handle = (url) => (url.includes('nos.lol') ? 'ok' : 'silent');
+    const [me] = second.peers;
+    offerListing(me);
+    await me.waitFor((p) => state(p)?.listingIds.length === 1 && !state(p).inFlight, 'published', 12000);
+
+    // Delete takes the same way as for a mission.
+    second.relay.faults.handle = () => 'ok';
+    await sleep(1100);
+    me.send({ cmd: 'delete', kind: 'listing', id: state(me).listingIds[0] });
+    await me.waitFor((p) => state(p).listingIds.length === 0, 'gone here', 3000);
+    await sleepUntil(() => [...second.relay.events.values()].filter((e) => e.kind === 30078).every(isDeleted), 'the deletion arrived');
+  } finally { second.close(); }
+});
+
+test('the own listings are fetched when a relay is connected: a device that lost them has them again', async () => {
+  const { peers: [me], close } = await setup(['me']);
+  try {
+    offerListing(me);
+    await me.waitFor((p) => state(p)?.listingIds.length === 1, 'published', 12000);
+    const [id] = state(me).listingIds;
+
+    await me.reload(['listings']);
+    await me.waitFor((p) => state(p)?.listingIds.includes(id), 'back from the relays', 12000);
+  } finally { close(); }
+});
+
+test('Delete: gone here at once, stays gone over a reload, and goes out once a relay answers', async () => {
+  const { relay, peers: [me], close } = await setup(['me']);
+  try {
+    me.publishMission('Beach cleanup');
+    await me.waitFor((p) => state(p)?.missions === 1 && !state(p).inFlight, 'published', 12000);
+    const [id] = state(me).missionIds;
+
+    relay.faults.handle = () => 'drop';
+    me.send({ cmd: 'delete', kind: 'mission', id });
+    await me.waitFor((p) => state(p).missions === 0, 'gone here', 3000);
+    await sleep(500);
+    assert.ok(!missionsOnRelay(relay).some(isDeleted), 'the relay has not heard of it');
+
+    await me.reload();
+    await sleep(3000); // the relays still hand out the mission
+    assert.equal(state(me)?.missions ?? 0, 0, 'it does not come back');
+
+    relay.faults.handle = () => 'ok';
+    await sleepUntil(() => missionsOnRelay(relay).every(isDeleted), 'the deletion arrived', 30000);
+    assert.equal(state(me)?.missions ?? 0, 0);
   } finally { close(); }
 });

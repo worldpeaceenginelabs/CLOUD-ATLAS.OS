@@ -96,6 +96,7 @@ import {
   LIVE_END_TTL_SECS,
 } from '../live/liveTimings';
 import { getNow, cachedNow } from './TimeSync';
+import { IdbError } from '../idb';
 
 export type { NostrEvent };
 
@@ -156,7 +157,8 @@ export type IngestResult =
       malformed?: true;
       relayBlocked?: true;
     }
-  | { status: 'error'; reason: string };
+  /** `unsaved`: the event was not judged or not written (database, no time), so it has to be asked for again. */
+  | { status: 'error'; reason: string; unsaved?: boolean };
 
 export interface PipelineDeps {
   /** The validated current time in unix seconds, or null if there is none (default: TimeSync's `getNow`). Without it the pipeline does nothing. */
@@ -633,14 +635,14 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     try {
       await init();
     } catch (err) {
-      const failure: IngestResult = { status: 'error', reason: `blacklist could not be loaded: ${errorText(err)}` };
+      const failure: IngestResult = { status: 'error', reason: `blacklist could not be loaded: ${errorText(err)}`, unsaved: true };
       return items.map(() => failure);
     }
 
     const now = await deps.getNow();
 
     if (now === null) {
-      const failure: IngestResult = { status: 'error', reason: 'no validated time' };
+      const failure: IngestResult = { status: 'error', reason: 'no validated time', unsaved: true };
       return items.map(() => failure);
     }
 
@@ -688,7 +690,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     try {
       snapshot = await loadSnapshot(live.filter((a) => isPersistentKind(a.event.kind)).map((a) => candidateOf(a.event)));
     } catch (err) {
-      for (const a of live) results[a.index] = { status: 'error', reason: `database read failed: ${errorText(err)}` };
+      for (const a of live) results[a.index] = { status: 'error', reason: `database read failed: ${errorText(err)}`, unsaved: true };
       return results;
     }
 
@@ -717,7 +719,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
           decided.add(event.id);
         }
       } catch (err) {
-        results[index] = { status: 'error', reason: errorText(err) };
+        results[index] = { status: 'error', reason: errorText(err), unsaved: isStorageError(err) };
       }
     }
 
@@ -772,7 +774,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       settled = outcome.closes;
       return outcome;
     } catch (err) {
-      return { result: { status: 'error', reason: errorText(err) }, closes: false };
+      return { result: { status: 'error', reason: errorText(err), unsaved: isStorageError(err) }, closes: false };
     } finally {
       inFlight.delete(event.id);
       release(settled);
@@ -808,7 +810,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     // APPLY
     // Asked right before the event is judged: it may have waited, or the device slept, since it arrived.
     const now = await deps.getNow();
-    if (now === null) return { result: { status: 'error', reason: 'no validated time' }, closes: false };
+    if (now === null) return { result: { status: 'error', reason: 'no validated time', unsaved: true }, closes: false };
 
     const verdict = validateEvent(event, { nowSecs: now });
     if (verdict.ok === false) return { result: await reject(event.pubkey, verdict, now), closes: true };
@@ -1086,6 +1088,11 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     releaseExpiredRelays,
     reportRelayFault,
   };
+}
+
+/** A failure of the database, not of the event (a request inside a transaction rejects with a DOMException). */
+function isStorageError(err: unknown): boolean {
+  return err instanceof IdbError || (typeof DOMException !== 'undefined' && err instanceof DOMException);
 }
 
 function errorText(err: unknown): string {

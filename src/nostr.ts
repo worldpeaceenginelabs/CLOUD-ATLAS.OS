@@ -68,7 +68,7 @@ import {
   ];
   
   /**
-   * Default event kind used by publishReplaceable() for NIP-33
+   * Default event kind used by signReplaceable() for NIP-33
    * parameterized-replaceable events. 30078 falls within the
    * parameterized-replaceable range (30000-39999) and is simply this
    * client's chosen default — callers may override it per-call via
@@ -129,20 +129,6 @@ import {
     meta: RelayQueryMeta;
   }
   
-  export type RelayPublishOutcome =
-    | 'verified_synced'
-    | 'verified_partial'
-    | 'verify_pending'
-    | 'failed';
-  
-  export interface PublishVerifyResult {
-    status: RelaySyncStatus;
-    meta: RelayQueryMeta;
-    event: NostrEvent;
-    verified: boolean;
-    outcome: RelayPublishOutcome;
-  }
-  
   /** A handle returned by subscribe(), for ergonomic update/close without re-passing the id. */
   export interface SubscriptionHandle {
     id: string;
@@ -159,6 +145,8 @@ import {
     onEvent: (event: unknown, relayUrl: string) => void;
     onEose?: () => void;
     onEoseRelay?: (relayUrl: string) => void;
+    /** Set for a one-shot query: told when a relay's connection is lost, and never asked again on a new one. */
+    onGone?: (relayUrl: string) => void;
   }
   
   export interface WaitReadyOptions {
@@ -189,24 +177,18 @@ import {
     onMetrics?: (meta: RelayQueryMeta & { status: RelaySyncStatus }) => void;
   }
   
-  /** An event counts as delivered once this many DISTINCT relays have answered `OK true` for it. */
-  export const PUBLISH_CONFIRM_MIN_RELAYS = 2;
-  /** How long to wait for those answers; later ones are ignored. */
+  /** How long to wait for a relay's `OK`; later ones are ignored. */
   export const PUBLISH_CONFIRM_TIMEOUT_MS = 5000;
 
   export interface ConfirmOptions {
-    /** Distinct relays that must confirm. */
-    minRelays?: number;
     timeoutMs?: number;
   }
 
   /** The outcome of a publish that waited for the relays' `OK` answers. */
   export interface DeliveryResult {
     event: NostrEvent;
-    /** At least `minRelays` distinct relays answered `OK true`. */
+    /** At least one relay answered `OK true`. */
     delivered: boolean;
-    /** The relays that answered `OK true` while we waited (never more than `minRelays`: the wait ends at the last one needed). */
-    confirmedBy: string[];
   }
 
   export interface PublishOptions {
@@ -227,11 +209,6 @@ import {
     kind?: number;
     /** The exact `created_at` (unix seconds) to sign with: the validated time from `getNow()`, raised by the caller above the newest known version if needed. There is no fallback to the device clock. */
     createdAt: number;
-  }
-  
-  export interface PublishWithVerifyOptions extends ReplaceableEventInput {
-    verifyFilter: NostrFilter;
-    query?: QueryOptions;
   }
   
   // ═══════════════════════════════════════════════════════════════════════
@@ -257,8 +234,7 @@ import {
    * relays and late subscribers converge on "this `d`-tag from this author
    * is deleted" the same way they converge on any other replaceable state.
    *
-   * This module only produces such markers (publishDeletionMarker); what
-   * one means is for the receiver to decide.
+   * What one means is for the receiver to decide.
    */
   export const DELETION_TAG_VALUE = 'DELETE';
   
@@ -297,7 +273,7 @@ import {
   
   export interface NostrClientOptions {
     relays?: string[];
-    /** Default kind used by publishReplaceable() when not overridden per-call. */
+    /** Default kind used by signReplaceable() when not overridden per-call. */
     replaceableKind?: number;
     /** Default kind used by sendEncrypted() when not overridden per-call. */
     encryptedKind?: number;
@@ -311,11 +287,11 @@ import {
    * Provides Nostr primitives with no domain-specific logic:
    *   - WebSocket relay connections with exponential-backoff auto-reconnect
    *   - Event creation and signing
-   *   - NIP-33 parameterized-replaceable event publishing (NIP-40 expiration friendly)
+   *   - NIP-33 parameterized-replaceable events (NIP-40 expiration friendly)
    *   - One-off event publishing
+   *   - Publishing that waits for a relay's `OK`
    *   - Subscriptions with late-relay replay, EOSE tracking, and updates
    *   - Reliable snapshot queries (settle-detection, timeout, retry)
-   *   - Publish-then-verify workflow
    *   - NIP-44 payload encryption/decryption and encrypted event sending
    */
   export class NostrClient {
@@ -328,14 +304,7 @@ import {
   
     private sockets = new Map<string, WebSocket>();
     private subscriptions = new Map<string, StoredSubscription>();
-    /**
-     * Replay buffer for already-published events (replaceable + one-off),
-     * keyed by a cache key derived from the event. Kept so that relays
-     * which connect (or reconnect) after publish still receive them —
-     * generic infrastructure for late-relay replay, not a persistence layer.
-     */
     private querySeq = 0;
-    private publishReplayBuffer = new Map<string, string>(); // cacheKey -> signed ["EVENT", ...] JSON
     private conversationKeys = new Map<string, Uint8Array>(); // peer pubkey -> NIP-44 key
     private reconnectAttempts = new Map<string, number>();
     private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -345,8 +314,8 @@ import {
     private relayCountCallback: ((connected: number, total: number) => void) | null = null;
     private relayConnectCallback: ((url: string) => void) | null = null;
     private relayQueryCounter = 0;
-    /** Publishes that wait for relay `OK` answers, by event id. */
-    private pendingAcks = new Map<string, { confirmed: Set<string>; need: number; done: () => void }>();
+    /** Sends that wait for a relay's `OK`, by event id. A relay that connects meanwhile gets the message too. */
+    private pendingAcks = new Map<string, { msg: string; done: (delivered: boolean) => void }>();
     private closed = false;
   
     constructor(secretKey: Uint8Array, options: NostrClientOptions = {}) {
@@ -387,15 +356,7 @@ import {
       this.reconnectTimers.delete(url);
       this.reconnectAttempts.delete(url);
 
-      const ws = this.sockets.get(url);
-      this.sockets.delete(url);
-
-      if (ws) {
-        ws.onclose = null;
-        ws.onmessage = null;
-        ws.close();
-      }
-
+      this.dropSocket(url);
       this.emitRelayCount();
       this.log('warn', `Relay blocked: ${url}`);
     }
@@ -447,6 +408,36 @@ import {
       }
     }
   
+    /** Every connection is built anew: after the device was offline or in the background, an open socket may be dead. */
+    reconnectAll(): void {
+      for (const url of this.relays) {
+        const timer = this.reconnectTimers.get(url);
+        if (timer) clearTimeout(timer);
+        this.reconnectTimers.delete(url);
+        this.reconnectAttempts.delete(url);
+        this.dropSocket(url);
+        this.connectRelay(url);
+      }
+      this.emitRelayCount();
+    }
+
+    /** Lets go of a relay's connection, open or not; nothing it still says is heard. */
+    private dropSocket(url: string): void {
+      const ws = this.sockets.get(url);
+      if (!ws) return;
+      this.sockets.delete(url);
+      ws.onopen = null;
+      ws.onclose = null;
+      ws.onmessage = null;
+      ws.close();
+      this.endQueries(url);
+    }
+
+    /** The one-shot queries do not wait for a connection that is gone. */
+    private endQueries(url: string): void {
+      for (const sub of [...this.subscriptions.values()]) sub.onGone?.(url);
+    }
+
     /** Disconnect from all relays and cancel pending reconnections. Clears cached/subscription state. */
     disconnect(): void {
       this.closed = true;
@@ -459,9 +450,8 @@ import {
   
       this.sockets.clear();
       this.subscriptions.clear();
-      this.publishReplayBuffer.clear();
       this.conversationKeys.clear();
-      for (const pending of [...this.pendingAcks.values()]) pending.done();
+      for (const pending of [...this.pendingAcks.values()]) pending.done(false);
       this.log('info', 'Disconnected from all relays');
     }
   
@@ -518,31 +508,36 @@ import {
   
       try {
         const ws = new WebSocket(url);
+        // Held from the start, so that one that is still connecting can be dropped too.
+        this.sockets.set(url, ws);
   
         ws.onopen = () => {
           if (this.closed || this.blockedRelays.has(url)) {
             ws.close();
             return;
           }
-          this.sockets.set(url, ws);
           this.reconnectAttempts.delete(url);
           this.emitRelayCount();
           this.log('info', `Connected to ${url}`);
   
-          // Replay cached (replaceable/one-off) events to this newly connected relay.
-          for (const msg of this.publishReplayBuffer.values()) ws.send(msg);
+          // What still waits for an `OK` goes to this newly connected relay too.
+          for (const pending of this.pendingAcks.values()) ws.send(pending.msg);
   
-          // Replay active subscriptions to this relay (single-relay subscriptions only to their own relay).
+          // Replay the standing subscriptions (single-relay ones only to their own relay). One-shot queries are not
+          // asked again: the same events would arrive twice in one answer.
           for (const sub of this.subscriptions.values()) {
-            if (sub.relayUrl && sub.relayUrl !== url) continue;
+            if (sub.onGone || (sub.relayUrl && sub.relayUrl !== url)) continue;
             ws.send(JSON.stringify(['REQ', sub.id, sub.filter]));
           }
 
+          this.onLink?.(url, true); // DIAG
           this.relayConnectCallback?.(url);
         };
   
         ws.onclose = () => {
           this.sockets.delete(url);
+          this.endQueries(url);
+          this.onLink?.(url, false); // DIAG
           this.emitRelayCount();
           this.scheduleReconnect(url);
         };
@@ -583,6 +578,9 @@ import {
       this.relayCountCallback(this.getConnectedRelayCount(), this.relays.length);
     }
   
+    /** DIAG: a connection was made, or closed by the other side or the network. */
+    onLink?: (relayUrl: string, up: boolean) => void;
+
     /** DIAG: sees every message a relay sends. */
     onFrame?: (relayUrl: string, data: unknown[]) => void;
 
@@ -616,12 +614,8 @@ import {
           sub?.onEoseRelay?.(relayUrl);
           sub?.onEose?.();
         } else if (data[0] === 'OK' && typeof data[1] === 'string') {
-          // A relay's answer to an event we sent: only `true` counts, and each relay counts once.
-          const pending = this.pendingAcks.get(data[1]);
-          if (pending && data[2] === true) {
-            pending.confirmed.add(relayUrl);
-            if (pending.confirmed.size >= pending.need) pending.done();
-          }
+          // A relay's answer to an event we sent: only `true` counts.
+          if (data[2] === true) this.pendingAcks.get(data[1])?.done(true);
         }
       } catch {
         // A handler failed; that is not the relay's doing.
@@ -638,9 +632,8 @@ import {
     }
   
     /**
-     * Sign and publish a one-off (non-replaceable) event. Not cached for
-     * replay to late-connecting relays — use publishReplaceable for events
-     * that should persist and be replayed.
+     * Sign and publish a one-off (non-replaceable) event, without waiting for
+     * an answer.
      */
     publish(input: PublishOptions): NostrEvent {
       const template: EventTemplate = {
@@ -653,19 +646,9 @@ import {
       this.broadcast(JSON.stringify(['EVENT', event]));
       return event;
     }
-  
-    /**
-     * Publish a NIP-33 parameterized-replaceable event (identified by its
-     * `d` tag). Cached for automatic replay to relays that connect later.
-     * Returns the signed event.
-     */
-    publishReplaceable(input: ReplaceableEventInput): NostrEvent {
-      const event = this.signReplaceable(input);
-      this.sendReplaceable(event, input);
-      return event;
-    }
 
-    private signReplaceable(input: ReplaceableEventInput): NostrEvent {
+    /** Signs a NIP-33 parameterized-replaceable event (identified by its `d` tag), without sending it. */
+    signReplaceable(input: ReplaceableEventInput): NostrEvent {
       const template: EventTemplate = {
         kind: input.kind ?? this.replaceableKind,
         created_at: input.createdAt,
@@ -675,110 +658,36 @@ import {
       return finalizeEvent(template, this.sk);
     }
 
-    private sendReplaceable(event: NostrEvent, input: ReplaceableEventInput): void {
-      const kind = input.kind ?? this.replaceableKind;
-      const msg = JSON.stringify(['EVENT', event]);
-      this.publishReplayBuffer.set(`rep:${kind}:${input.dTag}`, msg);
-      this.broadcast(msg);
-
-      this.log('info', `Published replaceable event (kind=${kind}, d=${input.dTag})`);
-    }
-
     /**
-     * `publishReplaceable`, then waits for the relays' `OK` answers: the event
-     * is delivered once `minRelays` distinct relays said `OK true`. A relay
-     * that connects while we wait gets the event from the replay buffer and
-     * can still count. Answers that come after the wait are ignored.
+     * Sends a signed event and waits for a relay's `OK`: true as soon as one
+     * relay said `OK true`. A relay that connects while we wait gets the event
+     * too. Afterwards the event is not held any more.
      */
-    async publishReplaceableConfirmed(input: ReplaceableEventInput, options: ConfirmOptions = {}): Promise<DeliveryResult> {
-      const event = this.signReplaceable(input);
-      const need = options.minRelays ?? PUBLISH_CONFIRM_MIN_RELAYS;
-      const confirmedBy = await this.awaitConfirmations(event.id, need, options.timeoutMs ?? PUBLISH_CONFIRM_TIMEOUT_MS, () =>
-        this.sendReplaceable(event, input),
-      );
-      return { event, delivered: confirmedBy.length >= need, confirmedBy };
-    }
-
-    /** Takes a replaceable event out of the replay buffer: a relay that connects from now on is not given it again. */
-    forgetReplaceable(dTag: string, kind?: number): void {
-      this.publishReplayBuffer.delete(`rep:${kind ?? this.replaceableKind}:${dTag}`);
-    }
-
-    /** Registers for the `OK` answers BEFORE sending, so no answer can slip by; ends at the last one needed or at the timeout. */
-    private awaitConfirmations(eventId: string, need: number, timeoutMs: number, send: () => void): Promise<string[]> {
+    sendConfirmed(event: NostrEvent, options: ConfirmOptions = {}): Promise<boolean> {
+      const msg = JSON.stringify(['EVENT', event]);
       return new Promise((resolve) => {
-        const confirmed = new Set<string>();
-        const timer = setTimeout(() => pending.done(), timeoutMs);
         const pending = {
-          confirmed,
-          need,
-          done: () => {
+          msg,
+          done: (delivered: boolean) => {
             clearTimeout(timer);
-            this.pendingAcks.delete(eventId);
-            resolve([...confirmed]);
+            if (this.pendingAcks.get(event.id) === pending) this.pendingAcks.delete(event.id);
+            resolve(delivered);
           },
         };
+        const timer = setTimeout(() => pending.done(false), options.timeoutMs ?? PUBLISH_CONFIRM_TIMEOUT_MS);
 
-        this.pendingAcks.set(eventId, pending);
-        send();
+        // Registered BEFORE sending, so no answer can slip by.
+        this.pendingAcks.set(event.id, pending);
+        this.broadcast(msg);
       });
     }
-  
-    /**
-     * Publish a replaceable event, then run a reliable snapshot query to
-     * confirm relays actually accepted it. Generic publish-then-verify
-     * workflow: retries the verification query on failure and reports a
-     * best-effort sync/verification outcome.
-     */
-    async publishReplaceableWithVerify(options: PublishWithVerifyOptions): Promise<PublishVerifyResult> {
-      const event = this.publishReplaceable(options);
-      let verified = false;
-  
-      const snapshot = await this.query(options.verifyFilter, {
-        ...options.query,
-        onEvent: (e) => {
-          // Only "did a relay hand our event back": whether it is believed is for the receive pipeline.
-          if ((e as { id?: unknown } | null)?.id === event.id) verified = true;
-          options.query?.onEvent?.(e);
-        },
-      });
-  
-      const status: RelaySyncStatus = verified
-        ? snapshot.status
-        : snapshot.status === 'synced'
-          ? 'partial'
-          : 'failed';
-  
-      const outcome: RelayPublishOutcome = verified
-        ? status === 'synced'
-          ? 'verified_synced'
-          : 'verified_partial'
-        : status === 'failed'
-          ? 'failed'
-          : 'verify_pending';
-  
-      return { status, meta: snapshot.meta, event, verified, outcome };
-    }
-  
-    /**
-     * Publish a deletion/tombstone marker for a previously published
-     * replaceable event, identified by its `d` tag. Implemented as an
-     * ordinary replaceable event via publishReplaceable — no new publish
-     * mechanism, just the DELETION_TAG_VALUE convention layered on top.
-     */
-    publishDeletionMarker(
-      dTag: string,
-      createdAt: number,
-      extraTags: string[][] = [],
-      kind?: number,
-    ): NostrEvent {
-      return this.publishReplaceable({
-        dTag,
-        tags: [['t', DELETION_TAG_VALUE], ...extraTags],
-        content: '',
-        kind,
-        createdAt,
-      });
+
+    /** `signReplaceable`, then `sendConfirmed`. */
+    async publishReplaceableConfirmed(input: ReplaceableEventInput, options: ConfirmOptions = {}): Promise<DeliveryResult> {
+      const event = this.signReplaceable(input);
+      const delivered = await this.sendConfirmed(event, options);
+      this.log('info', `Replaceable event (kind=${event.kind}, d=${input.dTag}) ${delivered ? 'confirmed' : 'not confirmed'}`);
+      return { event, delivered };
     }
   
     // ─── Subscriptions ──────────────────────────────────────────────────
@@ -796,8 +705,9 @@ import {
       onEose?: () => void,
       onEoseRelay?: (relayUrl: string) => void,
       relayUrl?: string,
+      onGone?: (relayUrl: string) => void,
     ): SubscriptionHandle {
-      this.subscriptions.set(id, { id, relayUrl, filter, onEvent, onEose, onEoseRelay });
+      this.subscriptions.set(id, { id, relayUrl, filter, onEvent, onEose, onEoseRelay, onGone });
   
       for (const [url, ws] of this.sockets) {
         if (relayUrl && relayUrl !== url) continue;
@@ -898,6 +808,8 @@ import {
       const events: unknown[] = [];
       const relays: string[] = [];
       const expected = new Set(connectedRelayUrls);
+      /** Those still to answer: neither done nor gone. */
+      const open = new Set(connectedRelayUrls);
       const seenEose = new Set<string>();
       const subId = `${subIdPrefix}-${++this.querySeq}`;
   
@@ -930,6 +842,11 @@ import {
         };
   
         const timeout = setTimeout(() => finish(true), timeoutMs);
+        const answered = (relayUrl: string) => {
+          if (!open.delete(relayUrl) || open.size > 0) return;
+          clearTimeout(timeout);
+          finish(false);
+        };
   
         this.subscribe(
           subId,
@@ -942,11 +859,10 @@ import {
           () => {},
           (relayUrl) => {
             if (expected.has(relayUrl)) seenEose.add(relayUrl);
-            if (seenEose.size >= expected.size) {
-              clearTimeout(timeout);
-              finish(false);
-            }
+            answered(relayUrl);
           },
+          undefined,
+          answered,
         );
       });
     }
@@ -997,6 +913,9 @@ import {
             if (relayUrl === url) finish(true);
           },
           url,
+          (relayUrl) => {
+            if (relayUrl === url) finish(false);
+          },
         );
       });
     }
@@ -1045,12 +964,7 @@ import {
       return finalizeEvent(template, this.sk);
     }
 
-    /**
-     * `sendEncrypted`, then waits for the relays' `OK` answers (see
-     * `publishReplaceableConfirmed`). A one-off event is not replayed to relays
-     * that connect later, so with fewer connected relays than needed it is
-     * sent and reported as not delivered at once.
-     */
+    /** `sendEncrypted`, then waits for a relay's `OK` (see `sendConfirmed`). */
     async sendEncryptedConfirmed(
       toPubkey: string,
       plaintext: string,
@@ -1060,19 +974,9 @@ import {
       options: ConfirmOptions = {},
     ): Promise<DeliveryResult> {
       const event = this.signEncrypted(toPubkey, plaintext, createdAt, tags, kind);
-      const msg = JSON.stringify(['EVENT', event]);
-      const need = options.minRelays ?? PUBLISH_CONFIRM_MIN_RELAYS;
-
-      if (this.getConnectedRelayCount() < need) {
-        this.broadcast(msg);
-        return { event, delivered: false, confirmedBy: [] };
-      }
-
-      const confirmedBy = await this.awaitConfirmations(event.id, need, options.timeoutMs ?? PUBLISH_CONFIRM_TIMEOUT_MS, () =>
-        this.broadcast(msg),
-      );
-      this.log('info', `Encrypted event sent to ${toPubkey.slice(0, 8)} (${confirmedBy.length} relays confirmed)`);
-      return { event, delivered: confirmedBy.length >= need, confirmedBy };
+      const delivered = await this.sendConfirmed(event, options);
+      this.log('info', `Encrypted event to ${toPubkey.slice(0, 8)} ${delivered ? 'confirmed' : 'not confirmed'}`);
+      return { event, delivered };
     }
   }
   
