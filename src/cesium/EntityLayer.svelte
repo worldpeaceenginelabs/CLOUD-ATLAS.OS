@@ -47,10 +47,9 @@
 
   import * as Cesium from 'cesium';
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-  import { camera, entity, pick, location, route, liveMarker as liveMarkerApi } from './api';
-  import type { EntityOptions, RoutePreview, LiveMarker, LiveMarkerOptions } from './api';
-  import { appStore, type AppState, type EntityRecord, type LiveRecord, type ListingRecord, type MissionRecord, type DeepLink } from '../orchestrator/appStore';
-  import { LIVE_PARTNER_STALE_SECS } from '../live/liveTimings';
+  import { camera, entity, pick, location } from './api';
+  import type { EntityOptions } from './api';
+  import { appStore, type AppState, type ListingRecord, type MissionRecord, type DeepLink } from '../orchestrator/appStore';
   import EntityDetails from './EntityDetails.svelte';
   import ProfilePanel from '../profile/ProfilePanel.svelte';
   import { waitForGlobeLoaded } from './viewer';
@@ -62,6 +61,9 @@
   export let loadNsec: () => Promise<string>;
 
   const dispatch = createEventDispatcher();
+
+  /** What is drawn as a pin here. A LIVE ride is drawn by LiveLayer.svelte. */
+  type EntityRecord = ListingRecord | MissionRecord;
 
   /** The profile panel (own identity, listings, missions, key backup) — opened by a click on the device's own location rings. */
   let profileOpen = false;
@@ -236,10 +238,6 @@
   }
 
   function colorFor(record: EntityRecord): string {
-    if (record.kind === 'live') {
-      return record.status === 'matched' ? '#57e389' : '#2ae9c9';
-    }
-
     if (record.kind === 'mission') {
       return '#7e57c2';
     }
@@ -300,23 +298,8 @@
     return !!record.location;
   }
 
-  let drawnLivePlace = '';
-
   function syncMarkers(state: AppState) {
     const wanted = new Map<string, EntityRecord>();
-
-    // A search that has run out leaves nothing on the map.
-    if (state.live?.location && state.live.status !== 'expired') {
-      wanted.set(state.live.id, state.live);
-    }
-
-    // A driver's own place moves while he searches: the marker is drawn anew there.
-    const livePlace = state.live?.location ? `${state.live.location.latitude},${state.live.location.longitude}` : '';
-    if (state.live && livePlace !== drawnLivePlace && activeMarkerIds.has(state.live.id)) {
-      entity.remove(state.live.id);
-      activeMarkerIds.delete(state.live.id);
-    }
-    drawnLivePlace = livePlace;
 
     for (const listing of Object.values(state.listings)) {
       if (listing.location) {
@@ -352,172 +335,7 @@
   $: if (globeReady) syncMarkers($appStore);
 
   // ── Driver-side route preview ─────────────────────────────────────
-  // record.offer (see appStore.ts's LiveRecord) is the one thing this
-  // component treats as LIVE-specific rather than generic — it's never
-  // populated on a rider's own record (toLiveRecord() only ever sets it
-  // for a provider session), so this branch never fires for a rider.
-  // Deliberately independent of syncMarkers/activeMarkerIds above:
-  // route.preview() manages its own three entities (start marker, end
-  // marker, connecting line) behind one RouteHandle, not the generic
-  // entity.add(id)/entity.remove(id) scheme the rest of this file uses.
-  let driverRoutePreview: RoutePreview | null = null;
-  /** The offer's requestId currently drawn, or null — lets syncDriverRoutePreview tell "still the same offer" from "a different (or no) offer" without redrawing on every unrelated store tick. */
-  let driverRouteKey: string | null = null;
-
-  function isCoordinate(
-    value: unknown
-  ): value is { latitude: number; longitude: number } {
-    return (
-      !!value &&
-      typeof (value as any).latitude === 'number' &&
-      typeof (value as any).longitude === 'number'
-    );
-  }
-
-  /** The offered/matched ride's pickup+drop-off, straight from record.offer.content.location — never reconstructed from the geohash (that's a discovery bucket, not a coordinate). Null whenever there's nothing to draw: no offer, a non-route location, or an incomplete one. */
-  function extractOfferRoute(
-    live: LiveRecord | null
-  ): { from: { latitude: number; longitude: number }; to: { latitude: number; longitude: number } } | null {
-    if (!live || live.role !== 'provider' || !live.offer) return null;
-
-    const loc = (live.offer.content as Record<string, unknown> | undefined)
-      ?.location as { geometry?: string; from?: unknown; to?: unknown } | undefined;
-
-    if (loc?.geometry !== 'route' || !isCoordinate(loc.from) || !isCoordinate(loc.to)) {
-      return null;
-    }
-
-    return { from: loc.from, to: loc.to };
-  }
-
-  function syncDriverRoutePreview(live: LiveRecord | null) {
-    const requestId =
-      live?.role === 'provider' ? live.offer?.requestId ?? null : null;
-
-    if (requestId === driverRouteKey) return;
-
-    driverRoutePreview?.remove();
-    driverRoutePreview = null;
-    driverRouteKey = null;
-
-    const found = extractOfferRoute(live);
-    if (!found || !requestId) return;
-
-    try {
-      driverRoutePreview = route.preview(found.from, found.to);
-      driverRouteKey = requestId;
-
-      // Same trigger as the route preview itself — fires exactly once
-      // per new offer (new requestId), not on every store tick, since
-      // both sit behind the same requestId dedup check above. Uses the
-      // route's own bounding box rather than a fixed or distance-derived
-      // height, so short and long routes both frame correctly — Cesium
-      // computes the fitting camera height itself.
-      const west = Math.min(found.from.longitude, found.to.longitude);
-      const south = Math.min(found.from.latitude, found.to.latitude);
-      const east = Math.max(found.from.longitude, found.to.longitude);
-      const north = Math.max(found.from.latitude, found.to.latitude);
-
-      // Add a fixed 1000 m padding on all sides
-      const latPadding = 1000 / 111_320;
-      const centerLat = (south + north) / 2;
-      const lonPadding = 1000 / (111_320 * Math.cos((centerLat * Math.PI) / 180));
-
-      camera.flyToRectangle({
-        west: west - lonPadding,
-        south: south - latPadding,
-        east: east + lonPadding,
-        north: north + latPadding,
-      });
-    } catch {
-      // Cesium viewer not mounted yet — retried on the next store change.
-    }
-  }
-
-  $: if (globeReady) syncDriverRoutePreview($appStore.live);
-
-  // ─── Markers of a LIVE ride: yourself and the other side ───
-  //
-  // Both are shown from the match on, so both can find each other at the meeting point. The driver is drawn as a car,
-  // the rider as a person. Your own marker follows this device's position (watched only while matched), independent of
-  // the "Your Location!" marker; the other side's position arrives every 20 s and is drawn faded once it is older than
-  // LIVE_PARTNER_STALE_SECS. After the ride is over both stay where they were, until "Close". The labels never change text
-  // (the age is shown in the live overlay).
-  // All drawing lives in cesium/liveMarker.ts, reached through api.ts.
-  let ownMarker: LiveMarker | null = null;
-  let partnerMarker: LiveMarker | null = null;
-  let ownPosition: { longitude: number; latitude: number } | null = null;
-
-  /** Creates, moves or removes one marker so that it shows `state` (null: nothing to show). */
-  function syncLiveMarker(current: LiveMarker | null, state: LiveMarkerOptions | null): LiveMarker | null {
-    if (!state) {
-      current?.remove();
-      return null;
-    }
-
-    try {
-      if (current) {
-        current.update(state);
-        return current;
-      }
-      return liveMarkerApi.show(state);
-    } catch (error) {
-      // Cesium viewer not mounted yet — retried on the next store change.
-      console.warn('Live marker:', error);
-      return current;
-    }
-  }
-
-  const isMatched = (live: LiveRecord | null) => live?.status === 'matched';
-
-  /** The ride is over and its picture is still on screen. */
-  const isFrozen = (live: LiveRecord | null) => live?.status === 'ended' && !!live.share;
-
-  // Own position: from the one shared watch (held by the LIVE session); what was last seen stays for the frozen picture.
   const devicePosition = location.position;
-  $: if (globeReady) {
-    const fix = $devicePosition.fix;
-    if (isMatched($appStore.live)) {
-      if (fix) ownPosition = { longitude: fix.lon, latitude: fix.lat };
-    } else if (!isFrozen($appStore.live)) {
-      ownPosition = null;
-    }
-  }
-
-  $: if (globeReady) {
-    const live = $appStore.live;
-    const ownIsDriver = live?.role === 'provider';
-    const sent = live?.share?.own;
-    const position = ownPosition ?? (sent ? { longitude: sent.lon, latitude: sent.lat } : null);
-
-    ownMarker = syncLiveMarker(
-      ownMarker,
-      (isMatched(live) || isFrozen(live)) && position
-        ? { kind: ownIsDriver ? 'car' : 'person', own: true, ...position, label: 'You', stale: false }
-        : null
-    );
-  }
-
-  $: if (globeReady) {
-    const live = $appStore.live;
-    const now = $appStore.liveNow;
-    const partner = isMatched(live) || isFrozen(live) ? live?.share?.partner ?? null : null;
-    const ownIsDriver = live?.role === 'provider';
-
-    partnerMarker = syncLiveMarker(
-      partnerMarker,
-      partner
-        ? {
-            kind: ownIsDriver ? 'person' : 'car',
-            own: false,
-            longitude: partner.lon,
-            latitude: partner.lat,
-            label: ownIsDriver ? 'Rider' : 'Driver',
-            stale: isMatched(live) && now > 0 && now - partner.at > LIVE_PARTNER_STALE_SECS,
-          }
-        : null
-    );
-  }
 
   function enableEntityPicking() {
     try {
@@ -680,14 +498,6 @@
     activeMarkerIds.clear();
 
     closeTemporary();
-
-    driverRoutePreview?.remove();
-    driverRoutePreview = null;
-
-    ownMarker?.remove();
-    ownMarker = null;
-    partnerMarker?.remove();
-    partnerMarker = null;
   });
 </script>
 

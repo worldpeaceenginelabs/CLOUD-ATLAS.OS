@@ -5,9 +5,14 @@
 // LiveOverlay.svelte only draws what this returns; it decides nothing. So
 // every screen can be tested without an interface, and a new state of the
 // session is a new branch here and nowhere else.
+//
+// liveMap(record, selection, fix, now) does the same for the map: the route and
+// the two markers that cesium/LiveLayer.svelte draws.
 
 import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
 import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
+import { vehiclesOf } from './liveCore';
+import { LIVE_PARTNER_STALE_SECS } from './liveTimings';
 import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
 
 export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'again' | 'block';
@@ -363,4 +368,84 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
     default:
       return null;
   }
+}
+
+// ─── the map ──────────────────────────────────────────────────────────
+
+type Point = { latitude: number; longitude: number };
+
+export interface LiveMapRoute {
+  /** The camera centres on a route when this changes: a new destination (rider) or a new request (driver). */
+  key: string;
+  from: Point;
+  to: Point;
+}
+
+export interface LiveMapMarker {
+  kind: 'car' | 'motorbike' | 'person';
+  longitude: number;
+  latitude: number;
+  /** The position is old: drawn faded. */
+  stale: boolean;
+  /** The ride is over: a marker that is already drawn stays where it is. */
+  frozen: boolean;
+}
+
+export interface LiveMap {
+  route: LiveMapRoute | null;
+  own: LiveMapMarker | null;
+  partner: LiveMapMarker | null;
+}
+
+function mapRoute(record: LiveRecord | null, selection: { from: Point; to: Point } | null): LiveMapRoute | null {
+  // Without a ride on screen it is what the rider has chosen in the menu.
+  if (!record || record.status === 'cancelled') {
+    return selection && { key: `${selection.to.latitude},${selection.to.longitude}`, from: selection.from, to: selection.to };
+  }
+  const driver = record.role === 'provider';
+  const route = asRoute(driver ? record.offer?.content?.location : record.content?.location);
+  if (!route) return null;
+  const key = driver ? record.offer!.requestId : `${route.to.latitude},${route.to.longitude}`;
+  return { key, from: route.from, to: route.to };
+}
+
+/**
+ * What the map shows of a ride.
+ * `selection`: the route chosen in the menu. `fix`: the position of this device.
+ */
+export function liveMap(
+  record: LiveRecord | null,
+  selection: { from: Point; to: Point } | null,
+  fix: { lat: number; lon: number } | null,
+  now: number
+): LiveMap {
+  const map: LiveMap = { route: mapRoute(record, selection), own: null, partner: null };
+  if (!record) return map;
+
+  const frozen = record.status === 'ended' && !!record.share;
+  const running = record.status === 'searching' || record.status === 'confirming' || record.status === 'matched';
+  if (!running && !frozen) return map;
+
+  const driver = record.role === 'provider';
+  const vehicle = (id: string | undefined) => id as 'car' | 'motorbike' | undefined;
+
+  const ownKind = driver ? vehicle(vehiclesOf(record.content)[0]) : 'person';
+  const sent = frozen ? record.share?.own : (fix ?? record.share?.own);
+  const own = sent
+    ? { latitude: sent.lat, longitude: sent.lon }
+    : record.location;
+  if (ownKind && own) map.own = { kind: ownKind, latitude: own.latitude, longitude: own.longitude, stale: false, frozen };
+
+  const partner = record.status === 'matched' || frozen ? record.share?.partner : null;
+  const partnerKind = driver ? 'person' : vehicle(record.partnerVehicle);
+  if (partner && partnerKind) {
+    map.partner = {
+      kind: partnerKind,
+      latitude: partner.lat,
+      longitude: partner.lon,
+      stale: !frozen && now > 0 && now - partner.at > LIVE_PARTNER_STALE_SECS,
+      frozen,
+    };
+  }
+  return map;
 }

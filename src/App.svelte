@@ -6,6 +6,9 @@
   import Cesium from "./Cesium.svelte";
   import OverlayLayer from "./OverlayLayer.svelte";
   import EntityLayer from "./cesium/EntityLayer.svelte";
+  import LiveLayer from "./cesium/LiveLayer.svelte";
+  import { location } from "./cesium/api";
+  import { liveMap } from "./live/liveView";
   import Orchestrator from "./Orchestrator.svelte";
   import { DOMAINS } from "./hexmenu/domains";
   import type { DeepLink } from "./orchestrator/appStore";
@@ -169,7 +172,7 @@
   // just set the same reactive state and pass it down, same pattern as
   // everything else in this file.
   let missionSubmit: {
-    dTag: string;
+    dTag?: string;
     title: string;
     description: string;
     location: MissionLocation;
@@ -239,6 +242,13 @@
   // contract as the mission components HexMenu mounts (Omnipedia etc.).
   let missionTVOpen = false;
   let entityLayer: EntityLayer | undefined;
+
+  // LIVE on the map: HexMenu says what is chosen, liveMap() what is shown, LiveLayer draws it.
+  let liveLayer: LiveLayer | undefined;
+  let liveMenu: { active: boolean; route: Parameters<typeof liveMap>[1] } = { active: false, route: null };
+  const devicePosition = location.position;
+  $: liveActive = liveMenu.active || !!$appStore.live;
+  $: liveOnMap = liveMap($appStore.live, liveMenu.route, $devicePosition.fix, $appStore.liveNow);
 
   // About: same contract as MissionTV — App.svelte only knows whether it's
   // open; the component owns its chrome and dispatches `close`.
@@ -314,8 +324,6 @@
     <div class="background-layer" class:hidden={fullGlobe}>
       <HexMenu
         locked={$appStore.submitting || $appStore.inFlight || !!$appStore.live || !!$appStore.liveStart}
-        busy={$appStore.inFlight}
-        error={$appStore.lastError}
         liveOpen={!!$appStore.live}
         rideDone={$appStore.live?.endReason === 'self_done' || $appStore.live?.endReason === 'partner_done'}
         on:tooltip={(e) => (tooltip = e.detail)}
@@ -323,6 +331,7 @@
         on:searchSubmit={handleSearchSubmit}
         on:interaction={handleHexMenuInteraction}
         on:missionSubmit={handleMissionSubmit}
+        on:live={(e) => (liveMenu = e.detail)}
       />
     </div>
 
@@ -335,6 +344,15 @@
       <div class="cesium-layer">
         <Cesium />
       </div>
+
+      <LiveLayer
+        bind:this={liveLayer}
+        route={liveOnMap.route}
+        own={liveOnMap.own}
+        partner={liveOnMap.partner}
+        northUp={liveActive}
+        fullscreen={fullGlobe}
+      />
 
       <ProgressBar />
       <EntityLayer
@@ -385,8 +403,8 @@
       <About on:close={() => (aboutOpen = false)} />
     {/if}
 
-    {#if $appStore.liveRestored && !$appStore.live}
-      <button class="corner-btn locate-btn" on:click={() => entityLayer?.locateMe()} title="My location" aria-label="My location">
+    {#if liveActive || $appStore.liveRestored}
+      <button class="corner-btn locate-btn" on:click={() => (liveActive ? liveLayer?.locate() : entityLayer?.locateMe())} title="My location" aria-label="My location">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"/>
           <circle cx="12" cy="12" r="8"/>

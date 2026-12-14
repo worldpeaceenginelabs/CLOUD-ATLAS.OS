@@ -22,18 +22,57 @@ const ROUTE_COLORS = {
   line: Cesium.Color.CYAN
 };
 
+export interface RouteLabels {
+  from: string;
+  to: string;
+}
+
+/** A text under one end of the route; under, so that whatever stands on the point does not cover it. */
+function endLabel(text: string): Cesium.LabelGraphics.ConstructorOptions {
+  return {
+    text,
+    font: 'bold 13px sans-serif',
+    fillColor: Cesium.Color.WHITE,
+    outlineColor: Cesium.Color.BLACK,
+    outlineWidth: 3,
+    style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+    verticalOrigin: Cesium.VerticalOrigin.TOP,
+    pixelOffset: new Cesium.Cartesian2(0, 8),
+    heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+    disableDepthTestDistance: Number.POSITIVE_INFINITY
+  };
+}
+
+/** The point halfway between two coordinates and the straight-line distance between them in meters. */
+export function routeView(from: Coordinates, to: Coordinates): { longitude: number; latitude: number; distance: number } {
+  const start = Cesium.Cartesian3.fromDegrees(from.longitude, from.latitude);
+  const end = Cesium.Cartesian3.fromDegrees(to.longitude, to.latitude);
+  const middle = Cesium.Cartographic.fromCartesian(Cesium.Cartesian3.midpoint(start, end, new Cesium.Cartesian3()));
+  return {
+    longitude: Cesium.Math.toDegrees(middle.longitude),
+    latitude: Cesium.Math.toDegrees(middle.latitude),
+    distance: Cesium.Cartesian3.distance(start, end)
+  };
+}
+
 export interface RouteHandle {
   /** Remove the preview (start marker, end marker, connecting line) from the globe. */
   remove(): void;
 }
 
 /** Draw a temporary start marker, end marker, and connecting line between two coordinates. */
-export function previewRoute(viewer: Cesium.Viewer, from: Coordinates, to: Coordinates): RouteHandle {
+export function previewRoute(
+  viewer: Cesium.Viewer,
+  from: Coordinates,
+  to: Coordinates,
+  labels?: RouteLabels
+): RouteHandle {
   const startPosition = Cesium.Cartesian3.fromDegrees(from.longitude, from.latitude);
   const endPosition = Cesium.Cartesian3.fromDegrees(to.longitude, to.latitude);
 
   const startEntity = viewer.entities.add({
     position: startPosition,
+    label: labels && endLabel(labels.from),
     point: {
       pixelSize: 10,
       color: ROUTE_COLORS.pickup,
@@ -45,6 +84,7 @@ export function previewRoute(viewer: Cesium.Viewer, from: Coordinates, to: Coord
 
   const endEntity = viewer.entities.add({
     position: endPosition,
+    label: labels && endLabel(labels.to),
     point: {
       pixelSize: 10,
       color: ROUTE_COLORS.dropoff,

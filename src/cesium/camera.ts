@@ -75,6 +75,17 @@ export function setView(viewer: Cesium.Viewer, target: FlyToTarget): void {
   });
 }
 
+/**
+ * While locked the camera looks straight down with north up, and neither finger nor mouse can turn or tilt it.
+ * Moving and zooming stay free.
+ */
+export function lockNorthUp(viewer: Cesium.Viewer, locked: boolean): void {
+  const controller = viewer.scene.screenSpaceCameraController;
+  controller.enableTilt = !locked;
+  controller.enableLook = !locked;
+  if (locked) viewer.camera.setView({ orientation: toOrientation({ longitude: 0, latitude: 0 }) });
+}
+
 /** Zoom in by a relative amount (meters). Positive values move the camera closer. */
 export function zoomIn(viewer: Cesium.Viewer, amount?: number): void {
   viewer.camera.zoomIn(amount);

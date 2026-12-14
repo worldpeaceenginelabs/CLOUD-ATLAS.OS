@@ -14,7 +14,7 @@
 //   - The POSITION, encrypted, between the two partners of a match only. It
 //     also ends a match (`cancel`, `done`, `failed`). What has to arrive even
 //     when the session is gone leaves the machine as a send ORDER, which
-//     liveRuntime.ts keeps until a relay confirmed it.
+//     liveRuntime.ts keeps until two relays confirmed it.
 //
 // THE HANDSHAKE. All of it has to happen within 60 s counted from the accept:
 //   1. The driver says yes: his claim now carries an `accept` for this rider
@@ -95,7 +95,7 @@ export interface LiveCandidate {
 
 /**
  * The outbox: what the person (or the handshake) has decided and still has to be carried out, although the session
- * that says it may be gone. A message is kept until a relay confirmed it, a block until it is entered.
+ * that says it may be gone. A message is kept until two relays confirmed it, a block until it is entered.
  */
 export interface LiveOrder {
   /**
@@ -127,7 +127,7 @@ export interface Deadlines {
   cellsAt?: number;
 }
 
-/** A quick reply this side has sent, and how far it got: sent (a relay confirmed) or arrived (the other side's next position says so). */
+/** A quick reply this side has sent, and how far it got: sent (two relays confirmed) or arrived (the other side's next position says so). */
 export interface PillState {
   id: string;
   seq: number;
@@ -153,6 +153,8 @@ export interface RiderAttempt {
   driver: string;
   /** The claim id of the driver's offer. */
   offerId: string;
+  /** The driver's vehicle, for his marker on the map. */
+  vehicle: string;
   /** The driver's match code. */
   code: string;
   /** The end of the driver's handshake window: what he says after it does not count. */
@@ -213,7 +215,7 @@ export interface DriverState extends LiveBase {
   currentOffer: LiveCandidate | null;
   /** When the accept of the current offer was sent. While confirming without it, the accept still waits to be sent. */
   acceptedAt?: number;
-  /** A relay has confirmed a claim that carries the accept. */
+  /** Two relays have confirmed a claim that carries the accept. */
   acceptOut?: boolean;
 }
 
@@ -247,7 +249,7 @@ export type LiveInput =
   | { type: 'userPill'; id: string }
   /** The other side's position event (decrypted). */
   | { type: 'position'; sender: string; matchId: string; createdAt: number; message: LivePositionMessage }
-  /** The own position event went out (`ok`: a relay confirmed) — `pillSeq`: the quick reply it carried. */
+  /** The own position event went out (`ok`: two relays confirmed) — `pillSeq`: the quick reply it carried. */
   | { type: 'positionResult'; ok: boolean; pillSeq?: number; pos?: { lat: number; lon: number } };
 
 export type LiveAction =
@@ -385,6 +387,8 @@ export function toLiveRecord(s: LiveState): LiveRecord {
     content: s.content,
     // Driver-only: a requester never has a current offer.
     offer: s.role === 'provider' && s.currentOffer ? { requestId: s.currentOffer.requestId, content: s.currentOffer.content } : null,
+    // Rider only: a driver offers exactly one vehicle.
+    partnerVehicle: s.role === 'requester' ? s.attempt?.vehicle : undefined,
     matchCode: s.status !== 'matched' ? null : s.role === 'provider' ? s.matchCode : (s.attempt?.code ?? null),
     notice: s.notice,
     endReason: s.endReason,

@@ -1,107 +1,111 @@
 import * as Cesium from 'cesium';
 
 /**
- * Markers of a LIVE ride: one for yourself, one for the other side.
+ * Markers of a LIVE ride: a 3D car or motorbike for the driver, a flat person
+ * with a "Here" bubble for the rider.
  *
- * Each marker is a small round badge with a symbol, a car for the driver
- * and a person for the rider, plus a text label. It follows its position via
- * update(), is drawn faded while that position is old (`stale`), and is
- * removed with remove(). Fully independent: owns its own shapes and colors,
- * imports nothing from any other module in this folder.
+ * A marker follows its position via update(), a vehicle turns into the
+ * direction it has moved, both are drawn faded while the position is old
+ * (`stale`), and go with remove(). Fully independent: owns its own shapes and
+ * colors, imports nothing from any other module in this folder.
  */
 
-export type LiveMarkerKind = 'car' | 'person';
+export type LiveMarkerKind = 'car' | 'motorbike' | 'person';
 
 export interface LiveMarkerState {
-  /** Which symbol: a car (driver) or a person (rider). Fixed for the life of the marker. */
+  /** Fixed for the life of the marker. */
   kind: LiveMarkerKind;
-  /** True for the marker of this device's own user; drawn in another color than the other side's. */
-  own: boolean;
   longitude: number;
   latitude: number;
-  /** Text under the symbol, e.g. "Driver". Read once, when the marker is created: it is never redrawn afterwards. */
-  label: string;
   /** True when the position is old: the marker is drawn faded. */
   stale: boolean;
 }
 
 export interface LiveMarkerHandle {
-  /** Move the marker / change its fade. The label stays as it was created. */
+  /** Move the marker / change its fade. */
   update(state: LiveMarkerState): void;
   /** Remove the marker from the globe. */
   remove(): void;
 }
 
-const COLORS = { own: '#2f6df6', other: '#ff8a1f' };
 const FADED_ALPHA = 0.45;
-const SIZE_PX = 44;
+/** The least size of a vehicle on screen, in pixels: at its real size it could not be seen from far up. */
+const VEHICLE_PIXELS: Record<'car' | 'motorbike', number> = { car: 56, motorbike: 72 };
+/** A vehicle turns only after it has moved this far: less is the GPS wavering while it stands. */
+const TURN_AFTER_METERS = 15;
 
-const SYMBOLS: Record<LiveMarkerKind, string> = {
-  car:
-    '<path d="M15 22l3-7h12l3 7z"/><rect x="9" y="22" width="30" height="9" rx="3"/>' +
-    '<circle cx="16" cy="32" r="3.5" stroke="BADGE" stroke-width="2"/>' +
-    '<circle cx="32" cy="32" r="3.5" stroke="BADGE" stroke-width="2"/>',
-  person: '<circle cx="24" cy="17" r="6"/><path d="M12 37a12 12 0 0 1 24 0z"/>'
-};
+const PERSON_IMAGE = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="112" height="152" viewBox="0 0 56 76">' +
+    '<path d="M8 2h40a6 6 0 0 1 6 6v14a6 6 0 0 1-6 6H34l-6 8-6-8H8a6 6 0 0 1-6-6V8a6 6 0 0 1 6-6z" fill="#1e9e4a" stroke="white" stroke-width="2"/>' +
+    '<text x="28" y="21" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="bold" fill="white">Here</text>' +
+    '<g fill="#8a8f98" stroke="white" stroke-width="2"><circle cx="28" cy="47" r="8"/><path d="M13 74a15 17 0 0 1 30 0z"/></g>' +
+    '</svg>'
+)}`;
 
-const imageCache = new Map<string, string>();
-
-/** The badge as an image: a colored circle with a white symbol. Cached per kind and color. */
-function badgeImage(kind: LiveMarkerKind, own: boolean): string {
-  const key = `${kind}|${own}`;
-  let url = imageCache.get(key);
-
-  if (!url) {
-    const color = own ? COLORS.own : COLORS.other;
-    const svg =
-      `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">` +
-      `<circle cx="24" cy="24" r="22" fill="${color}" stroke="white" stroke-width="2"/>` +
-      `<g fill="white">${SYMBOLS[kind].replace(/BADGE/g, color)}</g></svg>`;
-    url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-    imageCache.set(key, url);
-  }
-
-  return url;
+/** The bearing from one point to another, clockwise from north, in radians. */
+function bearing(from: Cesium.Cartographic, to: Cesium.Cartographic): number {
+  const dLon = to.longitude - from.longitude;
+  return Math.atan2(
+    Math.sin(dLon) * Math.cos(to.latitude),
+    Math.cos(from.latitude) * Math.sin(to.latitude) - Math.sin(from.latitude) * Math.cos(to.latitude) * Math.cos(dLon)
+  );
 }
 
 export function createLiveMarker(viewer: Cesium.Viewer, initial: LiveMarkerState): LiveMarkerHandle {
-  const alpha = (stale: boolean) => (stale ? FADED_ALPHA : 1);
+  const position = (s: LiveMarkerState) => Cesium.Cartesian3.fromDegrees(s.longitude, s.latitude);
+  const tint = (stale: boolean) => Cesium.Color.WHITE.withAlpha(stale ? FADED_ALPHA : 1);
 
-  const marker = viewer.entities.add({
-    position: Cesium.Cartesian3.fromDegrees(initial.longitude, initial.latitude),
-    billboard: {
-      image: badgeImage(initial.kind, initial.own),
-      width: SIZE_PX,
-      height: SIZE_PX,
-      color: Cesium.Color.WHITE.withAlpha(alpha(initial.stale)),
-      verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-      disableDepthTestDistance: Number.POSITIVE_INFINITY
-    },
-    label: {
-      text: initial.label,
-      font: '14px sans-serif',
-      fillColor: Cesium.Color.WHITE.withAlpha(alpha(initial.stale)),
-      outlineColor: Cesium.Color.BLACK,
-      outlineWidth: 3,
-      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-      verticalOrigin: Cesium.VerticalOrigin.TOP,
-      pixelOffset: new Cesium.Cartesian2(0, 4),
-      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-      disableDepthTestDistance: Number.POSITIVE_INFINITY
-    }
-  });
+  // The models' front points east at heading 0.
+  const orientation = (at: Cesium.Cartesian3, toward: number) =>
+    Cesium.Transforms.headingPitchRollQuaternion(at, new Cesium.HeadingPitchRoll(toward - Cesium.Math.PI_OVER_TWO, 0, 0));
+
+  /** Where the direction was last taken from, and the direction itself (north until the first move). */
+  let anchor = position(initial);
+  let heading = 0;
+
+  const marker = viewer.entities.add(
+    initial.kind === 'person'
+      ? {
+          position: anchor,
+          billboard: {
+            image: PERSON_IMAGE,
+            width: 56,
+            height: 76,
+            color: tint(initial.stale),
+            verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
+        }
+      : {
+          position: anchor,
+          orientation: orientation(anchor, heading),
+          model: {
+            uri: `${import.meta.env.BASE_URL}models/${initial.kind}.glb`,
+            minimumPixelSize: VEHICLE_PIXELS[initial.kind],
+            color: tint(initial.stale),
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          },
+        }
+  );
 
   return {
     update(state) {
-      marker.position = new Cesium.ConstantPositionProperty(
-        Cesium.Cartesian3.fromDegrees(state.longitude, state.latitude)
-      );
-      marker.billboard!.color = new Cesium.ConstantProperty(Cesium.Color.WHITE.withAlpha(alpha(state.stale)));
-      marker.label!.fillColor = new Cesium.ConstantProperty(Cesium.Color.WHITE.withAlpha(alpha(state.stale)));
+      const at = position(state);
+      marker.position = new Cesium.ConstantPositionProperty(at);
+
+      if (marker.billboard) marker.billboard.color = new Cesium.ConstantProperty(tint(state.stale));
+      if (!marker.model) return;
+
+      if (Cesium.Cartesian3.distance(anchor, at) >= TURN_AFTER_METERS) {
+        heading = bearing(Cesium.Cartographic.fromCartesian(anchor), Cesium.Cartographic.fromCartesian(at));
+        anchor = at;
+      }
+      marker.orientation = new Cesium.ConstantProperty(orientation(at, heading));
+      marker.model.color = new Cesium.ConstantProperty(tint(state.stale));
     },
     remove() {
       viewer.entities.remove(marker);
-    }
+    },
   };
 }

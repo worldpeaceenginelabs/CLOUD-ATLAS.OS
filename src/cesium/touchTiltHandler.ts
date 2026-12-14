@@ -24,6 +24,8 @@ function onTouchStart(e: TouchEvent) {
 
 function onTouchMove(e: TouchEvent) {
   if (!isTracking || !viewer || e.touches.length !== 2) return;
+  // Off while the camera is locked north-up (camera.ts).
+  if (!viewer.scene.screenSpaceCameraController.enableTilt) return;
 
   const dx = e.touches[1].clientX - e.touches[0].clientX;
   const dy = e.touches[1].clientY - e.touches[0].clientY;

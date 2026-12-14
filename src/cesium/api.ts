@@ -1,5 +1,5 @@
-import { getActiveViewer } from './viewer';
-import { flyTo, setView, zoomIn, zoomOut, getCameraState, flyToRectangle } from './camera';
+import { getActiveViewer, waitForGlobeLoaded } from './viewer';
+import { flyTo, setView, zoomIn, zoomOut, getCameraState, flyToRectangle, lockNorthUp } from './camera';
 import type { FlyToTarget, CameraState } from './camera';
 import { isGeolocationSupported, devicePosition } from './location';
 import { createLocationPicker } from './pickLocation';
@@ -8,8 +8,8 @@ import { createEntityPicker } from './pickEntity';
 import type { EntityPicker, PickedEntity } from './pickEntity';
 import { createAreaPicker } from './pickArea';
 import type { AreaPicker, BoundingBox } from './pickArea';
-import { previewRoute } from './route';
-import type { RouteHandle } from './route';
+import { previewRoute, routeView } from './route';
+import type { RouteHandle, RouteLabels } from './route';
 import { createLiveMarker } from './liveMarker';
 import type { LiveMarkerHandle, LiveMarkerState } from './liveMarker';
 import { addEntity, removeEntity } from './entity';
@@ -62,7 +62,13 @@ function requireViewer(): NonNullable<ReturnType<typeof getActiveViewer>> {
 /* Camera                                                                      */
 /* -------------------------------------------------------------------------- */
 
+/** Resolves once the globe has loaded its first tiles. */
+export const ready = waitForGlobeLoaded;
+
 export const camera = {
+  lockNorthUp(locked: boolean): void {
+    lockNorthUp(requireViewer(), locked);
+  },
   flyTo(target: FlyToTarget, options?: { duration?: number }): Promise<void> {
     return flyTo(requireViewer(), target, options);
   },
@@ -209,10 +215,13 @@ export const route = {
   /** Draw a temporary start marker, end marker, and connecting line between two coordinates. */
   preview(
     from: { longitude: number; latitude: number },
-    to: { longitude: number; latitude: number }
+    to: { longitude: number; latitude: number },
+    labels?: RouteLabels
   ): RoutePreview {
-    return previewRoute(requireViewer(), from, to);
-  }
+    return previewRoute(requireViewer(), from, to, labels);
+  },
+  /** Halfway point and straight-line distance. Doesn't need a viewer. */
+  view: routeView
 };
 
 /* -------------------------------------------------------------------------- */
@@ -224,7 +233,7 @@ export type LiveMarker = LiveMarkerHandle;
 export type LiveMarkerOptions = LiveMarkerState;
 
 export const liveMarker = {
-  /** Draw a live marker (car for the driver, person for the rider); move it later with the returned handle's update(). */
+  /** Draw a live marker (car or motorbike for the driver, person for the rider); move it later with update(). */
   show(state: LiveMarkerOptions): LiveMarker {
     return createLiveMarker(requireViewer(), state);
   }

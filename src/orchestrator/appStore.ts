@@ -42,6 +42,8 @@ export interface LiveRecord {
   notice: string | null;
   /** Why a session that is over is over (a code the view turns into a text). */
   endReason: string | null;
+  /** Rider only: the vehicle of the driver he is matched with. */
+  partnerVehicle?: string;
   /** After a ride: the person has blocked the other side. */
   partnerBlocked?: boolean;
   /** While a match stands: the four digits both sides compare. */
@@ -128,8 +130,6 @@ export interface MissionRecord {
     lanes: MissionLanes;
   };
 }
-
-export type EntityRecord = LiveRecord | ListingRecord | MissionRecord;
 
 /** One row of the search result list, prepared by the Orchestrator so the list component only has to draw it. */
 export type ListingViewRow =
