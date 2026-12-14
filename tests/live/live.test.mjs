@@ -92,6 +92,7 @@ test('the rider cancels: the driver drops the request at once (point 11)', async
 });
 
 import { stranger } from './harness.mjs';
+import { startRelay } from './relay.mjs';
 
 test('a stranger\'s claim "matched, winner = driver" does not match the driver (point 1)', async () => {
   const { relay, peers: [driver], close } = await setup(['driver']);
@@ -872,6 +873,22 @@ test('a new ride without a relay is refused with the reason', async () => {
     await rider.waitFor((p) => /reach any relay/.test(p.states.at(-1)?.lastError ?? ''), 'no relay message', 3000);
     assert.equal(rider.live, null);
   } finally { close(); }
+});
+
+test('the tap that finds no relay reconnects at once; the next one starts', async () => {
+  const { relay, peers: [rider], close } = await setup(['rider']);
+  let back;
+  try {
+    relay.unreachable();
+    // Long enough for the next attempt of the app's own to be several seconds away.
+    await sleep(8000);
+    back = await startRelay(relay.port);
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => /reach any relay/.test(p.states.at(-1)?.lastError ?? ''), 'no relay message', 2000);
+    await sleep(500);
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching', 2000);
+  } finally { close(); back?.close(); }
 });
 
 test('an accept that cannot go out is given up after the wait; the rider is offered again', async () => {

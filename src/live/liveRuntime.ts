@@ -239,7 +239,10 @@ export function createLiveRuntime(host: LiveHost) {
     content: Record<string, any>,
     over: LiveState | null,
   ): Promise<boolean> {
-    if ((host.getClient()?.getConnectedRelayUrls().length ?? 0) < RELAYS_TO_CONFIRM) {
+    const client = host.getClient();
+    if ((client?.getConnectedRelayUrls().length ?? 0) < RELAYS_TO_CONFIRM) {
+      // Those that are down are tried at once, so that the next tap finds them.
+      client?.reconnectNow();
       fail(host.noRelay);
       return false;
     }

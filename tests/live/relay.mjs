@@ -2,8 +2,8 @@
 // answers REQ with the stored matches plus EOSE, pushes new events to open subscriptions, acknowledges EVENT with OK.
 import { WebSocketServer } from 'ws';
 
-export function startRelay() {
-  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+export function startRelay(port = 0) {
+  const wss = new WebSocketServer({ port, host: '127.0.0.1' });
   const events = new Map();
   const subs = new Set();
   const stats = { received: 0 };

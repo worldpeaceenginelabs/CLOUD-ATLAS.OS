@@ -437,6 +437,16 @@ import {
       for (const url of this.relays) this.connectRelay(url);
     }
   
+    /** Relays that wait for their next attempt are tried now; connected and connecting ones are left alone. */
+    reconnectNow(): void {
+      // A copy: a failed attempt puts its relay back into the map.
+      for (const [url, timer] of [...this.reconnectTimers]) {
+        clearTimeout(timer);
+        this.reconnectTimers.delete(url);
+        this.connectRelay(url);
+      }
+    }
+  
     /** Disconnect from all relays and cancel pending reconnections. Clears cached/subscription state. */
     disconnect(): void {
       this.closed = true;

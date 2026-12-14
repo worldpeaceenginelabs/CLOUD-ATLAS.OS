@@ -21,6 +21,10 @@ Object.defineProperty(g, 'CustomEvent', { value: (dom.window as any).CustomEvent
 g.WebSocket = class extends NativeWebSocket {
   constructor(url: string) {
     super(`ws://127.0.0.1:${port}/${encodeURIComponent(url)}`);
+    // Node reports a connect that failed with 'error' only; a browser closes the socket as well.
+    this.addEventListener('error', () => {
+      if (this.readyState === NativeWebSocket.CONNECTING) (this as any).onclose?.();
+    });
   }
 };
 
