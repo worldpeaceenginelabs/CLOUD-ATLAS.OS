@@ -172,10 +172,10 @@ function onCounterpartClaim(state: DriverState, input: ClaimInput, now: number):
   return confirming ? onRiderAnswer(s, input, body, now) : onRequest(s, input, body, now);
 }
 
-export function stepDriver(state: DriverState, input: LiveInput, now: number): LiveStep {
+export function stepDriver(state: DriverState, input: LiveInput, now: number | null): LiveStep {
   switch (input.type) {
     case 'counterpartClaim':
-      return onCounterpartClaim(state, input, now);
+      return onCounterpartClaim(state, input, now!);
 
     case 'userAccept': {
       const offer = state.currentOffer;
@@ -197,16 +197,16 @@ export function stepDriver(state: DriverState, input: LiveInput, now: number): L
 
     case 'acceptSend': {
       const offer = state.currentOffer;
-      if (state.status !== 'confirming' || state.acceptedAt !== undefined || !offer || offer.expiresAt <= now) return none(state);
+      if (state.status !== 'confirming' || state.acceptedAt !== undefined || !offer || offer.expiresAt <= now!) return none(state);
 
-      const until = now + liveTimings.handshakeSecs;
+      const until = now! + liveTimings.handshakeSecs;
       const sent: DriverState = {
         ...state,
-        acceptedAt: now,
+        acceptedAt: now!,
         handshakeUntil: until,
         deadlines: { windowAt: until, cellsAt: state.deadlines.cellsAt },
       };
-      return { state: heardPartner(sent, now), actions: [{ type: 'publishClaim', purpose: 'accept' }] };
+      return { state: heardPartner(sent, now!), actions: [{ type: 'publishClaim', purpose: 'accept' }] };
     }
 
     case 'acceptTimeout':

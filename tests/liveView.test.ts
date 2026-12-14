@@ -120,10 +120,6 @@ test('after a cancelled ride the other side can be blocked, after "Sure"; after 
   assert.deepEqual(labels(liveView(record({ ...cancelled, endReason: 'partner_done' }))), ['done:Close']);
 });
 
-test('a cancel that has not arrived yet is said', () => {
-  const v = liveView(record({ status: 'ended', endReason: 'self_aborted', share, partnerNotInformed: true }))!;
-  assert.equal(v.notice, 'Partner not informed yet');
-});
 
 test('expired: the reason decides the text', () => {
   assert.equal(liveView(record({ status: 'expired', endReason: 'no_one_nearby' }))!.message, 'No one nearby accepted your ride.');

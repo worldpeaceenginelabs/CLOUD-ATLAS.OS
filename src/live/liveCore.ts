@@ -618,7 +618,7 @@ export function declineSearch(state: DriverState): DriverState {
  * The handshake did not hold: the search goes on under a new claim id. A driver moves on to the next rider who is
  * still there.
  */
-export function backToSearching(state: LiveState, notice: LiveNoticeCode, now: number): LiveStep {
+export function backToSearching(state: LiveState, notice: LiveNoticeCode, now: number | null): LiveStep {
   const cellsAt = state.oldCells.length ? Math.min(...state.oldCells.map((c) => c.until)) : undefined;
   const base = {
     status: 'searching' as const,
@@ -633,10 +633,11 @@ export function backToSearching(state: LiveState, notice: LiveNoticeCode, now: n
   if (state.role === 'requester') {
     s = { ...state, ...base, attempt: null };
   } else {
-    const [next, ...rest] = state.candidateQueue.filter((c) => c.expiresAt > now);
+    const [next, ...rest] = state.candidateQueue.filter((c) => now === null || c.expiresAt > now);
     s = { ...state, ...base, currentOffer: next ?? null, candidateQueue: rest, acceptedAt: undefined };
   }
-  s = resumeSearch(s, now);
+  // Deadlines are only set with a validated time; without one the new claim's answer sets them.
+  if (now !== null) s = resumeSearch(s, now);
   return { state: s, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'revert' }] };
 }
 
@@ -649,14 +650,15 @@ export function startSharing(state: LiveState, now: number): LiveState {
   return { ...state, share: state.share ?? { ...EMPTY_SHARE }, deadlines: { ...state.deadlines, positionAt: now } };
 }
 
-function onUserPill(state: LiveState, id: string, now: number): LiveStep {
+/** A quick reply goes out with a position of its own, at once (or as soon as there is a validated time). */
+function onUserPill(state: LiveState, id: string): LiveStep {
   if (state.status !== 'matched' || !state.share) return none(state);
   if (!(LIVE_PILLS[state.role === 'requester' ? 'requester' : 'provider'] as readonly string[]).includes(id)) return none(state);
 
   const seq = (state.share.pill?.seq ?? 0) + 1;
   return {
-    state: { ...state, share: { ...state.share, pill: { id, seq, status: 'sending' } }, deadlines: { ...state.deadlines, positionAt: now } },
-    actions: [{ type: 'syncStore' }],
+    state: { ...state, share: { ...state.share, pill: { id, seq, status: 'sending' } }, deadlines: { ...state.deadlines, positionAt: undefined } },
+    actions: [{ type: 'syncStore' }, { type: 'sendPosition' }],
   };
 }
 
@@ -703,7 +705,7 @@ function onPositionResult(state: LiveState, input: Extract<LiveInput, { type: 'p
 }
 
 /** Everything the two machines handle in the same way. */
-export function stepShared(state: LiveState, input: LiveInput, now: number, tick: LiveTick): LiveStep {
+export function stepShared(state: LiveState, input: LiveInput, now: number | null, tick: LiveTick): LiveStep {
   // What is over stays as it is; it can only be closed.
   if (state.status === 'ended' || state.status === 'expired' || state.status === 'cancelled') {
     if (input.type === 'partnerBlocked') return { state: { ...state, partnerBlocked: true }, actions: [{ type: 'syncStore' }] };
@@ -715,15 +717,20 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, tick
       // About a claim of an earlier attempt.
       if (input.claimNo !== state.claimNo) return none(state);
 
+      // A search that was taken up without a validated time gets its deadlines now.
+      if (input.purpose === 'revert' && state.status === 'searching' && state.deadlines.expandAt === undefined && state.deadlines.graceAt === undefined) {
+        state = resumeSearch(state, now!);
+      }
+
       if (!input.ok) {
         // No claim at all: the search never started.
         if (input.purpose === 'start') return endSession(state, 'expired', 'connection_lost');
         // A renewal that failed is tried again; search and handshake end at their own deadlines.
         if (renewsClaim(state)) {
-          return { state: { ...state, deadlines: { ...state.deadlines, heartbeatAt: now + LIVE_HEARTBEAT_RETRY_SECS } }, actions: [] };
+          return { state: { ...state, deadlines: { ...state.deadlines, heartbeatAt: now! + LIVE_HEARTBEAT_RETRY_SECS } }, actions: [] };
         }
         if (state.status === 'confirming' || input.purpose === 'confirm') {
-          return { state: { ...state, deadlines: { ...state.deadlines, matchRetryAt: now + LIVE_MATCH_RETRY_SECS } }, actions: [] };
+          return { state: { ...state, deadlines: { ...state.deadlines, matchRetryAt: now! + LIVE_MATCH_RETRY_SECS } }, actions: [] };
         }
         return none(state);
       }
@@ -733,35 +740,35 @@ export function stepShared(state: LiveState, input: LiveInput, now: number, tick
 
       if (input.purpose === 'start') {
         s = { ...s, expiresAt: input.expiresAt, expandEverySecs: LIVE_EXPAND_EMPTY_INTERVAL_SECS };
-        if (s.status === 'searching') s = { ...s, deadlines: { ...s.deadlines, expandAt: now + LIVE_EXPAND_EMPTY_INTERVAL_SECS } };
+        if (s.status === 'searching') s = { ...s, deadlines: { ...s.deadlines, expandAt: now! + LIVE_EXPAND_EMPTY_INTERVAL_SECS } };
         actions.push({ type: 'syncStore' });
       }
-      if (renewsClaim(s)) s = { ...s, expiresAt: input.expiresAt, deadlines: { ...s.deadlines, heartbeatAt: heartbeatAt(input.expiresAt, now) } };
+      if (renewsClaim(s)) s = { ...s, expiresAt: input.expiresAt, deadlines: { ...s.deadlines, heartbeatAt: heartbeatAt(input.expiresAt, now!) } };
       if (input.accept && s.role === 'provider' && s.status === 'confirming') s = { ...s, acceptOut: true };
 
       return { state: s, actions };
     }
 
     case 'tick':
-      return onTick(state, now, tick);
+      return onTick(state, now!, tick);
 
     case 'moved':
-      return onMoved(state, input, now);
+      return onMoved(state, input, now!);
 
     case 'userEnd':
       return onUserEnd(state, input.kind);
 
     case 'partnerEnd':
-      return onPartnerEnd(state, input, now);
+      return onPartnerEnd(state, input, now!);
 
     case 'userPill':
-      return onUserPill(state, input.id, now);
+      return onUserPill(state, input.id);
 
     case 'position':
-      return onPosition(state, input, now);
+      return onPosition(state, input, now!);
 
     case 'positionResult':
-      return onPositionResult(state, input, now);
+      return onPositionResult(state, input, now!);
 
     default:
       // 'dismiss' included: a running session is never closed silently.
@@ -790,8 +797,9 @@ export function restoreLive(state: LiveState, now: number): LiveStep {
     }
     if (state.role === 'provider') {
       if (state.acceptedAt === undefined) {
-        // An accept that was still waiting is not taken up again.
-        return state.expiresAt <= now ? dropped() : backToSearching(state, 'request_unavailable', now);
+        if (state.expiresAt <= now) return dropped();
+        // The accept is still to be sent: it waits again, with a waiting time of its own.
+        return { state: { ...state, deadlines: { cellsAt: state.deadlines.cellsAt } }, actions: [{ type: 'syncStore' }, { type: 'sendAccept' }] };
       }
       if (state.handshakeUntil !== undefined && state.handshakeUntil <= now) return dropped();
     }

@@ -3,6 +3,8 @@
 import 'fake-indexeddb/auto';
 import { JSDOM } from 'jsdom';
 import { createInterface } from 'node:readline';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { serialize, deserialize } from 'node:v8';
 
 const port = process.argv[2];
 const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/', pretendToBeVisual: true });
@@ -69,14 +71,65 @@ const log = (value: unknown) => process.stdout.write(JSON.stringify(value) + '\n
 console.log = () => {};
 console.warn = (...args: unknown[]) => log({ warn: args.map(String).join(' ') });
 
+// ─── what survives a reload: the disk, and the device around the page ───
+const request = <T>(r: IDBRequest<T>) =>
+  new Promise<T>((ok, no) => {
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
+
+async function dumpDatabases() {
+  const dbs = [];
+  for (const { name, version } of await indexedDB.databases()) {
+    const db = await request(indexedDB.open(name!));
+    const stores = [];
+    for (const storeName of Array.from(db.objectStoreNames)) {
+      const store = db.transaction(storeName).objectStore(storeName);
+      const indexes = Array.from(store.indexNames).map((n) => {
+        const { keyPath, unique, multiEntry } = store.index(n);
+        return { name: n, keyPath, unique, multiEntry };
+      });
+      const { keyPath, autoIncrement } = store;
+      const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
+      stores.push({ name: storeName, keyPath, autoIncrement, indexes, keys, values });
+    }
+    db.close();
+    dbs.push({ name: name!, version: version!, stores });
+  }
+  return dbs;
+}
+
+async function loadDatabases(dbs: Awaited<ReturnType<typeof dumpDatabases>>) {
+  for (const { name, version, stores } of dbs) {
+    const open = indexedDB.open(name, version);
+    open.onupgradeneeded = () => {
+      for (const s of stores) {
+        const store = open.result.createObjectStore(s.name, { keyPath: s.keyPath, autoIncrement: s.autoIncrement });
+        for (const i of s.indexes) store.createIndex(i.name, i.keyPath, i);
+        s.values.forEach((value, k) => (s.keyPath ? store.put(value) : store.put(value, s.keys[k])));
+      }
+    };
+    (await request(open)).close();
+  }
+}
+
+let timings: Record<string, number> = {};
+const before = process.env.STATE_FILE ? deserialize(readFileSync(process.env.STATE_FILE)) : null;
+if (before) {
+  await loadDatabases(before.databases);
+  for (const [key, value] of before.storage) dom.window.localStorage.setItem(key, value);
+  ({ devicePos, timings, timeDown, deviceShiftMs } = before);
+}
+
 const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
 const { appStore } = await import('../../src/orchestrator/appStore');
 const { setLiveTimings } = await import('../../src/live/liveTimings');
 const { devicePosition } = await import('../../src/cesium/location');
 // The open menu form holds the position watch, as in the app.
 devicePosition.retain();
+setLiveTimings(timings);
 
-let component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
+const component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
 
 let last = '';
 appStore.subscribe((s: any) => {
@@ -95,7 +148,7 @@ const click = (label: string | null) => {
 };
 
 const rl = createInterface({ input: process.stdin });
-rl.on('line', (line) => {
+rl.on('line', async (line) => {
   const cmd = JSON.parse(line);
   if (cmd.cmd === 'submit') {
     // A device that has not been moved by the test stands where its form says.
@@ -110,21 +163,21 @@ rl.on('line', (line) => {
     devicePos = cmd.value;
     notifyWatchers();
   }
-  if (cmd.cmd === 'timings') setLiveTimings(cmd.values);
+  if (cmd.cmd === 'timings') setLiveTimings((timings = { ...timings, ...cmd.values }));
   if (cmd.cmd === 'time') {
     timeDown = cmd.down;
     if (cmd.down) deviceShiftMs += 3_600_000;
     log({ timeDown });
   }
   if (cmd.cmd === 'reload') {
-    // The page goes away and comes back: only what is on disk (the IndexedDB) survives.
-    component.$destroy();
-    appStore.update((s: any) => ({ ...s, live: null, inFlight: false, lastError: null }));
-    component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
-    log({ reloaded: true });
+    // The page goes away: this process ends, and a new one starts with what is on disk.
+    const storage = Array.from({ length: dom.window.localStorage.length }, (_, i) => dom.window.localStorage.key(i)!).map((k) => [k, dom.window.localStorage.getItem(k)!]);
+    writeFileSync(cmd.file, serialize({ databases: await dumpDatabases(), storage, devicePos, timings, timeDown, deviceShiftMs }));
+    process.exit(0);
   }
   if (cmd.cmd === 'submitAgain') component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
   if (cmd.cmd === 'exit') process.exit(0);
 });
 
+if (before) log({ reloaded: true });
 setTimeout(() => log({ ready: true }), 500);

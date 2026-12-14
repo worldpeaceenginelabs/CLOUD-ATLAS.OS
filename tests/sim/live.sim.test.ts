@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SimWorld, type Claim, type SimPeer } from './net';
-import { initLive, searchCells, discoveryCells, claimTags, liveTimings, restoreLive, type DriverState, type LiveState, type RiderState } from '../../src/live/liveMatch';
+import { initLive, searchCells, discoveryCells, claimTags, liveTimings, restoreLive, stepLive, type DriverState, type LiveState, type RiderState } from '../../src/live/liveMatch';
 import { cellsInParent, cells5x5, encode } from '../../src/orchestrator/geohash';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
@@ -781,13 +781,27 @@ test('restart: an expired confirming is dropped; a rider still tells the driver 
   assert.deepEqual(kinds(restoreLive(copy(driver.state!), world.now + 120).actions), ['destroy', 'discard']);
 });
 
-test('restart: an accept that was still waiting is not taken up again', () => {
+test('restart: an accept that was still waiting waits again; with the own offer lapsed it is dropped', () => {
   const { world, driver } = pair();
   driver.noClock = true;
   driver.feed({ type: 'userAccept' });
   const step = restoreLive(copy(driver.state!), world.now + 5);
-  assert.equal(step.state.status, 'searching');
-  assert.deepEqual((step.state as DriverState).declined, []);
+  assert.equal(step.state.status, 'confirming');
+  assert.deepEqual(kinds(step.actions), ['syncStore', 'sendAccept']);
+  assert.deepEqual(kinds(restoreLive(copy(driver.state!), world.now + 120).actions), ['destroy', 'discard']);
+});
+
+test('given up without a validated time: no deadline is set from a time of 0; the next claim answer sets it', () => {
+  const { world, driver } = pair();
+  driver.noClock = true;
+  driver.feed({ type: 'userAccept' });
+  const claimNo = driver.state!.claimNo;
+  const given = stepLive(copy(driver.state!), { type: 'acceptTimeout', claimNo }, null);
+  assert.equal(given.state.status, 'searching');
+  assert.equal(given.state.deadlines.expandAt, undefined);
+  const answered = stepLive(given.state, { type: 'claimResult', purpose: 'revert', claimNo: given.state.claimNo, ok: false, expiresAt: 0 }, world.now);
+  assert.equal(answered.state.deadlines.expandAt, world.now + answered.state.expandEverySecs);
+  assert.equal(answered.state.expandLevel, driver.state!.expandLevel);
 });
 
 test('cancel and done both go through the outbox', () => {

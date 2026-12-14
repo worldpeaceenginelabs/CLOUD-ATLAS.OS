@@ -2,8 +2,8 @@
  * liveSessionStore.ts — The running LIVE session on disk, so that a reload
  * (or a crash, or a second window) picks it up again. The machine's state is
  * plain JSON with absolute deadlines, so it is stored as it is, after every
- * step. Writes are kept in order: the last one wins, a clear is never
- * overtaken by an older save.
+ * step: together with the outbox, in one transaction (both or nothing).
+ * Writes are kept in order: the last one wins.
  */
 
 import { getDb, STORE_LIVE_SESSION, type LiveSessionRecord } from '../orchestrator/appDb';
@@ -18,23 +18,6 @@ let chain: Promise<void> = Promise.resolve();
 function enqueue(job: () => Promise<void>): Promise<void> {
   chain = chain.then(job, job).catch(() => {});
   return chain;
-}
-
-export function saveLiveSession(state: LiveState): Promise<void> {
-  // The copy is taken now: the state that is stored is the one of this step.
-  const copy = JSON.parse(JSON.stringify(state));
-  return enqueue(async () => {
-    const db = await getDb();
-    const record: LiveSessionRecord = { id: KEY, state: copy };
-    await db.set(STORE_LIVE_SESSION, record);
-  });
-}
-
-export function clearLiveSession(): Promise<void> {
-  return enqueue(async () => {
-    const db = await getDb();
-    await db.delete(STORE_LIVE_SESSION, KEY);
-  });
 }
 
 function looksLikeLiveState(value: any): value is LiveState {
@@ -69,8 +52,6 @@ export interface StoredLiveOrder extends LiveOrder {
   id: string;
   /** The pubkey that gave the order: it is only sent while that key is in use. */
   from: string;
-  /** The d tag of the session that gave it: its frozen picture says that the partner is not informed yet. */
-  session: string;
   /** The end event has to be newer than the position it replaces. */
   notBefore: number;
 }
@@ -86,11 +67,22 @@ export async function loadLiveOrders(): Promise<StoredLiveOrder[]> {
   }
 }
 
-export function saveLiveOrders(orders: StoredLiveOrder[]): Promise<void> {
-  const copy = JSON.parse(JSON.stringify(orders));
+/**
+ * One step, one write: the ride and the outbox. `session` null: there is no ride any more; undefined: the stored one
+ * stays as it is (it has not been judged yet).
+ */
+export function saveLive(session: LiveState | null | undefined, orders: StoredLiveOrder[]): Promise<void> {
+  // The copies are taken now: what is stored is the state of this step.
+  const ride = session && JSON.parse(JSON.stringify(session));
+  const outbox = JSON.parse(JSON.stringify(orders));
   return enqueue(async () => {
     const db = await getDb();
-    const record: LiveSessionRecord = { id: ORDERS_KEY, state: copy };
-    await db.set(STORE_LIVE_SESSION, record);
+    await db.runTransaction(STORE_LIVE_SESSION, 'readwrite', (tx) => {
+      const store = tx.objectStore(STORE_LIVE_SESSION);
+      const put = (record: LiveSessionRecord) => store.put(record);
+      if (ride) put({ id: KEY, state: ride });
+      else if (session === null) store.delete(KEY);
+      put({ id: ORDERS_KEY, state: outbox });
+    });
   });
 }

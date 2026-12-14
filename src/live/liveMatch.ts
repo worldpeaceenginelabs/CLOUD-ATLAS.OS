@@ -95,6 +95,7 @@ export function initLive(args: {
   return { state, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'start' }] };
 }
 
-export function stepLive(state: LiveState, input: LiveInput, now: number): LiveStep {
+/** `now` is null only for the inputs liveRuntime takes without a validated time; none of them sets a deadline with it. */
+export function stepLive(state: LiveState, input: LiveInput, now: number | null): LiveStep {
   return state.role === 'requester' ? stepRider(state, input, now) : stepDriver(state, input, now);
 }

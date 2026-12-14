@@ -550,6 +550,7 @@
 
   const TIME_UNAVAILABLE =
     'The time could not be checked online right now, so nothing can be done that depends on it. Check your connection and try again.';
+  const NO_RELAY = "Couldn't reach any relay — try again.";
 
   /** The validated time, but never older than the newest version we know of for `id`: an edit or a tombstone must be strictly newer than what it replaces. */
   async function stampFor(id: string): Promise<number | null> {
@@ -722,9 +723,6 @@
       return;
     }
 
-    // What is still to be told to an earlier ride's partner goes first.
-    void live.flushOrders();
-
     const domain = tagValue(payload.tags, 'domain');
     const model = tagValue(payload.tags, 'model');
     const anypay = payload.tags.filter((t) => t[0] === 'anypay').map((t) => t[1]);
@@ -757,6 +755,16 @@
     const effectiveModel = model ?? domain;
     const token = beginWorkflow();
 
+    // A LIVE ride is not a workflow: it has its own steps (live/liveRuntime.ts) and its own buttons.
+    if (policy.mode === 'LIVE') {
+      const role = action === 'offer' ? 'provider' : 'requester';
+      if (!(await live.start(role, effectiveModel, { ...content, anypay }))) return;
+      endWorkflow();
+      void startTimeDependent();
+      void runSweepThrottled();
+      return;
+    }
+
     // Everything below depends on the time: without a validated one nothing is searched or published.
     const now = await getNow();
 
@@ -769,17 +777,7 @@
     void runSweepThrottled();
     void startMissionBackground();
 
-    if (policy.mode === 'LIVE') {
-      // A stored ride is dealt with first; if it goes on, nothing new is started.
-      await live.restored;
-      if (live.isOpen()) {
-        endWorkflow();
-        return;
-      }
-      const role = action === 'offer' ? 'provider' : 'requester';
-      // A LIVE ride is not a workflow: it has its own lane and its own buttons.
-      if (await live.start(role, effectiveModel, { ...content, anypay })) endWorkflow();
-    } else if (policy.mode === 'LISTING' && action === 'offer') {
+    if (policy.mode === 'LISTING' && action === 'offer') {
       await publishListing(domain, effectiveModel, anypay, content, policy, token);
     } else {
       await searchListings(effectiveModel, content, policy, token, now);
@@ -816,9 +814,9 @@
     forgetSeen: (ids) => pipeline.forget(ids),
     fail: setError,
     timeUnavailable: TIME_UNAVAILABLE,
+    noRelay: NO_RELAY,
     releaseSubmitLock,
     onBusyChange: (busy) => (busy ? pauseMissionBackground() : void startMissionBackground()),
-    isDestroyed: () => destroyed,
   });
 
   // ═══════════════════════════════════════════════════════════════════
@@ -1319,7 +1317,7 @@
   /** Message for the status pill when no relay answered. Relays that stay silent while another one answers are not worth a message: they mirror the same data. */
   function fetchStatusPatch(outcome: ListingFetchOutcome): Partial<AppState> {
     if (outcome.answered === 0) {
-      return { lastError: "Couldn't reach any relay — try again." };
+      return { lastError: NO_RELAY };
     }
 
     return {};

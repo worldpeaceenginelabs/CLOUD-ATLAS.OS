@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { startRelay } from './relay.mjs';
 import { buildPeer } from './build.mjs';
 
@@ -15,9 +18,18 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export class Peer {
   constructor(name, port, offsetSecs = 0) {
     this.name = name;
+    this.port = port;
+    this.offsetSecs = offsetSecs;
     this.states = [];
     this.warnings = [];
-    this.proc = spawn(process.execPath, [BUILD, String(port)], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TIME_OFFSET_SECS: String(offsetSecs) } });
+    this.start();
+  }
+
+  start(stateFile) {
+    this.proc = spawn(process.execPath, [BUILD, String(this.port)], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, TIME_OFFSET_SECS: String(this.offsetSecs), ...(stateFile ? { STATE_FILE: stateFile } : {}) },
+    });
     let buffer = '';
     this.proc.stdout.on('data', (d) => {
       buffer += d;
@@ -50,11 +62,17 @@ export class Peer {
   time(down) { this.send({ cmd: 'time', down }); }
   /** Shortens the handshake's waiting times for a test. */
   timings(values) { this.send({ cmd: 'timings', values }); }
-  /** The page is reloaded; resolves once the new instance has been created. */
+  /** The page is reloaded: the process ends, a new one starts with what was on disk. Resolves once it runs. */
   async reload() {
     const n = this.reloads ?? 0;
-    this.send({ cmd: 'reload' });
+    const dir = mkdtempSync(join(tmpdir(), 'peer-'));
+    const file = join(dir, 'state');
+    const ended = new Promise((resolve) => this.proc.once('exit', resolve));
+    this.send({ cmd: 'reload', file });
+    await ended;
+    this.start(file);
     await this.waitFor((p) => (p.reloads ?? 0) > n, 'reload');
+    rmSync(dir, { recursive: true });
   }
   submit(action, content) {
     this.send({ cmd: 'submit', action, payload: { tags: [['domain', 'move'], ['model', 'ridehailing'], ['anypay', 'money']], content: JSON.stringify(content) } });

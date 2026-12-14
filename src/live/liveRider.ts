@@ -123,10 +123,10 @@ const tick: LiveTick = (state, now) => {
   return over ? failAttempt(state, now, 'handshake_failed', true) : none(state);
 };
 
-export function stepRider(state: RiderState, input: LiveInput, now: number): LiveStep {
+export function stepRider(state: RiderState, input: LiveInput, now: number | null): LiveStep {
   switch (input.type) {
     case 'counterpartClaim':
-      return onCounterpartClaim(state, input, now);
+      return onCounterpartClaim(state, input, now!);
 
     case 'cancel':
       return state.status === 'searching' || state.status === 'confirming' ? onCancel(state) : none(state);

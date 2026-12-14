@@ -46,8 +46,6 @@ export interface LiveRecord {
   partnerBlocked?: boolean;
   /** While a match stands: the four digits both sides compare. */
   matchCode: string | null;
-  /** The ride was cancelled here and the other side has not been reached yet (set by the Orchestrator). */
-  partnerNotInformed?: boolean;
   /** The match: both positions and quick replies. After the end it stays as it was. */
   share: {
     own: { lat: number; lon: number } | null;

@@ -213,10 +213,6 @@ function endedView(record: LiveRecord): LiveView {
 
   // Whoever did not show up, or cancelled, can be blocked; a completed ride offers no such thing.
   const canBlock = cancelled && !!record.peerPubkey && !record.partnerBlocked;
-  const notices = [
-    record.partnerNotInformed ? 'Partner not informed yet' : null,
-    record.partnerBlocked ? `This ${other} is blocked for 90 days.` : null,
-  ].filter(Boolean);
 
   return {
     // now = 0: no "40 s ago" that would go on counting.
@@ -226,7 +222,7 @@ function endedView(record: LiveRecord): LiveView {
     info: null,
     navigate: [],
     safety: false,
-    notice: notices.join(' · ') || null,
+    notice: record.partnerBlocked ? `This ${other} is blocked for 90 days.` : null,
     buttons: [...(canBlock ? [BLOCK] : []), ...(rider ? [DONE] : [AGAIN('Offer Again'), DONE])],
     confirm: canBlock ? { block: { title: `Block this ${other} for 90 days?`, code: null } } : null,
   };
