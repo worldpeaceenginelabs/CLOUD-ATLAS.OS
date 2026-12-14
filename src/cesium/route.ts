@@ -22,12 +22,14 @@ const ROUTE_COLORS = {
   line: Cesium.Color.CYAN
 };
 
-export interface RouteLabels {
-  from: string;
-  to: string;
+export interface RouteOptions {
+  /** False: something else already marks the start, only the line and the end are drawn. */
+  startPoint?: boolean;
+  /** A text under the end point. */
+  toLabel?: string;
 }
 
-/** A text under one end of the route; under, so that whatever stands on the point does not cover it. */
+/** A text under the end of the route; under, so that whatever stands on the point does not cover it. */
 function endLabel(text: string): Cesium.LabelGraphics.ConstructorOptions {
   return {
     text,
@@ -65,26 +67,27 @@ export function previewRoute(
   viewer: Cesium.Viewer,
   from: Coordinates,
   to: Coordinates,
-  labels?: RouteLabels
+  { startPoint = true, toLabel }: RouteOptions = {}
 ): RouteHandle {
   const startPosition = Cesium.Cartesian3.fromDegrees(from.longitude, from.latitude);
   const endPosition = Cesium.Cartesian3.fromDegrees(to.longitude, to.latitude);
 
-  const startEntity = viewer.entities.add({
-    position: startPosition,
-    label: labels && endLabel(labels.from),
-    point: {
-      pixelSize: 10,
-      color: ROUTE_COLORS.pickup,
-      outlineColor: Cesium.Color.BLACK,
-      outlineWidth: 1,
-      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
-    }
-  });
+  const startEntity = startPoint
+    ? viewer.entities.add({
+        position: startPosition,
+        point: {
+          pixelSize: 10,
+          color: ROUTE_COLORS.pickup,
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 1,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+        }
+      })
+    : null;
 
   const endEntity = viewer.entities.add({
     position: endPosition,
-    label: labels && endLabel(labels.to),
+    label: toLabel ? endLabel(toLabel) : undefined,
     point: {
       pixelSize: 10,
       color: ROUTE_COLORS.dropoff,
@@ -105,7 +108,7 @@ export function previewRoute(
 
   return {
     remove(): void {
-      viewer.entities.remove(startEntity);
+      if (startEntity) viewer.entities.remove(startEntity);
       viewer.entities.remove(endEntity);
       viewer.entities.remove(lineEntity);
     }

@@ -26,7 +26,10 @@
   // `deleteRequest`/`missionSubmit` props. This component never calls
   // Orchestrator or Nostr itself.
   //
-  // A click on the device's own location rings is not a record: it opens the
+  // The device's own location rings are drawn here, from the start of the app on;
+  // they follow the GPS. `ownLabel` is the text under them.
+  //
+  // A click on the rings is not a record: it opens the
   // profile panel (profile/ProfilePanel.svelte), which this component hosts
   // next to EntityDetails. It is fed from the Store (own records, key import
   // state) and only re-dispatches `importKey` upward — App.svelte turns that
@@ -47,8 +50,8 @@
 
   import * as Cesium from 'cesium';
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-  import { camera, entity, pick, location } from './api';
-  import type { EntityOptions } from './api';
+  import { camera, entity, pick, location, locationRings } from './api';
+  import type { EntityOptions, LocationRings } from './api';
   import { appStore, type AppState, type ListingRecord, type MissionRecord, type DeepLink } from '../orchestrator/appStore';
   import EntityDetails from './EntityDetails.svelte';
   import ProfilePanel from '../profile/ProfilePanel.svelte';
@@ -56,6 +59,9 @@
 
   /** Set by App.svelte from the current URL (see its own header comment) — the resource (author + d-tag) this deep link should open, once it's known locally. */
   export let deepLink: DeepLink | null = null;
+
+  /** The text under the own location rings (a rider's LIVE route starts there: "PICKUP"). */
+  export let ownLabel: string | null = null;
 
   /** Hands the secret key (`nsec…`) to the profile panel on click — supplied by App.svelte, this component never touches the key store. */
   export let loadNsec: () => Promise<string>;
@@ -334,7 +340,7 @@
 
   $: if (globeReady) syncMarkers($appStore);
 
-  // ── Driver-side route preview ─────────────────────────────────────
+  // ── The device's own location ─────────────────────────────────────
   const devicePosition = location.position;
 
   function enableEntityPicking() {
@@ -347,11 +353,11 @@
 
         if (!recordId) return;
 
-        // The pulsing "Your Location!" rings open the profile instead of zooming in.
+        // The pulsing location rings open the profile instead of zooming in.
         if (
-          recordId === 'Your Location!' ||
-          recordId === 'Your Location!_outer' ||
-          recordId === 'Your Location!_inner'
+          recordId === OWN_RINGS_ID ||
+          recordId === `${OWN_RINGS_ID}_outer` ||
+          recordId === `${OWN_RINGS_ID}_inner`
         ) {
           profileOpen = true;
           return;
@@ -365,121 +371,46 @@
     }
   }
 
-  const USER_DOT_IDS = ['Your Location!_outer', 'Your Location!_inner', 'Your Location!'];
-  let userDotShown = false;
-  let userDotPending = false;
+  const OWN_RINGS_ID = 'Your Location!';
+  let ownRings: LocationRings | null = null;
+  let releasePosition: (() => void) | null = null;
   let startFlightDone = false;
 
-  /** The position, once: the shared watch is held for as long as it takes to get the first fix. */
-  async function currentPosition(): Promise<{ longitude: number; latitude: number }> {
-    const release = devicePosition.retain();
-    try {
-      const fix = await devicePosition.waitForFix();
-      return { longitude: fix.lon, latitude: fix.lat };
-    } finally {
-      release();
-    }
+  function showOwnRings(fix: { lat: number; lon: number }, label: string | null) {
+    const state = { latitude: fix.lat, longitude: fix.lon, label, stale: false };
+    if (ownRings) ownRings.update(state);
+    else ownRings = locationRings.show(state, OWN_RINGS_ID);
   }
 
-  function placeUserDot(longitude: number, latitude: number) {
-    removeUserDot();
-    const position = Cesium.Cartesian3.fromDegrees(longitude, latitude);
-    const startTime = performance.now();
-
-    const outerPulse = new Cesium.CallbackProperty(() => {
-      const t = (performance.now() - startTime) / 1000;
-      return 22 + 4 * Math.sin((2 * Math.PI * t) / 4);
-    }, false);
-
-    const innerPulse = new Cesium.CallbackProperty(() => {
-      const t = (performance.now() - startTime) / 1000 - 0.7;
-      return 13 + 3 * Math.sin((2 * Math.PI * t) / 4);
-    }, false);
-
-    entity.add('Your Location!_outer', {
-      position,
-      point: {
-        pixelSize: outerPulse,
-        color: Cesium.Color.fromCssColorString('#4285F4').withAlpha(0.04),
-        outlineColor: Cesium.Color.fromCssColorString('#4285F4').withAlpha(0.7),
-        outlineWidth: 2,
-      },
-    });
-
-    entity.add('Your Location!_inner', {
-      position,
-      point: {
-        pixelSize: innerPulse,
-        color: Cesium.Color.fromCssColorString('#FF6D00').withAlpha(0.04),
-        outlineColor: Cesium.Color.fromCssColorString('#FF6D00').withAlpha(0.7),
-        outlineWidth: 2,
-      },
-    });
-
-    entity.add('Your Location!', {
-      position,
-      point: {
-        pixelSize: 4,
-        color: Cesium.Color.WHITE.withAlpha(0.85),
-      },
-    });
-    userDotShown = true;
-  }
-
-  function removeUserDot() {
-    for (const id of USER_DOT_IDS) entity.remove(id);
-    userDotShown = false;
-  }
+  // Without a new fix the rings stay where they were.
+  $: if (globeReady && $devicePosition.fix) showOwnRings($devicePosition.fix, ownLabel);
 
   const flyToPosition = (longitude: number, latitude: number, height = 10000000) =>
     camera.flyTo({ longitude, latitude, height }, { duration: 1.5 });
 
+  // Once, with the first position. Not before the start has looked for a stored
+  // LIVE session: after a restart in the middle of a ride the camera belongs to the route.
+  $: if (globeReady && !startFlightDone && $appStore.liveRestored && $devicePosition.fix) {
+    startFlightDone = true;
+    if (!$appStore.live) void flyToPosition($devicePosition.fix.lon, $devicePosition.fix.lat);
+  }
+
   /** The "My location" button zooms in to this height (a district), but never out. */
   const LOCATE_HEIGHT_M = 3000;
 
-  /** The dot is there from the start until a LIVE session begins (submit/search) and again after it is closed. */
-  async function showUserLocation() {
-    if (userDotShown || userDotPending) return;
-    userDotPending = true;
+  /** The "My location" button: flies to the own position and comes down to `limit` if the camera is higher. */
+  export async function locateMe(limit = LOCATE_HEIGHT_M) {
     try {
-      const { longitude, latitude } = await currentPosition();
-      if (!userDotWanted($appStore)) return;
-      placeUserDot(longitude, latitude);
-      if (!startFlightDone) {
-        startFlightDone = true;
-        await flyToPosition(longitude, latitude);
-      }
+      devicePosition.retry();
+      const { lat, lon } = await devicePosition.waitForFix();
+      await flyToPosition(lon, lat, Math.min(limit, camera.getState().height));
     } catch (error) {
       console.warn('[EntityLayer] User location unavailable:', error);
-    } finally {
-      userDotPending = false;
-    }
-  }
-
-  /** The "My location" button: reads the position afresh, moves the dot there and flies the camera to it. */
-  export async function locateMe() {
-    try {
-      const { longitude, latitude } = await currentPosition();
-      if (!userDotWanted($appStore)) return;
-      placeUserDot(longitude, latitude);
-      await flyToPosition(longitude, latitude, Math.min(LOCATE_HEIGHT_M, camera.getState().height));
-    } catch (error) {
-      console.warn('[EntityLayer] User location unavailable:', error);
-    }
-  }
-
-  // Not before the start has looked for a stored LIVE session: after a restart in the middle of a ride there is no dot and no flight.
-  const userDotWanted = (state: AppState) => state.liveRestored && !state.live;
-
-  $: if (globeReady) {
-    if (userDotWanted($appStore)) void showUserLocation();
-    else if ($appStore.liveRestored) {
-      startFlightDone = true;
-      if (userDotShown) removeUserDot();
     }
   }
 
   onMount(async () => {
+    releasePosition = devicePosition.retain();
     await waitForGlobeLoaded();
 
     globeReady = true;
@@ -498,6 +429,13 @@
     activeMarkerIds.clear();
 
     closeTemporary();
+    releasePosition?.();
+    // The viewer may be gone already, and the rings with it.
+    try {
+      ownRings?.remove();
+    } catch {
+      // nothing left to remove
+    }
   });
 </script>
 

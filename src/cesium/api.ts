@@ -9,9 +9,9 @@ import type { EntityPicker, PickedEntity } from './pickEntity';
 import { createAreaPicker } from './pickArea';
 import type { AreaPicker, BoundingBox } from './pickArea';
 import { previewRoute, routeView } from './route';
-import type { RouteHandle, RouteLabels } from './route';
-import { createLiveMarker } from './liveMarker';
-import type { LiveMarkerHandle, LiveMarkerState } from './liveMarker';
+import type { RouteHandle, RouteOptions } from './route';
+import { createLocationRings } from './locationRings';
+import type { LocationRingsHandle, LocationRingsState } from './locationRings';
 import { addEntity, removeEntity } from './entity';
 import type { EntityOptions } from './entity';
 
@@ -216,26 +216,26 @@ export const route = {
   preview(
     from: { longitude: number; latitude: number },
     to: { longitude: number; latitude: number },
-    labels?: RouteLabels
+    options?: RouteOptions
   ): RoutePreview {
-    return previewRoute(requireViewer(), from, to, labels);
+    return previewRoute(requireViewer(), from, to, options);
   },
   /** Halfway point and straight-line distance. Doesn't need a viewer. */
   view: routeView
 };
 
 /* -------------------------------------------------------------------------- */
-/* Live markers (yourself and the other side of a ride)                        */
+/* Location rings (where somebody is)                                          */
 /* -------------------------------------------------------------------------- */
 
-/** Public names for a live marker's state and handle; same shapes as liveMarker.ts's own. */
-export type LiveMarker = LiveMarkerHandle;
-export type LiveMarkerOptions = LiveMarkerState;
+/** Public names for the rings' state and handle; same shapes as locationRings.ts's own. */
+export type LocationRings = LocationRingsHandle;
+export type LocationRingsOptions = LocationRingsState;
 
-export const liveMarker = {
-  /** Draw a live marker (car or motorbike for the driver, person for the rider); move it later with update(). */
-  show(state: LiveMarkerOptions): LiveMarker {
-    return createLiveMarker(requireViewer(), state);
+export const locationRings = {
+  /** Draw pulsing rings at a position; move them later with update(). `id`: for picking them. */
+  show(state: LocationRingsOptions, id?: string): LocationRings {
+    return createLocationRings(requireViewer(), state, id);
   }
 };
 
@@ -267,4 +267,4 @@ export const entity = {
 /* -------------------------------------------------------------------------- */
 
 /** Same capabilities, grouped for call sites that prefer `globe.camera...`, `globe.pick...` etc. */
-export const globe = { camera, location, pick, route, liveMarker, entity };
+export const globe = { camera, location, pick, route, locationRings, entity };

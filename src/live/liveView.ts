@@ -6,12 +6,11 @@
 // every screen can be tested without an interface, and a new state of the
 // session is a new branch here and nowhere else.
 //
-// liveMap(record, selection, fix, now) does the same for the map: the route and
-// the two markers that cesium/LiveLayer.svelte draws.
+// liveMap(record, selection, fix, now) does the same for the map: the route, the
+// label under the own location rings and the rings of the other side.
 
 import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
 import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
-import { vehiclesOf } from './liveCore';
 import { LIVE_PARTNER_STALE_SECS } from './liveTimings';
 import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
 
@@ -381,36 +380,24 @@ export interface LiveMapRoute {
   to: Point;
 }
 
-export interface LiveMapMarker {
-  kind: 'car' | 'motorbike' | 'person';
+export interface LiveMapRings {
   longitude: number;
   latitude: number;
+  label: 'PICKUP' | 'DRIVER';
   /** The position is old: drawn faded. */
   stale: boolean;
-  /** The ride is over: a marker that is already drawn stays where it is. */
-  frozen: boolean;
 }
 
 export interface LiveMap {
   route: LiveMapRoute | null;
-  own: LiveMapMarker | null;
-  partner: LiveMapMarker | null;
-}
-
-function mapRoute(record: LiveRecord | null, selection: { from: Point; to: Point } | null): LiveMapRoute | null {
-  // Without a ride on screen it is what the rider has chosen in the menu.
-  if (!record || record.status === 'cancelled') {
-    return selection && { key: `${selection.to.latitude},${selection.to.longitude}`, from: selection.from, to: selection.to };
-  }
-  const driver = record.role === 'provider';
-  const route = asRoute(driver ? record.offer?.content?.location : record.content?.location);
-  if (!route) return null;
-  const key = driver ? record.offer!.requestId : `${route.to.latitude},${route.to.longitude}`;
-  return { key, from: route.from, to: route.to };
+  /** The text under this device's own location rings. */
+  ownLabel: 'PICKUP' | null;
+  /** The rings of the other side: for a driver the rider (PICKUP), for a rider the driver. */
+  partner: LiveMapRings | null;
 }
 
 /**
- * What the map shows of a ride.
+ * What the map shows of a ride. The route starts where the rider is.
  * `selection`: the route chosen in the menu. `fix`: the position of this device.
  */
 export function liveMap(
@@ -419,33 +406,39 @@ export function liveMap(
   fix: { lat: number; lon: number } | null,
   now: number
 ): LiveMap {
-  const map: LiveMap = { route: mapRoute(record, selection), own: null, partner: null };
-  if (!record) return map;
+  const driver = record?.role === 'provider';
+  // Without a ride on screen it is what the rider has chosen in the menu.
+  const chosen = !record || record.status === 'cancelled';
+  const planned = chosen ? selection : asRoute(driver ? record.offer?.content?.location : record.content?.location);
+  const share = !chosen && (record.status === 'matched' || record.status === 'ended') ? record.share : null;
 
-  const frozen = record.status === 'ended' && !!record.share;
-  const running = record.status === 'searching' || record.status === 'confirming' || record.status === 'matched';
-  if (!running && !frozen) return map;
+  const other = share?.partner ?? null;
+  const stale = !!other && record?.status === 'matched' && now > 0 && now - other.at > LIVE_PARTNER_STALE_SECS;
+  const at = (p: { lat: number; lon: number }) => ({ latitude: p.lat, longitude: p.lon });
+  const rings = (p: Point, label: LiveMapRings['label'], old: boolean): LiveMapRings => ({
+    latitude: p.latitude,
+    longitude: p.longitude,
+    label,
+    stale: old,
+  });
 
-  const driver = record.role === 'provider';
-  const vehicle = (id: string | undefined) => id as 'car' | 'motorbike' | undefined;
-
-  const ownKind = driver ? vehicle(vehiclesOf(record.content)[0]) : 'person';
-  const sent = frozen ? record.share?.own : (fix ?? record.share?.own);
-  const own = sent
-    ? { latitude: sent.lat, longitude: sent.lon }
-    : record.location;
-  if (ownKind && own) map.own = { kind: ownKind, latitude: own.latitude, longitude: own.longitude, stale: false, frozen };
-
-  const partner = record.status === 'matched' || frozen ? record.share?.partner : null;
-  const partnerKind = driver ? 'person' : vehicle(record.partnerVehicle);
-  if (partner && partnerKind) {
-    map.partner = {
-      kind: partnerKind,
-      latitude: partner.lat,
-      longitude: partner.lon,
-      stale: !frozen && now > 0 && now - partner.at > LIVE_PARTNER_STALE_SECS,
-      frozen,
+  if (!driver) {
+    const partner = other ? rings(at(other), 'DRIVER', stale) : null;
+    if (!planned) return { route: null, ownLabel: null, partner };
+    const own = fix ?? share?.own;
+    const route = {
+      key: `${planned.to.latitude},${planned.to.longitude}`,
+      from: own ? at(own) : planned.from,
+      to: planned.to,
     };
+    return { route, ownLabel: 'PICKUP', partner };
   }
-  return map;
+
+  if (!planned) return { route: null, ownLabel: null, partner: null };
+  const from = other ? at(other) : planned.from;
+  return {
+    route: { key: record!.offer!.requestId, from, to: planned.to },
+    ownLabel: null,
+    partner: rings(from, 'PICKUP', stale),
+  };
 }

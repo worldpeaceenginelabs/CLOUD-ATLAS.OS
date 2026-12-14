@@ -348,7 +348,6 @@
       <LiveLayer
         bind:this={liveLayer}
         route={liveOnMap.route}
-        own={liveOnMap.own}
         partner={liveOnMap.partner}
         northUp={liveActive}
         fullscreen={fullGlobe}
@@ -357,6 +356,7 @@
       <ProgressBar />
       <EntityLayer
         bind:this={entityLayer}
+        ownLabel={liveOnMap.ownLabel}
         {deepLink}
         on:delete={handleDeleteRequest}
         on:missionSubmit={handleMissionSubmit}
@@ -403,8 +403,8 @@
       <About on:close={() => (aboutOpen = false)} />
     {/if}
 
-    {#if liveActive || $appStore.liveRestored}
-      <button class="corner-btn locate-btn" on:click={() => (liveActive ? liveLayer?.locate() : entityLayer?.locateMe())} title="My location" aria-label="My location">
+    {#if $appStore.liveRestored}
+      <button class="corner-btn locate-btn" on:click={() => entityLayer?.locateMe(liveLayer?.zoomLimit())} title="My location" aria-label="My location">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"/>
           <circle cx="12" cy="12" r="8"/>

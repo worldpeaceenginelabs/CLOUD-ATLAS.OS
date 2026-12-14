@@ -258,35 +258,35 @@ const selection = { from: route.from, to: route.to };
 const point = { location: { geometry: 'point', point: route.from }, vehicleIds: ['motorbike'] };
 const fix = { lat: 10.31, lon: 123.88 };
 
-test('map: the rider sees the chosen route before and during the ride, keyed by the destination', () => {
+test('map: the chosen route starts at the rider, keyed by the destination, before and during the ride', () => {
   const chosen = liveMap(null, selection, fix, 0);
-  assert.deepEqual(chosen.route, { key: '10.33,123.9', from: route.from, to: route.to });
-  assert.equal(chosen.own, null, 'no marker before the ride');
+  assert.deepEqual(chosen.route, { key: '10.33,123.9', from: { latitude: 10.31, longitude: 123.88 }, to: route.to });
+  assert.equal(chosen.ownLabel, 'PICKUP');
+  assert.equal(chosen.partner, null);
   assert.equal(liveMap(record({}), null, fix, 0).route?.key, chosen.route!.key, 'same route after the submit');
   assert.equal(liveMap(record({ status: 'cancelled' }), selection, fix, 0).route?.key, chosen.route!.key);
+  assert.deepEqual(liveMap(record({}), null, null, 0).route?.from, route.from, 'without a fix: as requested');
+  assert.deepEqual(liveMap(null, null, fix, 0), { route: null, ownLabel: null, partner: null });
 });
 
-test('map: the driver sees the route of the request on screen, keyed by the request', () => {
+test('map: the driver sees the route of the request on screen with rings at its pickup', () => {
   const offer = { requestId: 'live-requester-1', content: { location: route } };
   const driver = (over: Partial<LiveRecord>) => liveMap(record({ role: 'provider', content: point, ...over }), null, fix, 0);
   assert.equal(driver({ offer }).route?.key, 'live-requester-1');
-  assert.equal(driver({ offer, status: 'matched' }).route?.key, 'live-requester-1');
-  assert.equal(driver({ offer: null }).route, null);
+  assert.deepEqual(driver({ offer }).partner, { ...route.from, label: 'PICKUP', stale: false });
+  assert.equal(driver({ offer }).ownLabel, null);
+  assert.deepEqual(driver({ offer: null }), { route: null, ownLabel: null, partner: null });
 });
 
-test('map: own marker from the start of the ride, the other one from the match on', () => {
-  const searching = liveMap(record({ role: 'provider', content: point }), null, fix, 0);
-  assert.deepEqual(searching.own, { kind: 'motorbike', latitude: 10.31, longitude: 123.88, stale: false, frozen: false });
-  assert.equal(searching.partner, null);
+test('map: from the match on the rings follow the other side, faded when old', () => {
+  const offer = { requestId: 'live-requester-1', content: { location: route } };
+  const there = { latitude: 10.3, longitude: 123.9 };
+  const driver = liveMap(record({ role: 'provider', content: point, offer, status: 'matched', share }), null, fix, 1000);
+  assert.deepEqual(driver.partner, { ...there, label: 'PICKUP', stale: false });
+  assert.deepEqual(driver.route?.from, there, 'the line starts at the rider');
 
-  const rider = liveMap(record({ status: 'matched', share, partnerVehicle: 'car' }), null, fix, 1000);
-  assert.equal(rider.own?.kind, 'person');
-  assert.deepEqual(rider.partner, { kind: 'car', latitude: 10.3, longitude: 123.9, stale: false, frozen: false });
-  assert.equal(liveMap(record({ status: 'matched', share, partnerVehicle: 'car' }), null, fix, 2000).partner?.stale, true);
-
-  const ended = liveMap(record({ status: 'ended', share, partnerVehicle: 'car' }), null, fix, 2000);
-  assert.equal(ended.own?.frozen, true);
-  assert.equal(ended.own?.latitude, 1, 'the position as last sent');
-  assert.equal(ended.partner?.stale, false);
-  assert.equal(liveMap(record({ status: 'expired' }), null, fix, 0).own, null);
+  const rider = (status: LiveRecord['status'], now: number) => liveMap(record({ status, share }), null, fix, now);
+  assert.deepEqual(rider('matched', 1000).partner, { ...there, label: 'DRIVER', stale: false });
+  assert.equal(rider('matched', 2000).partner?.stale, true);
+  assert.equal(rider('ended', 2000).partner?.stale, false);
 });

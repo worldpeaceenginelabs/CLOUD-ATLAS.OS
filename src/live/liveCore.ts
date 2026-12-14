@@ -153,8 +153,6 @@ export interface RiderAttempt {
   driver: string;
   /** The claim id of the driver's offer. */
   offerId: string;
-  /** The driver's vehicle, for his marker on the map. */
-  vehicle: string;
   /** The driver's match code. */
   code: string;
   /** The end of the driver's handshake window: what he says after it does not count. */
@@ -387,8 +385,6 @@ export function toLiveRecord(s: LiveState): LiveRecord {
     content: s.content,
     // Driver-only: a requester never has a current offer.
     offer: s.role === 'provider' && s.currentOffer ? { requestId: s.currentOffer.requestId, content: s.currentOffer.content } : null,
-    // Rider only: a driver offers exactly one vehicle.
-    partnerVehicle: s.role === 'requester' ? s.attempt?.vehicle : undefined,
     matchCode: s.status !== 'matched' ? null : s.role === 'provider' ? s.matchCode : (s.attempt?.code ?? null),
     notice: s.notice,
     endReason: s.endReason,
