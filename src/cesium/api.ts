@@ -11,7 +11,7 @@ import type { AreaPicker, BoundingBox } from './pickArea';
 import { previewRoute, routeView } from './route';
 import type { RouteHandle, RouteOptions } from './route';
 import { createLocationRings } from './locationRings';
-import type { LocationRingsHandle, LocationRingsState } from './locationRings';
+import type { LocationRingsHandle, LocationRingsState, LocationRingsStyle } from './locationRings';
 import { addEntity, removeEntity } from './entity';
 import type { EntityOptions } from './entity';
 
@@ -233,9 +233,9 @@ export type LocationRings = LocationRingsHandle;
 export type LocationRingsOptions = LocationRingsState;
 
 export const locationRings = {
-  /** Draw pulsing rings at a position; move them later with update(). `id`: for picking them. */
-  show(state: LocationRingsOptions, id?: string): LocationRings {
-    return createLocationRings(requireViewer(), state, id);
+  /** Draw pulsing rings at a position; move them later with update(). */
+  show(state: LocationRingsOptions, style?: LocationRingsStyle): LocationRings {
+    return createLocationRings(requireViewer(), state, style);
   }
 };
 

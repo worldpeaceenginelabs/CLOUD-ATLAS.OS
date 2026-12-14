@@ -19,6 +19,13 @@ export interface LocationRingsState {
   stale: boolean;
 }
 
+export interface LocationRingsStyle {
+  /** The Entity.id of the dot (the rings get `_outer` and `_inner` appended), for whoever picks them. */
+  id?: string;
+  /** One color for both rings, in place of blue and orange. */
+  color?: string;
+}
+
 export interface LocationRingsHandle {
   /** Move the rings, change their label or fade. */
   update(state: LocationRingsState): void;
@@ -30,8 +37,12 @@ const FADED = 0.45;
 const OUTER = Cesium.Color.fromCssColorString('#4285F4');
 const INNER = Cesium.Color.fromCssColorString('#FF6D00');
 
-/** `id`: the Entity.id of the dot (the rings get `_outer` and `_inner` appended), for whoever picks them. */
-export function createLocationRings(viewer: Cesium.Viewer, initial: LocationRingsState, id?: string): LocationRingsHandle {
+export function createLocationRings(
+  viewer: Cesium.Viewer,
+  initial: LocationRingsState,
+  { id, color }: LocationRingsStyle = {}
+): LocationRingsHandle {
+  const [outerColor, innerColor] = color ? [color, color].map((c) => Cesium.Color.fromCssColorString(c)) : [OUTER, INNER];
   const startTime = performance.now();
   const seconds = () => (performance.now() - startTime) / 1000;
   const pulse = (size: number, swing: number, delay: number) =>
@@ -55,8 +66,8 @@ export function createLocationRings(viewer: Cesium.Viewer, initial: LocationRing
       },
     });
 
-  const outer = ring('_outer', OUTER, pulse(22, 4, 0));
-  const inner = ring('_inner', INNER, pulse(13, 3, 0.7));
+  const outer = ring('_outer', outerColor, pulse(22, 4, 0));
+  const inner = ring('_inner', innerColor, pulse(13, 3, 0.7));
   const dot = viewer.entities.add({
     id,
     position,

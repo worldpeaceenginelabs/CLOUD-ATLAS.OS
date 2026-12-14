@@ -379,7 +379,7 @@
   function showOwnRings(fix: { lat: number; lon: number }, label: string | null) {
     const state = { latitude: fix.lat, longitude: fix.lon, label, stale: false };
     if (ownRings) ownRings.update(state);
-    else ownRings = locationRings.show(state, OWN_RINGS_ID);
+    else ownRings = locationRings.show(state, { id: OWN_RINGS_ID });
   }
 
   // Without a new fix the rings stay where they were.

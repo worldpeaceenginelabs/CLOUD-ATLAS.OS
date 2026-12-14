@@ -23,6 +23,8 @@
   const MIN_HEIGHT_M = 3000;
   /** The pickup follows the GPS; the line is redrawn only when it has moved this far. */
   const REDRAW_AFTER_M = 15;
+  /** The other side's rings, told apart from one's own at a glance. */
+  const PARTNER_COLOR = '#22C55E';
 
   type Drawn = { handle: RoutePreview; from: Point; to: Point };
 
@@ -70,7 +72,7 @@
       partnerRings?.remove();
       partnerRings = null;
     } else if (partnerRings) partnerRings.update(next);
-    else partnerRings = locationRings.show(next);
+    else partnerRings = locationRings.show(next, { color: PARTNER_COLOR });
   }
 
   $: if (globeReady) camera.lockNorthUp(northUp);
