@@ -291,12 +291,8 @@
 </script>
 
 <div class="app-container">
-{#if role === 'other'}
-  <div class="elsewhere">
-    <p>{elsewhere}</p>
-  </div>
-{:else if showPicture}
-  <div class="picture-container" on:click={enterApp}>
+{#if showPicture}
+  <div class="picture-container" class:waiting={role === 'other'} on:click={enterApp}>
     <video
       autoplay
       loop
@@ -310,13 +306,18 @@
 
     <div class="overlay"></div>
 
-    <div class="quote">{quote}</div>
+    {#if role === 'other'}
+      <!-- A second window stays on this picture: it only says where to go. -->
+      <div class="quote elsewhere">{elsewhere}</div>
+    {:else}
+      <div class="quote">{quote}</div>
 
-    <div class="enter-text animated-gradient">ENTER</div>
+      <div class="enter-text animated-gradient">ENTER</div>
 
-    <div class="twpg-text under-enter animated-gradient">
-      THE WORLD PEACE GAME
-    </div>
+      <div class="twpg-text under-enter animated-gradient">
+        THE WORLD PEACE GAME
+      </div>
+    {/if}
   </div>
 {:else}
   <div class="workspace" class:fullscreen={fullGlobe} bind:this={workspaceEl}>
@@ -543,23 +544,6 @@
   }
 
   /* The second window: nothing but where to go. */
-  .elsewhere {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 100%;
-    padding: 2em;
-    box-sizing: border-box;
-    background: #0b0b0d;
-    color: #fff;
-    font: 1.1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    text-align: center;
-  }
-
-  .elsewhere p {
-    max-width: 24em;
-  }
-
   .link-backdrop {
     position: fixed;
     inset: 0;
@@ -713,6 +697,10 @@
     cursor: pointer;
   }
 
+  .picture-container.waiting .picture {
+    cursor: default;
+  }
+
   .overlay {
     position: absolute;
     top: 0;
@@ -735,6 +723,10 @@
     color: white;
     z-index: 3;
     max-width: 90%;
+  }
+
+  .quote.elsewhere {
+    font-style: normal;
   }
 
   .enter-text {
