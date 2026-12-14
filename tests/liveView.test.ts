@@ -224,3 +224,32 @@ test('the end of a match: a position event that lives 30 minutes', () => {
   assert.equal(validatePositionPlaintext('{"pos":null,"end":"cancel"}').ok, true);
   assert.equal(validatePositionPlaintext('{"pos":null,"end":"maybe"}').ok, false);
 });
+
+test('a new ride from the menu: its title, the line, and how to leave or try again', () => {
+  const waiting = liveView(null, 0, { role: 'provider', text: 'Connecting…', busy: true })!;
+  assert.equal(waiting.title, 'Offering Rides');
+  assert.deepEqual(waiting.indicator, { tone: 'busy', text: 'Connecting…' });
+  assert.deepEqual(labels(waiting), ['cancel:Stop Offering']);
+
+  const failed = liveView(null, 0, { role: 'requester', text: 'why', busy: false })!;
+  assert.equal(failed.title, 'Waiting for Driver');
+  assert.deepEqual(failed.indicator, { tone: 'error', text: 'why' });
+  assert.deepEqual(labels(failed), ['again:Search Again', 'done:Close']);
+
+  assert.equal(liveView(null), null);
+});
+
+test('"Offer Again": the ride that is over stays as it is, with one line more', () => {
+  const over = record({ role: 'provider', status: 'ended', endReason: 'partner_aborted', peerPubkey: 'p' });
+  const before = liveView(over)!;
+  const during = liveView(over, 0, { role: 'provider', text: 'Connecting…', busy: true })!;
+  assert.deepEqual(during, { ...before, indicator: { tone: 'busy', text: 'Connecting…' } });
+  assert.deepEqual(labels(during), ['block:Block', 'again:Offer Again', 'done:Close']);
+});
+
+test('no relay during a ride: "Connecting…" in place of the line; not on a ride that is over', () => {
+  for (const status of ['searching', 'confirming', 'matched'] as const) {
+    assert.deepEqual(liveView(record({ status }), 0, null, true)!.indicator, { tone: 'busy', text: 'Connecting…' });
+  }
+  assert.equal(liveView(record({ status: 'expired' }), 0, null, true)!.indicator, null);
+});

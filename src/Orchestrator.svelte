@@ -753,17 +753,20 @@
     }
 
     const effectiveModel = model ?? domain;
-    const token = beginWorkflow();
 
-    // A LIVE ride is not a workflow: it has its own steps (live/liveRuntime.ts) and its own buttons.
+    // A LIVE ride is not a workflow: it has its own steps (live/liveRuntime.ts), buttons and messages (LiveView).
     if (policy.mode === 'LIVE') {
       const role = action === 'offer' ? 'provider' : 'requester';
-      if (!(await live.start(role, effectiveModel, { ...content, anypay }))) return;
-      endWorkflow();
+      const started = live.start(role, effectiveModel, { ...content, anypay });
+      // From here on the LiveView keeps the menu locked, and lets go as soon as the person leaves it.
+      releaseSubmitLock();
+      if (!(await started)) return;
       void startTimeDependent();
       void runSweepThrottled();
       return;
     }
+
+    const token = beginWorkflow();
 
     // Everything below depends on the time: without a validated one nothing is searched or published.
     const now = await getNow();
@@ -812,10 +815,8 @@
     ingestRaw,
     block: (pubkey) => pipeline.block(pubkey),
     forgetSeen: (ids) => pipeline.forget(ids),
-    fail: setError,
     timeUnavailable: TIME_UNAVAILABLE,
     noRelay: NO_RELAY,
-    releaseSubmitLock,
     onBusyChange: (busy) => (busy ? pauseMissionBackground() : void startMissionBackground()),
   });
 
@@ -2270,16 +2271,12 @@
   // Workflow-status UI
   // ═══════════════════════════════════════════════════════════════════
 
-  /** A LIVE ride searches, confirms or is matched: it has its own buttons, the workflow's Abort is not shown. */
-  $: liveRunning =
-    $appStore.live?.status === 'searching' ||
-    $appStore.live?.status === 'confirming' ||
-    $appStore.live?.status === 'matched';
+  /** The LiveView is on screen: everything about a LIVE ride is said there, and the pill below is not shown. */
+  $: liveScreen = !!($appStore.live || $appStore.liveStart);
 
   $: statusVisible =
-    connectedRelays === 0 ||
-    $appStore.inFlight ||
-    !!$appStore.lastError;
+    !liveScreen &&
+    (connectedRelays === 0 || $appStore.inFlight || !!$appStore.lastError);
 </script>
 
 {#if statusVisible}
@@ -2301,14 +2298,12 @@
         Synchronizing…
       </span>
 
-      {#if !liveRunning}
-        <button
-          class="abort"
-          on:click={abortActiveWorkflow}
-        >
-          Abort
-        </button>
-      {/if}
+      <button
+        class="abort"
+        on:click={abortActiveWorkflow}
+      >
+        Abort
+      </button>
     {/if}
 
     {#if $appStore.lastError}
@@ -2337,14 +2332,14 @@
 {/if}
 
 <!--
-  Independent of the pill above (visible purely by $appStore.live's own
-  presence, not tied to inFlight/statusVisible — a matched/expired LIVE
-  session has already ended its workflow, inFlight is back to false, but
-  the session itself stays on screen until the person dismisses it).
+  From the tap that asks for a ride until "Close": the ride, or what keeps it
+  from starting. It takes the place of the pill above.
 -->
-{#if $appStore.live}
+{#if liveScreen}
   <LiveOverlay
     record={$appStore.live}
+    start={$appStore.liveStart}
+    offline={connectedRelays === 0}
     now={$appStore.liveNow}
     on:pill={(e) => live.tap('pill', e.detail)}
     on:accept={() => live.tap('accept')}

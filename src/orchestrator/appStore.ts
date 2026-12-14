@@ -55,6 +55,15 @@ export interface LiveRecord {
   } | null;
 }
 
+/** A new LIVE ride from the tap (submit, "Offer Again", "Search Again") until it runs, and why it did not start. */
+export interface LiveStart {
+  role: LiveRecord['role'];
+  /** What the LiveView says about it, in the place of its indicator. */
+  text: string;
+  /** True while the app is at it; false: `text` is why nothing started. */
+  busy: boolean;
+}
+
 /** Parsed web deep link: `/<domain>/<author-pubkey-hex>/<dTag>`. `domain` is a Cloud Atlas domain id, or `mission` for a Mission. Addresses the replaceable resource (author + d-tag), not one event version. */
 export interface DeepLink {
   domain: string;
@@ -177,6 +186,8 @@ export interface AppState {
   inFlight: boolean;
   /** The current LIVE session's public view, if any (LIVE has no persisted history — one at a time, see §11). */
   live: LiveRecord | null;
+  /** A new ride on its way, or why it did not start; shown by the LiveView. Null otherwise. */
+  liveStart: LiveStart | null;
   /** The validated time (unix seconds) while a LIVE ride shows ages ("40 s ago"); 0 until it is known. Refreshed every few seconds by the Orchestrator. */
   liveNow: number;
   /** True once the start has looked for a stored LIVE session (and taken it up, if there was one). */
@@ -203,6 +214,7 @@ const initialState: AppState = {
   submitting: false,
   inFlight: false,
   live: null,
+  liveStart: null,
   liveNow: 0,
   liveRestored: false,
   listings: {},

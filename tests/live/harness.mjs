@@ -41,6 +41,7 @@ export class Peer {
           const msg = JSON.parse(line);
           if (msg.state) this.states.push(msg.state);
           if (msg.warn) this.warnings.push(msg.warn);
+          if (msg.screen) (this.screens ??= []).push(msg.screen);
           if (msg.clicked !== undefined) (this.clicks ??= []).push(msg);
           if (msg.reloaded) this.reloads = (this.reloads ?? 0) + 1;
         } catch {}
@@ -51,6 +52,15 @@ export class Peer {
 
   get live() { return this.states.at(-1)?.live ?? null; }
   send(cmd) { this.proc.stdin.write(JSON.stringify(cmd) + '\n'); }
+  /** A new ride on its way, or why it did not start. */
+  get starting() { return this.states.at(-1)?.liveStart ?? null; }
+  /** The LiveView's text and the pill's text, as they are on the screen now. */
+  async screen() {
+    const n = this.screens?.length ?? 0;
+    this.send({ cmd: 'screen' });
+    await this.waitFor((p) => (p.screens?.length ?? 0) > n, 'screen');
+    return this.screens.at(-1);
+  }
   click(label) { this.send({ cmd: 'click', label }); }
   /** Publishes a mission (a workflow, like the "new mission" form). */
   publishMission(title) {

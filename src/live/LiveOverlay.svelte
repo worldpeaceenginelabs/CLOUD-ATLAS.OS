@@ -2,8 +2,8 @@
   // src/live/LiveOverlay.svelte
   //
   // Presentational-only Rider/Driver UI for the currently active LIVE
-  // session. It draws what liveView() (liveView.ts) returns for the record
-  // liveRuntime.ts publishes ($appStore.live, passed straight through) and
+  // session. It draws what liveView() (liveView.ts) returns for what
+  // liveRuntime.ts publishes ($appStore.live and liveStart, passed straight through) and
   // decides nothing itself: no texts per state, no logic about who sees what.
   // It never touches the Store and knows nothing about Nostr, workflows or
   // matching. Same "dumb component, Store flows down, events flow up"
@@ -19,16 +19,20 @@
 
   import { slide } from 'svelte/transition';
   import { createEventDispatcher } from 'svelte';
-  import type { LiveRecord } from '../orchestrator/appStore';
+  import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
   import { liveView } from './liveView';
 
-  export let record: LiveRecord;
+  /** Null while a ride from the menu has not started yet. */
+  export let record: LiveRecord | null;
+  export let start: LiveStart | null = null;
+  /** No relay is connected. */
+  export let offline = false;
   /** The validated time in unix seconds (for "40 s ago"); 0 while it is not known. */
   export let now = 0;
 
   const dispatch = createEventDispatcher();
 
-  $: view = liveView(record, now);
+  $: view = liveView(record, now, start, offline);
 
   /** The question that is open. It closes by itself when the screen no longer asks it (the other side's end arrives). */
   let asking: 'abort' | 'finish' | 'block' | null = null;
@@ -43,15 +47,15 @@
     /Android/i.test(navigator.userAgent) || (/Linux/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
   /** The match, standing or frozen after its end, has its own look. */
-  $: matchScreen = record.status === 'matched' || record.status === 'ended';
+  $: matchScreen = record?.status === 'matched' || record?.status === 'ended';
 
   /** The safety notes sit behind the shield next to the title. */
   let safetyOpen = false;
-  $: if (record.status !== 'matched') safetyOpen = false;
+  $: if (record?.status !== 'matched') safetyOpen = false;
 
   /** The maps link the guide is shown for; null while it is closed. */
   let guideFor: string | null = null;
-  $: if (record.status !== 'matched') guideFor = null;
+  $: if (record?.status !== 'matched') guideFor = null;
 
   function guideSeen(): boolean {
     try {
@@ -109,7 +113,7 @@
     {/if}
     {#if view.indicator}
       <div class="status-indicator">
-        <div class="pulse-dot" class:provider={view.indicator.tone === 'driver'} />
+        <div class="pulse-dot" class:provider={view.indicator.tone === 'driver'} class:error={view.indicator.tone === 'error'} />
         <span>{view.indicator.text}</span>
       </div>
     {/if}
@@ -182,7 +186,7 @@
           <p class="hint">{view.reminder}</p>
         {/if}
       {/if}
-      {#if record.status === 'matched'}
+      {#if record?.status === 'matched'}
         <div class="match-actions">
           {#each view.buttons as button}
             <button class="btn {button.style} {button.id}" on:click={() => press(button.id)}>{button.label}</button>
@@ -317,6 +321,12 @@
 
   .pulse-dot.provider {
     background: #2ae9c9;
+  }
+
+  .pulse-dot.error {
+    flex-shrink: 0;
+    background: #ff6b6b;
+    animation: none;
   }
 
   @keyframes pulse {
@@ -498,6 +508,7 @@
   }
 
   .matched .message,
+  .matched .status-indicator,
   .matched .notice,
   .matched .safety {
     margin: 0;

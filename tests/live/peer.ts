@@ -137,7 +137,7 @@ const component = new (Orchestrator as any)({ target: dom.window.document.body, 
 
 let last = '';
 appStore.subscribe((s: any) => {
-  const view = JSON.stringify({ live: s.live, inFlight: s.inFlight, lastError: s.lastError, missions: Object.keys(s.missions ?? {}).length });
+  const view = JSON.stringify({ live: s.live, liveStart: s.liveStart, submitting: s.submitting, inFlight: s.inFlight, lastError: s.lastError, missions: Object.keys(s.missions ?? {}).length });
   if (view !== last) {
     last = view;
     log({ state: JSON.parse(view) });
@@ -162,6 +162,11 @@ rl.on('line', async (line) => {
     component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
   }
   if (cmd.cmd === 'click') click(cmd.label);
+  if (cmd.cmd === 'screen') {
+    // What the person sees: the LiveView's text and whether the pill is there.
+    const find = (selector: string) => dom.window.document.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+    log({ screen: { view: find('.live-overlay'), pill: find('.orchestrator-status') } });
+  }
   if (cmd.cmd === 'missionSubmit') component.$set({ missionSubmit: cmd.value });
   if (cmd.cmd === 'position') {
     devicePos = cmd.value;

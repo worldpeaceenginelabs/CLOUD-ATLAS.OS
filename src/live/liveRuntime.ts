@@ -88,11 +88,8 @@ export interface LiveHost {
   forgetSeen(ids: Iterable<string>): void;
   /** Blocks a pubkey like a violation would; false without a validated time. */
   block(pubkey: string): Promise<boolean>;
-  /** Shows an error to the person. */
-  fail(message: string): void;
   timeUnavailable: string;
   noRelay: string;
-  releaseSubmitLock(): void;
   /** A ride started or stopped running: other background work yields to it. */
   onBusyChange(busy: boolean): void;
 }
@@ -111,7 +108,7 @@ const WITHOUT_TIME: ReadonlySet<LiveInput['type']> = new Set(['dismiss', 'cancel
 const RELAYS_TO_CONFIRM = 2;
 
 export function createLiveRuntime(host: LiveHost) {
-  const { ingestRaw, fail } = host;
+  const { ingestRaw } = host;
 
   /** `created_at` of the last claim we published per LIVE session: a status change within the second of a heartbeat must still be newer. */
   const liveLastCreatedAt = new Map<string, number>();
@@ -185,11 +182,26 @@ export function createLiveRuntime(host: LiveHost) {
   let liveState: LiveState | null = null;
   let liveRuntime: LiveRuntime = {};
 
-  async function startLiveSession(
+  /** The new ride that is asked for, kept until it runs: "Offer Again" tries the same once more. */
+  let asked: { role: 'requester' | 'provider'; model: string; content: Record<string, any> } | null = null;
+
+  /** What the LiveView says about the new ride. */
+  function say(text: string, busy: boolean) {
+    const liveStart = { role: asked!.role, text, busy };
+    appStore.update((s) => ({ ...s, liveStart, lastError: null }));
+  }
+
+  /** The new ride is there, or not wanted any more. */
+  function dropStart() {
+    asked = null;
+    appStore.update((s) => (s.liveStart ? { ...s, liveStart: null } : s));
+  }
+
+  function startLiveSession(
     role: 'requester' | 'provider',
     model: string,
     content: Record<string, any>,
-  ): Promise<boolean> {
+  ): boolean {
     const client = host.getClient();
     if (!client) return false;
 
@@ -203,7 +215,7 @@ export function createLiveRuntime(host: LiveHost) {
     });
 
     if ('error' in started) {
-      fail(started.error);
+      say(started.error, false);
       return false;
     }
 
@@ -229,9 +241,9 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   /**
-   * THE ONE WAY to a new ride: from the menu (`over` null), "Offer again" and "Search again" (`over`: the ride on
-   * screen). A step that fails says why and leaves the screen as it is, and the next tap tries again: nothing starts
-   * later by itself. False: a message is shown.
+   * THE ONE WAY to a new ride: from the menu (`over` null), "Offer Again" and "Search Again" (`over`: the ride on
+   * screen, which stays as it is while the app is at it). A step that fails says why in the LiveView, and the next tap
+   * tries again: nothing starts later by itself. Leaving in the meantime calls it off. False: nothing was started.
    */
   async function newRide(
     role: 'requester' | 'provider',
@@ -239,37 +251,52 @@ export function createLiveRuntime(host: LiveHost) {
     content: Record<string, any>,
     over: LiveState | null,
   ): Promise<boolean> {
+    const ride = { role, model, content };
+    asked = ride;
+    say('Connecting…', true);
+    const wanted = () => !gone && asked === ride;
+    const failed = (why: string) => {
+      console.warn(`[live] ${why}`);
+      if (wanted()) say(why, false);
+      return false;
+    };
+
+    // Those that are down are tried at once.
     const client = host.getClient();
-    if ((client?.getConnectedRelayUrls().length ?? 0) < RELAYS_TO_CONFIRM) {
-      // Those that are down are tried at once, so that the next tap finds them.
-      client?.reconnectNow();
-      fail(host.noRelay);
-      return false;
-    }
-    if ((await getNow()) === null) {
-      fail(host.timeUnavailable);
-      return false;
-    }
+    client?.reconnectNow();
+    const wait = liveTimings.relayWaitSecs * 1000;
+    const relays = await client?.waitReady({
+      expectedRelays: RELAYS_TO_CONFIRM,
+      minRelaysAfterSettle: RELAYS_TO_CONFIRM,
+      settleQuietMs: wait,
+      timeoutMs: wait,
+    });
+    if (!wanted()) return false;
+    if (!relays?.ok) return failed(host.noRelay);
+    if ((await getNow()) === null) return failed(host.timeUnavailable);
     // A stored ride is judged first (with a validated time that takes a moment). If it goes on, nothing new starts.
     await restored;
-    if (liveState !== over) return true;
+    if (!wanted()) return false;
+    if (liveState?.dTag !== over?.dTag) {
+      dropStart();
+      return true;
+    }
 
     const current = withCurrentPosition(content);
     if (!current) {
-      fail(get(devicePosition).error ?? 'Your position could not be determined.');
+      const why = get(devicePosition).error ?? 'Your position could not be determined.';
       devicePosition.retry();
-      return false;
+      return failed(why);
     }
 
-    // The menu stays locked across the change from the old session to the new one.
-    appStore.update((s) => ({ ...s, submitting: true, lastError: null }));
     if (over) dispatch(over.dTag, { type: 'dismiss' });
     // Nobody who has been blocked is met in a new ride.
     await applyBlocks();
-    const started = await startLiveSession(role, model, current);
+    if (!wanted() || !startLiveSession(role, model, current)) return false;
+    dropStart();
     // What waits for an earlier ride's partner goes out meanwhile: the new ride does not wait for it.
     void flushLiveOrders();
-    return started;
+    return true;
   }
 
   /** Stops the timers and the subscriptions of the session; the session itself, stored, stays as it is. */
@@ -846,19 +873,18 @@ export function createLiveRuntime(host: LiveHost) {
     dispatch(dTag, { type: 'positionResult', ok: sent.delivered, pillSeq: pill?.seq, ...(pos ? { pos } : {}) });
   }
 
-  let liveRestarting = false;
-
-  /** "Search again" / "Offer again": a plain new session with the inputs of the last one, from the position as it is now. */
-  async function liveAgain() {
+  /**
+   * "Search Again" / "Offer Again": a plain new session with the inputs of the ride on screen, or of the one that did
+   * not start, from the position as it is now.
+   */
+  function again() {
+    // One that is on its way is not asked for twice.
+    if (get(appStore).liveStart?.busy) return;
     const s = liveState;
-    if (!s || liveRestarting || (s.status !== 'expired' && s.status !== 'ended')) return;
-    liveRestarting = true;
-
-    try {
-      await newRide(s.role, s.model, s.content, s);
-    } finally {
-      liveRestarting = false;
-      host.releaseSubmitLock();
+    if (!s) {
+      if (asked) void newRide(asked.role, asked.model, asked.content, null);
+    } else if (s.status === 'expired' || s.status === 'ended') {
+      void newRide(s.role, s.model, s.content, s);
     }
   }
 
@@ -876,13 +902,15 @@ export function createLiveRuntime(host: LiveHost) {
   /** A button of the overlay was tapped. 'abort', 'finish' and 'block' arrive here only after "Sure". */
   function tap(button: LiveButton, pillId?: string) {
     if (button === 'again') {
-      void liveAgain();
+      again();
       return;
     }
     if (button === 'block') {
       blockPartner();
       return;
     }
+    // Leaving calls off a new ride that is still on its way.
+    if (button === 'cancel' || button === 'done') dropStart();
     if (!liveState) return;
     const input: LiveInput =
       button === 'pill' ? { type: 'userPill', id: pillId! }
@@ -910,8 +938,8 @@ export function createLiveRuntime(host: LiveHost) {
     restore,
     tap,
     isBusy: liveBusy,
-    /** A ride is open: running, or over and still on screen. */
-    isOpen: () => !!liveState,
+    /** A ride is open: asked for, running, or over and still on screen. */
+    isOpen: () => !!liveState || !!get(appStore).liveStart,
     destroy,
   };
 }

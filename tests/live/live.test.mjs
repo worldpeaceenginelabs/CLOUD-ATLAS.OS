@@ -382,16 +382,19 @@ test('reload after the match: both are still matched, nothing ended', async () =
   } finally { close(); }
 });
 
-test('during a live ride the status strip has no Abort button of a workflow', async () => {
+test('from the tap to "Close" there is no pill: no Abort button, everything is in the LiveView', async () => {
   const { peers: [rider], close } = await setup(['rider']);
   try {
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
-    rider.click('Abort');
-    await sleep(300);
-    // the click found no such button: the log entry says so
-    assert.ok(rider.clicks?.some((c) => c.clicked === 'Abort' && c.found === false), 'there is no Abort button during the ride');
-    assert.equal(rider.live.status, 'searching');
+    const screen = await rider.screen();
+    assert.equal(screen.pill, null);
+    assert.match(screen.view, /Waiting for Driver.*Looking for a driver nearby…/);
+    assert.equal(rider.starting, null);
+    rider.click('Cancel Request');
+    await rider.waitFor((p) => p.live === null, 'rider closed');
+    await sleep(600);
+    assert.match((await rider.screen()).pill ?? 'relay', /relay/);
   } finally { close(); }
 });
 
@@ -845,37 +848,86 @@ test('no time: a quick reply is shown as going out and arrives when the time is 
   } finally { close(); }
 });
 
-test('"Offer Again" that cannot start says why and leaves the screen; the next tap starts', async () => {
-  const { relay, rider, driver, close } = await matchedPair();
+test('"Offer Again" that cannot start says why in the ended screen; the next tap starts', async () => {
+  const { rider, driver, close } = await matchedPair();
   try {
     await sure(driver, 'Cancel');
     await rider.waitFor((p) => p.live?.status === 'ended', 'rider sees the cancel');
     driver.time(true);
     await sleep(300);
     driver.click('Offer Again');
-    await driver.waitFor((p) => /time could not be checked/.test(p.states.at(-1).lastError ?? ''), 'time message', 3000);
+    await driver.waitFor((p) => p.starting?.busy === false, 'time message', 3000);
+    assert.match(driver.starting.text, /time could not be checked/);
     assert.equal(driver.live.status, 'ended');
+    const screen = await driver.screen();
+    assert.equal(screen.pill, null);
+    assert.match(screen.view, /Ride cancelled.*time could not be checked.*Block.*Offer Again.*Close/);
     driver.time(false);
     await sleep(1500);
     assert.equal(driver.live.status, 'ended', 'nothing starts by itself');
     driver.click('Offer Again');
     await driver.waitFor((p) => p.live?.status === 'searching', 'offering again', 8000);
-    assert.equal(driver.states.at(-1).lastError, null);
+    assert.equal(driver.starting, null);
   } finally { close(); }
 });
 
-test('a new ride without a relay is refused with the reason', async () => {
+test('a new ride without a relay: "Connecting…" for 5 s, then the reason, all in the LiveView', async () => {
   const { relay, peers: [rider], close } = await setup(['rider']);
+  let back;
   try {
     relay.unreachable();
     await sleep(800);
     rider.submit('search', RIDER_CONTENT);
-    await rider.waitFor((p) => /reach any relay/.test(p.states.at(-1)?.lastError ?? ''), 'no relay message', 3000);
+    await rider.waitFor((p) => p.starting?.busy, 'connecting', 2000);
+    let screen = await rider.screen();
+    assert.equal(screen.pill, null);
+    assert.match(screen.view, /Waiting for Driver.*Connecting….*Cancel Request/);
+    await sleep(3000);
+    assert.equal(rider.starting.busy, true, 'still waiting after 3 s');
+    await rider.waitFor((p) => p.starting?.busy === false, 'no relay message', 4000);
+    screen = await rider.screen();
+    assert.equal(screen.pill, null);
+    assert.match(screen.view, /Waiting for Driver.*reach any relay.*Search Again.*Close/);
     assert.equal(rider.live, null);
-  } finally { close(); }
+
+    back = await startRelay(relay.port);
+    await sleep(500);
+    assert.equal(rider.live, null, 'nothing starts by itself');
+    rider.click('Search Again');
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching', 8000);
+    assert.equal(rider.starting, null);
+  } finally { close(); back?.close(); }
 });
 
-test('the tap that finds no relay reconnects at once; the next one starts', async () => {
+test('"Cancel Request" while connecting, and "Close" after the message: nothing starts, the menu is free', async () => {
+  const { relay, peers: [rider], close } = await setup(['rider']);
+  let back;
+  try {
+    relay.unreachable();
+    await sleep(800);
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.starting?.busy, 'connecting', 2000);
+    rider.click('Cancel Request');
+    await rider.waitFor((p) => p.starting === null && p.states.at(-1).submitting === false, 'screen closed', 1000);
+
+    // The next tap, while the first wait still runs out, is a wait of its own.
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.starting?.busy, 'connecting again', 2000);
+    await rider.waitFor((p) => p.starting?.busy === false, 'no relay message', 8000);
+    rider.click('Close');
+    await rider.waitFor((p) => p.starting === null, 'screen closed', 1000);
+
+    back = await startRelay(relay.port);
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.starting?.busy || p.live, 'on its way', 2000);
+    rider.click('Cancel Request');
+    await sleep(6000);
+    assert.equal(rider.live, null);
+    assert.equal(rider.starting, null);
+  } finally { close(); back?.close(); }
+});
+
+test('a tap that finds no relay reconnects at once and goes on: no second tap', async () => {
   const { relay, peers: [rider], close } = await setup(['rider']);
   let back;
   try {
@@ -884,10 +936,64 @@ test('the tap that finds no relay reconnects at once; the next one starts', asyn
     await sleep(8000);
     back = await startRelay(relay.port);
     rider.submit('search', RIDER_CONTENT);
-    await rider.waitFor((p) => /reach any relay/.test(p.states.at(-1)?.lastError ?? ''), 'no relay message', 2000);
-    await sleep(500);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching', 2500);
+    assert.equal(rider.starting, null);
+  } finally { close(); back?.close(); }
+});
+
+test('all relays lost during a ride: "Connecting…" in the LiveView, no pill', async () => {
+  const { relay, peers: [rider], close } = await setup(['rider']);
+  try {
     rider.submit('search', RIDER_CONTENT);
-    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching', 2000);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    relay.unreachable();
+    await sleep(800);
+    const screen = await rider.screen();
+    assert.equal(screen.pill, null);
+    assert.match(screen.view, /Waiting for Driver.*Connecting…/);
+  } finally { close(); }
+});
+
+test('"Offer Again" while connecting: the ended screen stays; "Block" works and "Close" calls the new ride off', async () => {
+  const { relay, rider, driver, close } = await matchedPair();
+  let back;
+  try {
+    await sure(rider, 'Cancel');
+    await driver.waitFor((p) => p.live?.status === 'ended', 'driver sees the cancel');
+    relay.unreachable();
+    await sleep(800);
+    driver.click('Offer Again');
+    await driver.waitFor((p) => p.starting?.busy, 'connecting', 2000);
+    const screen = await driver.screen();
+    assert.equal(screen.pill, null);
+    assert.match(screen.view, /Ride cancelled.*Connecting….*Block.*Offer Again.*Close/);
+    await sure(driver, 'Block');
+    await driver.waitFor((p) => p.live?.partnerBlocked, 'blocked', 2000);
+    assert.equal(driver.starting.busy, true);
+    driver.click('Close');
+    await driver.waitFor((p) => p.live === null && p.starting === null, 'closed', 2000);
+    back = await startRelay(relay.port);
+    await sleep(6000);
+    assert.equal(driver.live, null);
+  } finally { close(); back?.close(); }
+});
+
+test('"Block" tapped while "Offer Again" is connecting: the new ride still starts', async () => {
+  const { relay, rider, driver, close } = await matchedPair();
+  let back;
+  try {
+    await sure(rider, 'Cancel');
+    await driver.waitFor((p) => p.live?.status === 'ended', 'driver sees the cancel');
+    relay.unreachable();
+    await sleep(800);
+    driver.click('Offer Again');
+    await sure(driver, 'Block');
+    await driver.waitFor((p) => p.live?.partnerBlocked, 'blocked', 2000);
+    assert.equal(driver.starting.busy, true);
+    // Back within the wait: the app's own next attempt finds it.
+    back = await startRelay(relay.port);
+    await driver.waitFor((p) => p.live?.status === 'searching', 'offering again', 8000);
+    assert.equal(driver.starting, null);
   } finally { close(); back?.close(); }
 });
 

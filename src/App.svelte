@@ -313,7 +313,7 @@
 
     <div class="background-layer" class:hidden={fullGlobe}>
       <HexMenu
-        locked={$appStore.submitting || $appStore.inFlight || !!$appStore.live}
+        locked={$appStore.submitting || $appStore.inFlight || !!$appStore.live || !!$appStore.liveStart}
         liveOpen={!!$appStore.live}
         rideDone={$appStore.live?.endReason === 'self_done' || $appStore.live?.endReason === 'partner_done'}
         on:tooltip={(e) => (tooltip = e.detail)}

@@ -1,13 +1,13 @@
 // What the LIVE overlay shows, decided in one pure function.
 //
-// liveView(record) → the texts, details and buttons of the current screen.
+// liveView(record, start) → the texts, details and buttons of the current screen.
 //
 // LiveOverlay.svelte only draws what this returns; it decides nothing. So
 // every screen can be tested without an interface, and a new state of the
 // session is a new branch here and nowhere else.
 
 import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
-import type { LiveRecord } from '../orchestrator/appStore';
+import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
 import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
 
 export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'again' | 'block';
@@ -21,8 +21,8 @@ export interface LiveButton {
 export interface LiveView {
   title: string | null;
   message: string | null;
-  /** A pulsing dot with a line of text. */
-  indicator: { tone: 'rider' | 'driver' | 'busy'; text: string } | null;
+  /** A dot with a line of text: what is going on. The dot pulses, except with 'error' (why nothing started). */
+  indicator: { tone: 'rider' | 'driver' | 'busy' | 'error'; text: string } | null;
   /** One grey line, for example the route while searching. */
   hint: string | null;
   /** One line under the title while a match stands: what is carried and how fresh the other side's position is. */
@@ -237,22 +237,46 @@ function expiredView(record: LiveRecord, title: string, nobody: string, again: s
 
 const noticeOf = (record: LiveRecord): string | null => (record.notice ? (NOTICES[record.notice] ?? null) : null);
 
-/** The screen for this record, or null if there is nothing to show. */
-export function liveView(record: LiveRecord, now = 0): LiveView | null {
+const startLine = (start: LiveStart): LiveView['indicator'] => ({ tone: start.busy ? 'busy' : 'error', text: start.text });
+
+/** A ride from the menu that has no record yet. */
+function startView(start: LiveStart): LiveView {
+  const rider = start.role === 'requester';
+  return {
+    ...EMPTY,
+    title: rider ? 'Waiting for Driver' : 'Offering Rides',
+    indicator: startLine(start),
+    buttons: start.busy
+      ? [CANCEL(rider ? 'Cancel Request' : 'Stop Offering')]
+      : [AGAIN(rider ? 'Search Again' : 'Offer Again'), DONE],
+  };
+}
+
+/**
+ * The screen for this record and the new ride that is asked for (`start`), or null if there is nothing to show.
+ * `offline`: no relay is connected.
+ */
+export function liveView(record: LiveRecord | null, now = 0, start: LiveStart | null = null, offline = false): LiveView | null {
+  if (!record) return start ? startView(start) : null;
+
   const view = viewOf(record, now);
   if (!view) return view;
+  // "Offer Again" / "Search Again": the ride that is over stays on screen, with one line more.
+  if (start) return { ...view, indicator: startLine(start) };
 
-  if (record.role === 'provider' && record.status === 'matched') {
-    return { ...view, reminder: 'Keep the app open to share your position.' };
-  }
-  if (record.role === 'provider' && (record.status === 'searching' || record.status === 'confirming')) {
-    // The driver's position is what the search and the rider's map live from.
-    return { ...view, reminder: 'Keep the app open — your position is only shared while it is.' };
-  }
-  if (record.status === 'searching' || record.status === 'confirming') {
-    return { ...view, reminder: 'Keep the app open until the match is made.' };
-  }
-  return view;
+  const searching = record.status === 'searching' || record.status === 'confirming';
+  if (!searching && record.status !== 'matched') return view;
+
+  // The driver's position is what the search and the rider's map live from.
+  const reminder =
+    record.role === 'provider'
+      ? searching
+        ? 'Keep the app open — your position is only shared while it is.'
+        : 'Keep the app open to share your position.'
+      : searching
+        ? 'Keep the app open until the match is made.'
+        : null;
+  return { ...view, reminder, indicator: offline ? { tone: 'busy', text: 'Connecting…' } : view.indicator };
 }
 
 function viewOf(record: LiveRecord, now: number): LiveView | null {
