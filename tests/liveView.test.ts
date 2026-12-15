@@ -356,11 +356,12 @@ test('the rider sees plate and vehicle after the match and can share the ride', 
   const share = { partnerVehicle: null, own: null, partner: null, pill: null, partnerPill: null };
 
   const before = liveView(record({ status: 'matched', share }), 1_800_000_000)!;
-  assert.deepEqual(before.details, []);
+  assert.equal(before.message, null);
   assert.equal(before.shareRide, null, 'nothing to share before the vehicle is known');
 
   const v = liveView(record({ status: 'matched', share: { ...share, partnerVehicle: vehicle } }), 1_800_000_000)!;
-  assert.deepEqual(v.details, [{ label: 'Plate', value: 'ABC 123' }, { label: 'Vehicle', value: 'red Honda Click' }]);
+  assert.equal(v.message, 'ABC 123 · red Honda Click');
+  assert.deepEqual(v.details, []);
   const lines = v.shareRide!.split('\n');
   assert.deepEqual([lines[0], lines[1], lines[2]], ['My ride', 'Vehicle: red Honda Click', 'Plate: ABC 123']);
   assert.match(lines[3], /^Time: \d{1,2}[:.]\d{2}/);

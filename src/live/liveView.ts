@@ -226,12 +226,8 @@ function matchView(record: LiveRecord, now: number): LiveView {
       ...EMPTY,
       title: 'Driver Accepted!',
       info: seen(record, now),
-      details: vehicle
-        ? [
-            { label: 'Plate', value: vehicle.plate },
-            ...(vehicle.color || vehicle.model ? [{ label: 'Vehicle', value: [vehicle.color, vehicle.model].filter(Boolean).join(' ') }] : []),
-          ]
-        : [],
+      // Plate, color and model in one line right under the title.
+      message: vehicle ? [vehicle.plate, [vehicle.color, vehicle.model].filter(Boolean).join(' ')].filter(Boolean).join(' · ') : null,
       distances: distancesLine(pickup, own ? airDistance(own.from, own.to) : null),
       shareRide: own && vehicle ? shareRideText(own, vehicle, now) : null,
       share: shareView(record, now),
