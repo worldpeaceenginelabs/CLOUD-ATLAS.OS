@@ -95,8 +95,9 @@ export interface DetailsConfig {
   /**
    * Which vehicle: one choice that has to be made. `remember`: it is kept on this device and set again next time.
    * The choice "both" stands for every real vehicle.
+   * `card`: plate, color and model are asked for the chosen vehicle; the plate has to be given.
    */
-  vehicle?: { options: CategoryOption[]; remember: boolean };
+  vehicle?: { options: CategoryOption[]; remember: boolean; card?: true };
   date?: { label?: string; required: boolean };
   /** `optional`: shown, but nothing has to be typed to submit. */
   description?: { placeholder: string; optional?: boolean };
@@ -199,6 +200,7 @@ export function isDetailsComplete(schema: DetailsConfig | null, values: Record<s
       ? (values.categoryIds || []).length > 0
       : !!values.categoryId)) &&
     (!schema.vehicle || !!values.vehicle) &&
+    (!schema.vehicle?.card || !!values.plate?.trim()) &&
     (!schema.date || !schema.date.required || !!values.date)
   );
 }
@@ -553,7 +555,7 @@ export const DOMAINS: DomainConfig[] = [
           },
           offer: {
             category: { options: RIDE_CARGO_CATEGORIES, multi: true },
-            vehicle: { options: RIDE_VEHICLES, remember: true },
+            vehicle: { options: RIDE_VEHICLES, remember: true, card: true },
           },
         },
       },

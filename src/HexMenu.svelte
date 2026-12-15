@@ -13,6 +13,7 @@
     MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS,
     type LocationValue,
   } from './hexmenu/domains';
+  import { readVehicleCard, saveVehicleCard } from './shared/rideVehicle';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
   import {
     BASE_COL, BASE_ROW, BASE_R, MIN_COLS_VISIBLE, MIN_ROWS_VISIBLE,
@@ -328,6 +329,10 @@
     // Only the category field the current schema asks for: a value left over from the other action must not travel along.
     const values = { ...detailsValues };
     if (detailsSchema?.category) delete values[detailsSchema.category.multi ? 'categoryId' : 'categoryIds'];
+    // What the vehicle is recognized by stays on this device; the ride hands it to the matched rider only.
+    delete values.plate;
+    delete values.color;
+    delete values.model;
     // The vehicle travels as the list of vehicles it stands for ("both" is both of them).
     if (detailsSchema?.vehicle) {
       values.vehicleIds = vehicleIdsOf(values.vehicle);
@@ -489,6 +494,14 @@
   function onDetailsUpdate(e) {
     detailsValues = { ...detailsValues, [e.detail.key]: e.detail.value };
     if (e.detail.key === 'vehicle' && detailsSchema?.vehicle?.remember) saveVehicle(e.detail.value);
+    if (detailsSchema?.vehicle?.card) {
+      if (e.detail.key === 'vehicle') {
+        detailsValues = { ...detailsValues, ...readVehicleCard(e.detail.value) };
+      } else if (['plate', 'color', 'model'].includes(e.detail.key)) {
+        const { vehicle, plate = '', color = '', model = '' } = detailsValues;
+        saveVehicleCard(vehicle as string, { plate: plate as string, color: color as string, model: model as string });
+      }
+    }
     // modal stays open — same as Anypay, the user closes it themselves
     // via the X button once they're done filling things in.
   }
@@ -699,7 +712,7 @@
     if (schema.vehicle) {
       const saved = schema.vehicle.remember ? readSavedVehicle() : null;
       const valid = saved && schema.vehicle.options.some((o) => o.id === saved) ? saved : undefined;
-      detailsValues = { ...detailsValues, vehicle: valid };
+      detailsValues = { ...detailsValues, vehicle: valid, ...(schema.vehicle.card && valid ? readVehicleCard(valid) : {}) };
     }
   }
 

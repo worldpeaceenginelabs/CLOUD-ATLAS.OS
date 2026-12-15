@@ -50,6 +50,8 @@ export interface LiveRecord {
   share: {
     own: { lat: number; lon: number } | null;
     partner: { lat: number; lon: number; at: number } | null;
+    /** Rider only: what the driver's vehicle is recognized by. */
+    vehicle: { type: string; plate: string; color: string; model: string } | null;
     pill: { id: string; status: 'sending' | 'sent' | 'arrived' } | null;
     partnerPill: { id: string; at: number } | null;
   } | null;

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { liveMap, liveSignal, liveView } from '../src/live/liveView';
 import { formatDistance } from '../src/shared/distance';
+import { validatePositionPlaintext } from '../src/orchestrator/SharedValidationRules';
 import type { LiveRecord } from '../src/orchestrator/appStore';
 import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
@@ -214,7 +215,9 @@ test('the vehicle: "both" stands for every vehicle, and without a choice the det
     const schema = detailsFor(model, action);
     const values = action === 'search' ? { categoryId: 'person' } : { categoryIds: ['person'] };
     assert.equal(isDetailsComplete(schema, values), false, `${action}: no vehicle yet`);
-    assert.equal(isDetailsComplete(schema, { ...values, vehicle: 'car' }), true, `${action}: with a vehicle`);
+    const plate = action === 'offer' ? { plate: 'ABC 1234' } : {};
+    if (action === 'offer') assert.equal(isDetailsComplete(schema, { ...values, vehicle: 'car', plate: ' ' }), false, 'a driver: not without a plate');
+    assert.equal(isDetailsComplete(schema, { ...values, ...plate, vehicle: 'car' }), true, `${action}: with a vehicle`);
   }
   assert.equal(detailsFor(model, 'search').description, undefined, 'the rider has no free text');
   assert.ok(RIDE_CARGO_CATEGORIES.find((c) => c.id === 'food')?.unavailable, 'food is on hold');
@@ -318,4 +321,26 @@ test('signal: a new request for the driver and the match, nothing else', () => {
   assert.equal(liveSignal(record({ status: 'confirming' }), record({ status: 'matched' })), true);
   assert.equal(liveSignal(record({ status: 'matched' }), record({ status: 'matched' })), false);
   assert.equal(liveSignal(null, record({ status: 'matched' })), false, 'read back after a restart');
+});
+
+test('vehicle: the rider sees it after the match and can share the ride; over, it stays without the button', () => {
+  const vehicle = { type: 'motorbike', plate: 'ABC 1234', color: 'Red', model: 'Honda Click' };
+  const rider = (status: LiveRecord['status']) => liveView(record({ status, share: { ...share, vehicle } }), 1000, null, false, fix)!;
+  const matched = rider('matched');
+  assert.deepEqual(matched.vehicle, { name: 'Motorbike · Red Honda Click', plate: 'ABC 1234' });
+  assert.match(matched.shareRide!, /Plate: ABC 1234\n/);
+  assert.match(matched.shareRide!, /Drop: https:\/\/www\.google\.com\/maps/);
+  assert.equal(rider('ended').vehicle!.plate, 'ABC 1234');
+  assert.equal(rider('ended').shareRide, null);
+  assert.equal(liveView(record({ status: 'matched', share }), 1000)!.shareRide, null, 'nothing to share before the vehicle is known');
+  assert.equal(liveView(record({ role: 'provider', content: point, status: 'matched', share: { ...share, vehicle } }), 1000)!.vehicle, null);
+});
+
+test('vehicle: a position message carries it only complete, with a plate', () => {
+  const read = (vehicle: unknown) => validatePositionPlaintext(JSON.stringify({ pos: null, vehicle }));
+  const ok = { type: 'car', plate: 'ABC 1234', color: '', model: '' };
+  assert.equal(read(ok).ok, true);
+  assert.equal(read({ ...ok, plate: ' ' }).ok, false);
+  assert.equal(read({ ...ok, plate: 'x'.repeat(17) }).ok, false);
+  assert.equal(read({ ...ok, type: 'boat' }).ok, false);
 });
