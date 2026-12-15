@@ -14,7 +14,8 @@
     type LocationValue,
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
-  import { canOpenLocation } from './live/liveRoutePick';
+  import { canOpenLocation } from './hexmenu/Location';
+  import { LIVE_PICKUP } from './live/liveRoutePick';
   import {
     BASE_COL, BASE_ROW, BASE_R, MIN_COLS_VISIBLE, MIN_ROWS_VISIBLE,
     hexCenter, hexPath, computeNeededBox, computeBgHexes, wrapLabel,
@@ -1077,6 +1078,7 @@
   geometry={locationSchema?.geometry ?? 'point'}
   initialFrom={selLocation?.geometry === 'route' ? selLocation.from : null}
   initialTo={selLocation?.geometry === 'route' ? selLocation.to : null}
+  pickup={LIVE_PICKUP}
   on:confirm={onLocationConfirm}
   on:cancel={onLocationCancel}
 />

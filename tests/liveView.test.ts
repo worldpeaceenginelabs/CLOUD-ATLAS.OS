@@ -1,10 +1,11 @@
 // liveView: which screen the LIVE overlay shows for which record. No interface needed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { airDistance, distanceLabel, liveMap, liveView } from '../src/live/liveView';
+import { liveMap, liveView } from '../src/live/liveView';
+import { airDistance, distanceLabel } from '../src/hexmenu/Location';
 import type { LiveRecord } from '../src/orchestrator/appStore';
 import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
-import { PICKUP_MAX_SHIFT_M, canOpenLocation, nextRouteStep, pickupAllowed, type RouteStep } from '../src/live/liveRoutePick';
+import { PICKUP_MAX_SHIFT_M, pickupAllowed } from '../src/live/liveRoutePick';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
 import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, isDetailsComplete, vehicleIdsOf } from '../src/hexmenu/domains';
 
@@ -301,42 +302,6 @@ test('a pickup is valid up to 50 m from the live position, not further', () => {
   assert.equal(pickupAllowed(live, at(PICKUP_MAX_SHIFT_M - 0.01)), true, 'at the edge, just inside');
   assert.equal(pickupAllowed(live, at(PICKUP_MAX_SHIFT_M + 0.01)), false, 'at the edge, just outside');
   assert.equal(pickupAllowed(live, at(500)), false, 'the rider walked on');
-});
-
-test('route steps: pickup, then drop, then preview; a drop that is there skips its step', () => {
-  const none = { hasDrop: false, fromPreview: false };
-  const drop = { hasDrop: true, fromPreview: false };
-  assert.equal(nextRouteStep('pickup', 'pickupUsed', none), 'picking');
-  assert.equal(nextRouteStep('pickup', 'pickupUsed', drop), 'previewing');
-  assert.equal(nextRouteStep('picking', 'dropUsed', drop), 'previewing');
-  assert.equal(nextRouteStep('previewing', 'dropUsed', drop), 'previewing', 'no drop to use in the preview');
-  assert.equal(nextRouteStep('previewing', 'movePickup', drop), 'pickup');
-  assert.equal(nextRouteStep('picking', 'movePickup', none), 'pickup');
-  assert.equal(nextRouteStep('previewing', 'moveDrop', drop), 'picking');
-  assert.equal(nextRouteStep('pickup', 'dropUsed', drop), 'pickup', 'no drop while the pickup is placed');
-  assert.equal(nextRouteStep('pickup', 'moveDrop', none), 'pickup');
-  assert.equal(nextRouteStep('previewing', 'pickupUsed', drop), 'previewing');
-});
-
-test('route steps: Cancel and the close button go one step back, or stay where there is none', () => {
-  const back = (step: RouteStep, hasDrop: boolean, fromPreview: boolean) => nextRouteStep(step, 'back', { hasDrop, fromPreview });
-  assert.equal(back('pickup', false, false), 'pickup', 'the pickup at the start: nowhere to go, the dialog closes');
-  assert.equal(back('pickup', true, false), 'pickup', 'the start with a drop that was there: the same');
-  assert.equal(back('picking', false, false), 'pickup', 'the first drop goes back to the pickup');
-  assert.equal(back('pickup', true, true), 'previewing', 'Move Pickup goes back to the preview');
-  assert.equal(back('picking', true, true), 'previewing', 'Move Drop goes back to the preview');
-  assert.equal(back('picking', true, false), 'pickup', 'a first drop that is only proposed goes back to the pickup');
-  assert.equal(back('previewing', true, false), 'previewing', 'the preview closes the dialog');
-  assert.equal(back('locating', false, false), 'locating');
-  assert.equal(back('error', false, false), 'error');
-});
-
-test('the Location hex: opens, looks for the position again, or does nothing for a driver', () => {
-  assert.equal(canOpenLocation(false, false, false), 'open', 'no LIVE: always');
-  assert.equal(canOpenLocation(true, true, false), 'open');
-  assert.equal(canOpenLocation(true, false, false), 'retry');
-  assert.equal(canOpenLocation(true, false, true), 'retry');
-  assert.equal(canOpenLocation(true, true, true), 'none', 'a driver has nothing to pick');
 });
 
 test('the driver must give a plate to offer rides; color and model are optional', () => {

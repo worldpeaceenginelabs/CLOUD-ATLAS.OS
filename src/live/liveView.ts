@@ -10,6 +10,7 @@
 // rings of the other side.
 
 import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
+import { airDistance, distanceLabel } from '../hexmenu/Location';
 import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
 import { LIVE_PARTNER_STALE_SECS } from './liveTimings';
 import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
@@ -79,22 +80,6 @@ function vehiclesLabel(content: Record<string, any> | undefined): string | null 
 }
 
 const pointOf = (p: { lat: number; lon: number }): Point => ({ latitude: p.lat, longitude: p.lon });
-
-/** The straight-line distance between two points in meters. */
-export function airDistance(a: Point, b: Point): number {
-  const rad = Math.PI / 180;
-  const dLat = (b.latitude - a.latitude) * rad;
-  const dLon = (b.longitude - a.longitude) * rad;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.sin(dLon / 2) ** 2;
-  return 2 * 6371008.8 * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
-/** "800 m" (to 10 m), "1.2 km", "5 km", "12 km". */
-export function distanceLabel(meters: number): string {
-  if (meters < 1000) return `${Math.max(10, Math.round(meters / 10) * 10)} m`;
-  const km = meters / 1000;
-  return `${km < 10 ? km.toFixed(1).replace(/\.0$/, '') : Math.round(km)} km`;
-}
 
 /** "Pickup 800 m · Ride 5 km": each part only if there is a distance for it. */
 function distancesLine(pickup: number | null, ride: number | null): string | null {
