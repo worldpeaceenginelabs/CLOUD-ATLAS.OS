@@ -246,9 +246,8 @@
   // LIVE on the map: HexMenu says what is chosen, liveMap() what is shown, LiveLayer draws it.
   let liveLayer: LiveLayer | undefined;
   let liveMenu: { active: boolean; route: Parameters<typeof liveMap>[1] } = { active: false, route: null };
-  const devicePosition = location.position;
   $: liveActive = liveMenu.active || !!$appStore.live;
-  $: liveOnMap = liveMap($appStore.live, liveMenu.route, $devicePosition.fix, $appStore.liveNow);
+  $: liveOnMap = liveMap($appStore.live, liveMenu.route, $appStore.liveNow);
 
   // About: same contract as MissionTV — App.svelte only knows whether it's
   // open; the component owns its chrome and dispatches `close`.
@@ -326,6 +325,8 @@
       <HexMenu
         locked={$appStore.submitting || $appStore.inFlight || !!$appStore.live || !!$appStore.liveStart}
         liveOpen={!!$appStore.live}
+        repick={$appStore.repick}
+        on:repicked={() => appStore.update((s) => ({ ...s, repick: false }))}
         rideDone={$appStore.live?.endReason === 'self_done' || $appStore.live?.endReason === 'partner_done'}
         on:tooltip={(e) => (tooltip = e.detail)}
         on:offerSubmit={handleOfferSubmit}
@@ -357,7 +358,6 @@
       <ProgressBar />
       <EntityLayer
         bind:this={entityLayer}
-        ownLabel={liveOnMap.ownLabel}
         {deepLink}
         on:delete={handleDeleteRequest}
         on:missionSubmit={handleMissionSubmit}

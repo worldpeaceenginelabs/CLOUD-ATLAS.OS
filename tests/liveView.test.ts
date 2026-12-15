@@ -5,7 +5,7 @@ import { airDistance, distanceLabel, liveMap, liveView } from '../src/live/liveV
 import type { LiveRecord } from '../src/orchestrator/appStore';
 import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
-import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, isDetailsComplete, vehicleIdsOf } from '../src/hexmenu/domains';
+import { DOMAINS, PICKUP_MAX_SHIFT_M, RIDE_CARGO_CATEGORIES, detailsFor, isDetailsComplete, vehicleIdsOf } from '../src/hexmenu/domains';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
 
@@ -151,11 +151,11 @@ test('matched: no position yet, then the position with its age from the validate
   const noTime = liveView(record({ status: 'matched', share: { partnerVehicle: null, own: null, partner: { lat: 1, lon: 2, at: 960 }, pill: null, partnerPill: null } }), 0)!;
   assert.equal(noTime.info, null);
 
-  // Pickup leads to where the rider is now, not to where he asked from.
+  // Pickup is the point the rider confirmed, wherever he stands now.
   const offer = { requestId: 'live-requester-1', content: { location: route, categoryId: 'person' } };
   const moved = liveView(record({ role: 'provider', status: 'matched', offer, share: { partnerVehicle: null, own: null, partner: { lat: 10.32, lon: 123.89, at: 986 }, pill: null, partnerPill: null } }), 1000)!;
   assert.equal(moved.info, 'Person · seen 14 s ago');
-  assert.match(moved.navigate[0].url, /search\/\?api=1&query=10\.32%2C123\.89$/);
+  assert.match(moved.navigate[0].url, new RegExp(`query=${route.from.latitude}%2C${route.from.longitude}$`));
 
 });
 
@@ -258,37 +258,48 @@ const selection = { from: route.from, to: route.to };
 const point = { location: { geometry: 'point', point: route.from }, vehicleIds: ['motorbike'] };
 const fix = { lat: 10.31, lon: 123.88 };
 
-test('map: the chosen route starts at the rider, keyed by the destination, before and during the ride', () => {
-  const chosen = liveMap(null, selection, fix, 0);
-  assert.deepEqual(chosen.route, { key: '10.33,123.9', from: { latitude: 10.31, longitude: 123.88 }, to: route.to });
-  assert.equal(chosen.ownLabel, 'PICKUP');
+test('map: the chosen route starts at the confirmed pickup, keyed by the destination, before and during the ride', () => {
+  const chosen = liveMap(null, selection, 0);
+  assert.deepEqual(chosen.route, { key: '10.33,123.9', from: route.from, to: route.to });
   assert.equal(chosen.partner, null);
-  assert.equal(liveMap(record({}), null, fix, 0).route?.key, chosen.route!.key, 'same route after the submit');
-  assert.equal(liveMap(record({ status: 'cancelled' }), selection, fix, 0).route?.key, chosen.route!.key);
-  assert.deepEqual(liveMap(record({}), null, null, 0).route?.from, route.from, 'without a fix: as requested');
-  assert.deepEqual(liveMap(null, null, fix, 0), { route: null, ownLabel: null, partner: null });
+  assert.deepEqual(liveMap(record({}), null, 0).route, chosen.route, 'same route after the submit');
+  assert.deepEqual(liveMap(record({ status: 'cancelled' }), selection, 0).route, chosen.route);
+  assert.deepEqual(liveMap(null, null, 0), { route: null, partner: null });
 });
 
-test('map: the driver sees the route of the request on screen with rings at its pickup', () => {
+test('map: the driver sees the route of the request on screen, the rider only once matched', () => {
   const offer = { requestId: 'live-requester-1', content: { location: route } };
-  const driver = (over: Partial<LiveRecord>) => liveMap(record({ role: 'provider', content: point, ...over }), null, fix, 0);
+  const driver = (over: Partial<LiveRecord>) => liveMap(record({ role: 'provider', content: point, ...over }), null, 0);
   assert.equal(driver({ offer }).route?.key, 'live-requester-1');
-  assert.deepEqual(driver({ offer }).partner, { ...route.from, label: 'PICKUP', stale: false });
-  assert.equal(driver({ offer }).ownLabel, null);
-  assert.deepEqual(driver({ offer: null }), { route: null, ownLabel: null, partner: null });
+  assert.deepEqual(driver({ offer }).route?.from, route.from);
+  assert.equal(driver({ offer }).partner, null, 'no rider on the map before the match');
+  assert.deepEqual(driver({ offer: null }), { route: null, partner: null });
 });
 
-test('map: from the match on the rings follow the other side, faded when old', () => {
+test('map: from the match on the rings follow the other side, faded when old; the pickup stays', () => {
   const offer = { requestId: 'live-requester-1', content: { location: route } };
   const there = { latitude: 10.3, longitude: 123.9 };
-  const driver = liveMap(record({ role: 'provider', content: point, offer, status: 'matched', share }), null, fix, 1000);
-  assert.deepEqual(driver.partner, { ...there, label: 'PICKUP', stale: false });
-  assert.deepEqual(driver.route?.from, there, 'the line starts at the rider');
+  const driver = liveMap(record({ role: 'provider', content: point, offer, status: 'matched', share }), null, 1000);
+  assert.deepEqual(driver.partner, { ...there, label: 'RIDER', stale: false });
+  assert.deepEqual(driver.route?.from, route.from, 'the line stays at the pickup');
 
-  const rider = (status: LiveRecord['status'], now: number) => liveMap(record({ status, share }), null, fix, now);
+  const rider = (status: LiveRecord['status'], now: number) => liveMap(record({ status, share }), null, now);
   assert.deepEqual(rider('matched', 1000).partner, { ...there, label: 'DRIVER', stale: false });
+  assert.deepEqual(rider('matched', 1000).route?.from, route.from, 'the line stays at the pickup');
   assert.equal(rider('matched', 2000).partner?.stale, true);
   assert.equal(rider('ended', 2000).partner?.stale, false);
+});
+
+test('the pickup may move up to 50 m from the GPS position, not further', () => {
+  const gps = { latitude: 10.3, longitude: 123.9 };
+  const metersPerDegree = airDistance(gps, { latitude: gps.latitude + 1, longitude: gps.longitude }) / 1;
+  const at = (meters: number) => ({ latitude: gps.latitude + meters / metersPerDegree, longitude: gps.longitude });
+  const allowed = (p: { latitude: number; longitude: number }) => airDistance(gps, p) <= PICKUP_MAX_SHIFT_M;
+  assert.equal(PICKUP_MAX_SHIFT_M, 50);
+  assert.equal(allowed(at(49)), true, 'inside');
+  assert.equal(allowed(at(51)), false, 'outside');
+  assert.equal(allowed(at(PICKUP_MAX_SHIFT_M - 0.01)), true, 'at the edge, just inside');
+  assert.equal(allowed(at(PICKUP_MAX_SHIFT_M + 0.01)), false, 'at the edge, just outside');
 });
 
 test('the driver must give a plate to offer rides; color and model are optional', () => {

@@ -190,6 +190,8 @@ export interface AppState {
   live: LiveRecord | null;
   /** A new ride on its way, or why it did not start; shown by the LiveView. Null otherwise. */
   liveStart: LiveStart | null;
+  /** True from a rider's "Search Again" until the menu has opened the route dialog again (new pickup, same drop). */
+  repick: boolean;
   /** The validated time (unix seconds) while a LIVE ride shows ages ("40 s ago"); 0 until it is known. Refreshed every few seconds by the Orchestrator. */
   liveNow: number;
   /** True once the start has looked for a stored LIVE session (and taken it up, if there was one). */
@@ -217,6 +219,7 @@ const initialState: AppState = {
   inFlight: false,
   live: null,
   liveStart: null,
+  repick: false,
   liveNow: 0,
   liveRestored: false,
   listings: {},

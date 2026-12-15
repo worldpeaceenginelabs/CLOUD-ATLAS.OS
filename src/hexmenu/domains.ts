@@ -464,6 +464,9 @@ export const RIDE_VEHICLES: CategoryOption[] = [
 ];
 export const RIDE_VEHICLE_BOTH: CategoryOption = { id: 'both', name: 'Both' };
 
+/** The rider may move the pickup this far (in meters) from where the GPS puts him. */
+export const PICKUP_MAX_SHIFT_M = 50;
+
 /** How a driver's vehicle is recognised: only the matched rider gets it (see LivePositionMessage). */
 export interface VehicleDetails {
   plate: string;

@@ -1,7 +1,7 @@
 <script lang="ts">
   // cesium/LiveLayer.svelte
   //
-  // What LIVE puts on the globe: the route with DROP, the rings of the other
+  // What LIVE puts on the globe: the route with PICKUP and DROP, the rings of the other
   // side, the camera on the route and the north-up lock. It only draws what it
   // is given (liveMap() in live/liveView.ts) and knows nothing about the Store,
   // the menu or the two sides of a ride. The own location rings are not its job.
@@ -21,8 +21,6 @@
 
   /** The camera is never closer to a route than this. */
   const MIN_HEIGHT_M = 3000;
-  /** The pickup follows the GPS; the line is redrawn only when it has moved this far. */
-  const REDRAW_AFTER_M = 15;
   /** The other side's rings, told apart from one's own at a glance. */
   const PARTNER_COLOR = '#22C55E';
 
@@ -52,10 +50,11 @@
       !drawn ||
       drawn.to.latitude !== to.latitude ||
       drawn.to.longitude !== to.longitude ||
-      routeApi.view(drawn.from, from).distance >= REDRAW_AFTER_M
+      drawn.from.latitude !== from.latitude ||
+      drawn.from.longitude !== from.longitude
     ) {
       removeRoute();
-      drawn = { handle: routeApi.preview(from, to, { startPoint: false, toLabel: 'DROP' }), from, to };
+      drawn = { handle: routeApi.preview(from, to, { fromLabel: 'PICKUP', toLabel: 'DROP' }), from, to };
     }
 
     const wanted = `${next.key}|${full}`;

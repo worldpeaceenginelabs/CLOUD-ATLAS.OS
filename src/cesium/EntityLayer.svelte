@@ -27,7 +27,7 @@
   // Orchestrator or Nostr itself.
   //
   // The device's own location rings are drawn here, from the start of the app on;
-  // they follow the GPS. `ownLabel` is the text under them.
+  // they follow the GPS.
   //
   // A click on the rings is not a record: it opens the
   // profile panel (profile/ProfilePanel.svelte), which this component hosts
@@ -59,9 +59,6 @@
 
   /** Set by App.svelte from the current URL (see its own header comment) — the resource (author + d-tag) this deep link should open, once it's known locally. */
   export let deepLink: DeepLink | null = null;
-
-  /** The text under the own location rings (a rider's LIVE route starts there: "PICKUP"). */
-  export let ownLabel: string | null = null;
 
   /** Hands the secret key (`nsec…`) to the profile panel on click — supplied by App.svelte, this component never touches the key store. */
   export let loadNsec: () => Promise<string>;
@@ -376,14 +373,14 @@
   let releasePosition: (() => void) | null = null;
   let startFlightDone = false;
 
-  function showOwnRings(fix: { lat: number; lon: number }, label: string | null) {
-    const state = { latitude: fix.lat, longitude: fix.lon, label, stale: false };
+  function showOwnRings(fix: { lat: number; lon: number }) {
+    const state = { latitude: fix.lat, longitude: fix.lon, label: null, stale: false };
     if (ownRings) ownRings.update(state);
     else ownRings = locationRings.show(state, { id: OWN_RINGS_ID });
   }
 
   // Without a new fix the rings stay where they were.
-  $: if (globeReady && $devicePosition.fix) showOwnRings($devicePosition.fix, ownLabel);
+  $: if (globeReady && $devicePosition.fix) showOwnRings($devicePosition.fix);
 
   const flyToPosition = (longitude: number, latitude: number, height = 10000000) =>
     camera.flyTo({ longitude, latitude, height }, { duration: 1.5 });

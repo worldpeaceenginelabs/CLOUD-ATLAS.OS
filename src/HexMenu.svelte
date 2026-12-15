@@ -340,12 +340,10 @@
     delete values.color;
     delete values.model;
 
-    // A live ride starts from the position as it is now.
+    // A live ride of a driver starts from the position as it is now; a rider's route keeps the pickup he confirmed.
     const here = livePosition ? devicePosition.latest() : null;
-    const place = here && selLocation
-      ? selLocation.geometry === 'route'
-        ? { ...selLocation, from: { latitude: here.lat, longitude: here.lon } }
-        : { geometry: 'point', point: { latitude: here.lat, longitude: here.lon } }
+    const place = here && selLocation && selLocation.geometry !== 'route'
+      ? { geometry: 'point', point: { latitude: here.lat, longitude: here.lon } }
       : selLocation;
 
     return {
@@ -515,12 +513,14 @@
   function onLocationConfirm(e) {
   selLocation = e.detail;
   locationModalOpen = false;
+  repickTo = null;
   // In LIVE the chosen route is drawn by cesium/LiveLayer.svelte; the picker's own point would lie on top of it.
   if (activeShortcut && e.detail.geometry === 'route') pick.clear();
   }
 
   function onLocationCancel() {
     locationModalOpen = false;
+    repickTo = null;
     selLocation = null;
   }
 
@@ -653,8 +653,6 @@
     const here = { latitude: positionFix.lat, longitude: positionFix.lon };
     if (locationSchema.geometry === 'point') {
       if (selLocation?.geometry !== 'point' || !samePlace(selLocation.point, here)) selLocation = { geometry: 'point', point: here };
-    } else if (selLocation?.geometry === 'route' && !samePlace(selLocation.from, here)) {
-      selLocation = { ...selLocation, from: here };
     }
   }
 
@@ -804,6 +802,16 @@
         ? { from: selLocation.from, to: selLocation.to }
         : null,
   });
+
+  /** The drop of the ride that is over, while the route dialog is open again for "Search Again"; null otherwise. */
+  let repickTo = null;
+  /** "Search Again" of a rider: once the ride is gone, the route dialog opens with the drop as it was and the pickup at the GPS position. */
+  export let repick = false;
+  $: if (repick && !locked) {
+    repickTo = selLocation?.geometry === 'route' ? selLocation.to : null;
+    locationModalOpen = true;
+    dispatch('repicked');
+  }
 
   /** Set while a submit is dealt with or a live ride is open. */
   export let locked = false;
@@ -1074,6 +1082,7 @@
   {#if locationModalOpen}
   <Location
   geometry={locationSchema?.geometry ?? 'point'}
+  initialTo={repickTo}
   on:confirm={onLocationConfirm}
   on:cancel={onLocationCancel}
 />

@@ -204,7 +204,7 @@
               ⚠️ If something feels unsafe, trust your instincts. Cancel the ride, then block the other person so you are not matched again, and look for a new match. No ride is worth a risk.
             </p>
             <p class="warning">
-              ⚠️ If you decide to go ahead anyway, for example because you cannot wait for another match, take precautions: keep a dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
+              ⚠️ If you decide to go ahead anyway, for example because you cannot wait for another match, take precautions: keep a dashcam-style recording app running for the whole ride and confirm each other's ID before you start. Meet exactly at the pickup point shown in the app, so your shared route matches the real meeting place.
             </p>
             <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
           </div>

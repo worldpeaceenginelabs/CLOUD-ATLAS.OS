@@ -6,8 +6,8 @@
 // every screen can be tested without an interface, and a new state of the
 // session is a new branch here and nowhere else.
 //
-// liveMap(record, selection, fix, now) does the same for the map: the route, the
-// label under the own location rings and the rings of the other side.
+// liveMap(record, selection, now) does the same for the map: the route and the
+// rings of the other side.
 
 import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
 import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
@@ -233,7 +233,7 @@ function matchView(record: LiveRecord, now: number): LiveView {
     const own = asRoute(record.content?.location);
     const share = record.share;
     const vehicle = share?.partnerVehicle;
-    const pickup = share?.partner && share.own ? airDistance(pointOf(share.partner), pointOf(share.own)) : null;
+    const pickup = share?.partner && own ? airDistance(pointOf(share.partner), own.from) : null;
     return {
       ...EMPTY,
       title: 'Driver Accepted!',
@@ -249,19 +249,17 @@ function matchView(record: LiveRecord, now: number): LiveView {
 
   const offered = asRoute(record.offer?.content?.location);
   const carrying = categoryLabel(record, record.offer?.content?.categoryId);
-  // Pickup leads to where the rider is now, which may not be where he asked from.
-  const rider = record.share?.partner;
-  const pickup = rider ? { latitude: rider.lat, longitude: rider.lon } : offered?.from;
+  // The pickup is the point the rider confirmed, wherever he is standing now.
   // The driver's last sent position; before the first one, where the ride started.
   const driverAt = record.share?.own ? pointOf(record.share.own) : record.location;
   return {
     ...EMPTY,
     title: 'Rider Matched!',
     info: [carrying, seen(record, now)].filter(Boolean).join(' · ') || null,
-    distances: offered ? distancesLine(driverAt && pickup ? airDistance(driverAt, pickup) : null, airDistance(offered.from, offered.to)) : null,
-    navigate: offered && pickup
+    distances: offered ? distancesLine(driverAt ? airDistance(driverAt, offered.from) : null, airDistance(offered.from, offered.to)) : null,
+    navigate: offered
       ? [
-          { label: 'Pickup', url: mapsUrl(pickup.latitude, pickup.longitude) },
+          { label: 'Pickup', url: mapsUrl(offered.from.latitude, offered.from.longitude) },
           { label: 'Drop', url: mapsUrl(offered.to.latitude, offered.to.longitude) },
         ]
       : [],
@@ -455,27 +453,24 @@ export interface LiveMapRoute {
 export interface LiveMapRings {
   longitude: number;
   latitude: number;
-  label: 'PICKUP' | 'DRIVER';
+  label: 'RIDER' | 'DRIVER';
   /** The position is old: drawn faded. */
   stale: boolean;
 }
 
 export interface LiveMap {
   route: LiveMapRoute | null;
-  /** The text under this device's own location rings. */
-  ownLabel: 'PICKUP' | null;
-  /** The rings of the other side: for a driver the rider (PICKUP), for a rider the driver. */
+  /** The rings of the other side: for a driver the rider, for a rider the driver; once they are matched. */
   partner: LiveMapRings | null;
 }
 
 /**
- * What the map shows of a ride. The route starts where the rider is.
- * `selection`: the route chosen in the menu. `fix`: the position of this device.
+ * What the map shows of a ride. The route starts at the pickup the rider confirmed.
+ * `selection`: the route chosen in the menu.
  */
 export function liveMap(
   record: LiveRecord | null,
   selection: { from: Point; to: Point } | null,
-  fix: { lat: number; lon: number } | null,
   now: number
 ): LiveMap {
   const driver = record?.role === 'provider';
@@ -496,21 +491,12 @@ export function liveMap(
 
   if (!driver) {
     const partner = other ? rings(at(other), 'DRIVER', stale) : null;
-    if (!planned) return { route: null, ownLabel: null, partner };
-    const own = fix ?? share?.own;
-    const route = {
-      key: `${planned.to.latitude},${planned.to.longitude}`,
-      from: own ? at(own) : planned.from,
-      to: planned.to,
-    };
-    return { route, ownLabel: 'PICKUP', partner };
+    return { route: planned && { key: `${planned.to.latitude},${planned.to.longitude}`, from: planned.from, to: planned.to }, partner };
   }
 
-  if (!planned) return { route: null, ownLabel: null, partner: null };
-  const from = other ? at(other) : planned.from;
+  if (!planned) return { route: null, partner: null };
   return {
-    route: { key: record!.offer!.requestId, from, to: planned.to },
-    ownLabel: null,
-    partner: rings(from, 'PICKUP', stale),
+    route: { key: record!.offer!.requestId, from: planned.from, to: planned.to },
+    partner: other ? rings(at(other), 'RIDER', stale) : null,
   };
 }

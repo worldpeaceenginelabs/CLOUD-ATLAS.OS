@@ -4,6 +4,7 @@
   import { autocomplete, reverse, formatShortAddress, type NominatimResult } from '../services/nominatimService';
   import CloseButton from '../shared/CloseButton.svelte';
   import { airDistance, distanceLabel } from '../live/liveView';
+  import { PICKUP_MAX_SHIFT_M } from './domains';
 
   /** Local to this component — not shared with or imported from cesium/api.ts. */
   type LocalCoords = { longitude: number; latitude: number };
@@ -29,6 +30,8 @@
   }
 
   export let geometry: 'point' | 'route' | 'area' = 'point';
+  /** A route that starts with its drop already chosen ("Search Again"): the dialog opens on the preview. */
+  export let initialTo: LocalCoords | null = null;
 
   const dispatch = createEventDispatcher<{
     confirm:
@@ -51,16 +54,23 @@
   let status: 'locating' | 'picking' | 'previewing' | 'error' = 'locating';
   let errorMessage = '';
 
-  let zoomRequired = false;
-  let zoomRequiredTimer: ReturnType<typeof setTimeout> | undefined;
+  let notice = '';
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showNotice(text: string): void {
+    notice = text;
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = ''), 3000);
+  }
 
   function requireZoom(): void {
-    zoomRequired = true;
-    if (zoomRequiredTimer) clearTimeout(zoomRequiredTimer);
-    zoomRequiredTimer = setTimeout(() => (zoomRequired = false), 3000);
+    showNotice('Zoom in closer to pick a precise location.');
   }
 
   let fromCoords: LocalCoords | null = null;
+  /** Where the GPS puts the rider: the middle of the circle the pickup may move in. */
+  let gpsCoords: LocalCoords | null = null;
+  let movingPickup = false;
   let toCoords: LocalCoords | null = null;
   let preview: RoutePreview | null = null;
   let areaBox: LocalBox | null = null;
@@ -89,8 +99,47 @@
     status = 'previewing';
   }
 
+  /** The route as the preview shows it: with the pickup marked, and the circle while the pickup is being moved. */
+  function showRoute(): void {
+    if (!fromCoords || !toCoords) return;
+    clearPreview();
+    preview = globe.route.preview(fromCoords, toCoords, {
+      fromLabel: 'PICKUP',
+      circle: movingPickup && gpsCoords ? { ...gpsCoords, radius: PICKUP_MAX_SHIFT_M } : undefined
+    });
+  }
+
+  function movePickup(coords: LocalCoords): void {
+    // The tap's own marker would lie on the pickup the route draws.
+    globe.pick.clear();
+    if (!gpsCoords || airDistance(gpsCoords, coords) > PICKUP_MAX_SHIFT_M) {
+      showNotice(`Pickup can only move up to ${PICKUP_MAX_SHIFT_M} m.`);
+      return;
+    }
+    fromCoords = coords;
+    fromAddress = '';
+    fromAddressLoading = false;
+    fromAddressRequestId++;
+    showRoute();
+  }
+
+  function startMovingPickup(): void {
+    movingPickup = true;
+    showRoute();
+  }
+
+  function usePickup(): void {
+    movingPickup = false;
+    showRoute();
+  }
+
   function handlePick(coords: LocalCoords | null): void {
     if (!coords) return;
+
+    if (movingPickup) {
+      movePickup(coords);
+      return;
+    }
 
     if (geometry === 'point') {
       fromCoords = coords;
@@ -109,8 +158,7 @@
     toAddress = '';
     toAddressLoading = false;
 
-    clearPreview();
-    preview = globe.route.preview(fromCoords, toCoords);
+    showRoute();
     status = 'previewing';
   }
 
@@ -155,7 +203,7 @@
 
   // Fill in the address for whichever point is shown but wasn't already
   // labeled by selectAddress() below (i.e. it came from a globe click).
-  $: if (status === 'previewing' && fromCoords && !fromAddress && !fromAddressLoading) {
+  $: if (status === 'previewing' && !movingPickup && fromCoords && !fromAddress && !fromAddressLoading) {
     loadAddress(fromCoords, 'from');
   }
   $: if (status === 'previewing' && geometry === 'route' && toCoords && !toAddress && !toAddressLoading) {
@@ -333,9 +381,16 @@
         releasePosition = deviceLocation.position.retain();
         const fix = await deviceLocation.position.waitForFix();
         fromCoords = { latitude: fix.lat, longitude: fix.lon };
+        gpsCoords = fromCoords;
       }
 
       status = 'picking';
+
+      if (geometry === 'route' && initialTo) {
+        toCoords = initialTo;
+        showRoute();
+        status = 'previewing';
+      }
 
       if (geometry === 'area') {
         globe.pick.area.enable(handleAreaSelect, undefined, requireZoom);
@@ -359,7 +414,7 @@
     clearPreview();
     globe.pick.disable();
     globe.pick.area.disable();
-    if (zoomRequiredTimer) clearTimeout(zoomRequiredTimer);
+    if (noticeTimer) clearTimeout(noticeTimer);
     if (debounceTimer) clearTimeout(debounceTimer);
   });
 </script>
@@ -435,7 +490,9 @@
         ? 'Location selected.'
         : geometry === 'area'
           ? 'Area selected.'
-          : 'Route selected.'}
+          : movingPickup
+            ? 'Place the pickup where you will actually wait.'
+            : 'Is this where you are standing? Check the pickup marker on the map.'}
     </p>
 
     {#if geometry !== 'area'}
@@ -474,7 +531,12 @@
 
   <div class="actions">
 
-    {#if status === 'previewing'}
+    {#if status === 'previewing' && movingPickup}
+      <button class="primary" on:click={usePickup}>
+        Use this pickup
+      </button>
+
+    {:else if status === 'previewing'}
       <button class="primary" on:click={confirm}>
         {geometry === 'point'
           ? 'Use this location'
@@ -484,6 +546,9 @@
       </button>
 
       {#if geometry === 'route'}
+        <button class="secondary" on:click={startMovingPickup}>
+          Move Pickup
+        </button>
         <button class="secondary" on:click={pickAgain}>
           Pick again
         </button>
@@ -504,9 +569,9 @@
 
 </div>
 
-{#if zoomRequired}
+{#if notice}
   <div class="zoom-required" use:portal>
-    Zoom in closer to pick a precise location.
+    {notice}
   </div>
 {/if}
 <style>

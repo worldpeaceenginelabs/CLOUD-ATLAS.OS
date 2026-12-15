@@ -25,12 +25,16 @@ const ROUTE_COLORS = {
 export interface RouteOptions {
   /** False: something else already marks the start, only the line and the end are drawn. */
   startPoint?: boolean;
+  /** A text under the start point. */
+  fromLabel?: string;
   /** A text under the end point. */
   toLabel?: string;
+  /** A circle on the ground around a point (the pickup may only move inside it); radius in meters. */
+  circle?: { longitude: number; latitude: number; radius: number };
 }
 
-/** A text under the end of the route; under, so that whatever stands on the point does not cover it. */
-function endLabel(text: string): Cesium.LabelGraphics.ConstructorOptions {
+/** A text under a point of the route; under, so that whatever stands on the point does not cover it. */
+function pointLabel(text: string): Cesium.LabelGraphics.ConstructorOptions {
   return {
     text,
     font: 'bold 13px sans-serif',
@@ -62,12 +66,12 @@ export interface RouteHandle {
   remove(): void;
 }
 
-/** Draw a temporary start marker, end marker, and connecting line between two coordinates. */
+/** Draw a temporary start marker, end marker, and connecting line between two coordinates (and a circle, if asked). */
 export function previewRoute(
   viewer: Cesium.Viewer,
   from: Coordinates,
   to: Coordinates,
-  { startPoint = true, toLabel }: RouteOptions = {}
+  { startPoint = true, fromLabel, toLabel, circle }: RouteOptions = {}
 ): RouteHandle {
   const startPosition = Cesium.Cartesian3.fromDegrees(from.longitude, from.latitude);
   const endPosition = Cesium.Cartesian3.fromDegrees(to.longitude, to.latitude);
@@ -75,6 +79,7 @@ export function previewRoute(
   const startEntity = startPoint
     ? viewer.entities.add({
         position: startPosition,
+        label: fromLabel ? pointLabel(fromLabel) : undefined,
         point: {
           pixelSize: 10,
           color: ROUTE_COLORS.pickup,
@@ -87,7 +92,7 @@ export function previewRoute(
 
   const endEntity = viewer.entities.add({
     position: endPosition,
-    label: toLabel ? endLabel(toLabel) : undefined,
+    label: toLabel ? pointLabel(toLabel) : undefined,
     point: {
       pixelSize: 10,
       color: ROUTE_COLORS.dropoff,
@@ -96,6 +101,18 @@ export function previewRoute(
       heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
     }
   });
+
+  const circleEntity = circle
+    ? viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(circle.longitude, circle.latitude),
+        ellipse: {
+          semiMajorAxis: circle.radius,
+          semiMinorAxis: circle.radius,
+          material: ROUTE_COLORS.line.withAlpha(0.18),
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+        }
+      })
+    : null;
 
   const lineEntity = viewer.entities.add({
     polyline: {
@@ -110,6 +127,7 @@ export function previewRoute(
     remove(): void {
       if (startEntity) viewer.entities.remove(startEntity);
       viewer.entities.remove(endEntity);
+      if (circleEntity) viewer.entities.remove(circleEntity);
       viewer.entities.remove(lineEntity);
     }
   };

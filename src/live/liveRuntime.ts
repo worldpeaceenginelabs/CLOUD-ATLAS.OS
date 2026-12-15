@@ -226,17 +226,16 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   /**
-   * The position is read when a ride starts, not when it was chosen in the
-   * menu: the rider's pickup and the driver's position. The destination stays.
-   * Null without a position.
+   * The driver's position is read when a ride starts, not when it was chosen in the
+   * menu. A rider's route stays as he confirmed it, but a ride needs a position
+   * either way. Null without a position.
    */
   function withCurrentPosition(content: Record<string, any>): Record<string, any> | null {
     const pos = devicePosition.latest();
     if (!pos) return null;
-    const here = { latitude: pos.lat, longitude: pos.lon };
-    const location =
-      content.location?.geometry === 'route' ? { ...content.location, from: here } : { geometry: 'point', point: here };
-    return { ...content, location };
+    // A rider's route keeps the pickup he confirmed; only a driver's point is the position as it is now.
+    if (content.location?.geometry === 'route') return content;
+    return { ...content, location: { geometry: 'point', point: { latitude: pos.lat, longitude: pos.lon } } };
   }
 
   /**
@@ -896,8 +895,8 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   /**
-   * "Search Again" / "Offer Again": a plain new session with the inputs of the ride on screen, or of the one that did
-   * not start, from the position as it is now.
+   * "Offer Again": a plain new session with the inputs of the ride on screen, or of the one that did not start, from
+   * the position as it is now. "Search Again": the ride goes, and the rider confirms his pickup and route again.
    */
   function again() {
     // One that is on its way is not asked for twice.
@@ -906,7 +905,10 @@ export function createLiveRuntime(host: LiveHost) {
     if (!s) {
       if (asked) void newRide(asked.role, asked.model, asked.content, null);
     } else if (s.status === 'expired' || s.status === 'ended') {
-      void newRide(s.role, s.model, s.content, s);
+      if (s.role === 'requester') {
+        dispatch(s.dTag, { type: 'dismiss' });
+        appStore.update((a) => ({ ...a, repick: true }));
+      } else void newRide(s.role, s.model, s.content, s);
     }
   }
 
