@@ -61,6 +61,7 @@ import { get } from 'svelte/store';
 import { appStore } from '../orchestrator/appStore';
 import { devicePosition } from '../cesium/location';
 import { readVehicleDetails } from '../hexmenu/domains';
+import { PICKUP_TOO_FAR, pickupAllowed } from './liveRoutePick';
 import { getNow, cachedNow } from '../orchestrator/TimeSync';
 import {
   type IngestItem,
@@ -227,15 +228,19 @@ export function createLiveRuntime(host: LiveHost) {
 
   /**
    * The driver's position is read when a ride starts, not when it was chosen in the
-   * menu. A rider's route stays as he confirmed it, but a ride needs a position
-   * either way. Null without a position.
+   * menu. A rider's route stays as he confirmed it, as long as he is still within reach of
+   * his pickup. `why`: what keeps the ride from starting.
    */
-  function withCurrentPosition(content: Record<string, any>): Record<string, any> | null {
+  function withCurrentPosition(content: Record<string, any>): { content: Record<string, any> } | { why: string } {
     const pos = devicePosition.latest();
-    if (!pos) return null;
-    // A rider's route keeps the pickup he confirmed; only a driver's point is the position as it is now.
-    if (content.location?.geometry === 'route') return content;
-    return { ...content, location: { geometry: 'point', point: { latitude: pos.lat, longitude: pos.lon } } };
+    if (!pos) {
+      const why = get(devicePosition).error ?? 'Your position could not be determined.';
+      devicePosition.retry();
+      return { why };
+    }
+    const here = { latitude: pos.lat, longitude: pos.lon };
+    if (content.location?.geometry !== 'route') return { content: { ...content, location: { geometry: 'point', point: here } } };
+    return pickupAllowed(here, content.location.from) ? { content } : { why: PICKUP_TOO_FAR };
   }
 
   /**
@@ -285,16 +290,12 @@ export function createLiveRuntime(host: LiveHost) {
     }
 
     const current = withCurrentPosition(content);
-    if (!current) {
-      const why = get(devicePosition).error ?? 'Your position could not be determined.';
-      devicePosition.retry();
-      return failed(why);
-    }
+    if ('why' in current) return failed(current.why);
 
     if (over) dispatch(over.dTag, { type: 'dismiss' });
     // Nobody who has been blocked is met in a new ride.
     await applyBlocks();
-    if (!wanted() || !startLiveSession(role, model, current)) return false;
+    if (!wanted() || !startLiveSession(role, model, current.content)) return false;
     dropStart();
     // What waits for an earlier ride's partner goes out meanwhile: the new ride does not wait for it.
     void flushLiveOrders();

@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { airDistance, distanceLabel, liveMap, liveView } from '../src/live/liveView';
 import type { LiveRecord } from '../src/orchestrator/appStore';
 import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
+import { PICKUP_MAX_SHIFT_M, canOpenLocation, nextRouteStep, pickupAllowed } from '../src/live/liveRoutePick';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
-import { DOMAINS, PICKUP_MAX_SHIFT_M, RIDE_CARGO_CATEGORIES, detailsFor, isDetailsComplete, vehicleIdsOf } from '../src/hexmenu/domains';
+import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, isDetailsComplete, vehicleIdsOf } from '../src/hexmenu/domains';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
 
@@ -290,16 +291,37 @@ test('map: from the match on the rings follow the other side, faded when old; th
   assert.equal(rider('ended', 2000).partner?.stale, false);
 });
 
-test('the pickup may move up to 50 m from the GPS position, not further', () => {
-  const gps = { latitude: 10.3, longitude: 123.9 };
-  const metersPerDegree = airDistance(gps, { latitude: gps.latitude + 1, longitude: gps.longitude }) / 1;
-  const at = (meters: number) => ({ latitude: gps.latitude + meters / metersPerDegree, longitude: gps.longitude });
-  const allowed = (p: { latitude: number; longitude: number }) => airDistance(gps, p) <= PICKUP_MAX_SHIFT_M;
+test('a pickup is valid up to 50 m from the live position, not further', () => {
+  const live = { latitude: 10.3, longitude: 123.9 };
+  const metersPerDegree = airDistance(live, { latitude: live.latitude + 1, longitude: live.longitude });
+  const at = (meters: number) => ({ latitude: live.latitude + meters / metersPerDegree, longitude: live.longitude });
   assert.equal(PICKUP_MAX_SHIFT_M, 50);
-  assert.equal(allowed(at(49)), true, 'inside');
-  assert.equal(allowed(at(51)), false, 'outside');
-  assert.equal(allowed(at(PICKUP_MAX_SHIFT_M - 0.01)), true, 'at the edge, just inside');
-  assert.equal(allowed(at(PICKUP_MAX_SHIFT_M + 0.01)), false, 'at the edge, just outside');
+  assert.equal(pickupAllowed(live, live), true, 'on the live position');
+  assert.equal(pickupAllowed(live, at(49)), true, 'inside');
+  assert.equal(pickupAllowed(live, at(PICKUP_MAX_SHIFT_M - 0.01)), true, 'at the edge, just inside');
+  assert.equal(pickupAllowed(live, at(PICKUP_MAX_SHIFT_M + 0.01)), false, 'at the edge, just outside');
+  assert.equal(pickupAllowed(live, at(500)), false, 'the rider walked on');
+});
+
+test('route steps: pickup, then drop, then preview; a drop that is there skips its step', () => {
+  assert.equal(nextRouteStep('pickup', 'pickupUsed', false), 'picking');
+  assert.equal(nextRouteStep('pickup', 'pickupUsed', true), 'previewing');
+  assert.equal(nextRouteStep('picking', 'dropPicked', true), 'previewing');
+  assert.equal(nextRouteStep('previewing', 'dropPicked', true), 'previewing', 'a tap in the preview picks the drop again');
+  assert.equal(nextRouteStep('previewing', 'movePickup', true), 'pickup');
+  assert.equal(nextRouteStep('picking', 'movePickup', false), 'pickup');
+  assert.equal(nextRouteStep('previewing', 'moveDrop', false), 'picking');
+  assert.equal(nextRouteStep('pickup', 'dropPicked', true), 'pickup', 'no drop while the pickup is placed');
+  assert.equal(nextRouteStep('pickup', 'moveDrop', false), 'pickup');
+  assert.equal(nextRouteStep('previewing', 'pickupUsed', true), 'previewing');
+});
+
+test('the Location hex: opens, looks for the position again, or does nothing for a driver', () => {
+  assert.equal(canOpenLocation(false, false, false), 'open', 'no LIVE: always');
+  assert.equal(canOpenLocation(true, true, false), 'open');
+  assert.equal(canOpenLocation(true, false, false), 'retry');
+  assert.equal(canOpenLocation(true, false, true), 'retry');
+  assert.equal(canOpenLocation(true, true, true), 'none', 'a driver has nothing to pick');
 });
 
 test('the driver must give a plate to offer rides; color and model are optional', () => {

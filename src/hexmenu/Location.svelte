@@ -4,7 +4,7 @@
   import { autocomplete, reverse, formatShortAddress, type NominatimResult } from '../services/nominatimService';
   import CloseButton from '../shared/CloseButton.svelte';
   import { airDistance, distanceLabel } from '../live/liveView';
-  import { PICKUP_MAX_SHIFT_M } from './domains';
+  import { PICKUP_MAX_SHIFT_M, PICKUP_TOO_FAR, nextRouteStep, pickupAllowed, type RouteStep } from '../live/liveRoutePick';
 
   /** Local to this component — not shared with or imported from cesium/api.ts. */
   type LocalCoords = { longitude: number; latitude: number };
@@ -30,7 +30,8 @@
   }
 
   export let geometry: 'point' | 'route' | 'area' = 'point';
-  /** A route with its drop already chosen: after the pickup the dialog goes straight to the preview. */
+  /** A route as it was last confirmed: the dialog starts with its pickup, and with its drop it goes from the pickup straight to the preview. */
+  export let initialFrom: LocalCoords | null = null;
   export let initialTo: LocalCoords | null = null;
 
   const dispatch = createEventDispatcher<{
@@ -51,7 +52,7 @@
     cancel: void;
   }>();
 
-  let status: 'locating' | 'picking' | 'previewing' | 'error' = 'locating';
+  let status: RouteStep = 'locating';
   let errorMessage = '';
 
   let notice = '';
@@ -70,13 +71,13 @@
   const PICKUP_QUESTION = 'Is this where you are standing? Check the pickup marker on the map.';
 
   /** How high the camera stands over the rider while he places the pickup (meters). */
-  const PICKUP_VIEW_HEIGHT_M = 300;
+  const PICKUP_VIEW_HEIGHT_M = 100;
+  /** The flight takes as long as that of the My location button. */
+  const PICKUP_FLIGHT_S = 1.5;
 
   let fromCoords: LocalCoords | null = null;
   /** Where the GPS puts the rider: the middle of the circle the pickup may move in. */
   let gpsCoords: LocalCoords | null = null;
-  /** The pickup is being placed: the first step of a route, and "Move Pickup" in the preview. */
-  let movingPickup = false;
   let toCoords: LocalCoords | null = null;
   let preview: RoutePreview | null = null;
   let areaBox: LocalBox | null = null;
@@ -111,15 +112,15 @@
     clearPreview();
     preview = globe.route.preview(fromCoords, toCoords, {
       fromLabel: 'PICKUP',
-      circle: movingPickup && gpsCoords ? { ...gpsCoords, radius: PICKUP_MAX_SHIFT_M } : undefined
+      circle: status === 'pickup' && gpsCoords ? { ...gpsCoords, radius: PICKUP_MAX_SHIFT_M } : undefined
     });
   }
 
   function movePickup(coords: LocalCoords): void {
     // The tap's own marker would lie on the pickup the route draws.
     globe.pick.clear();
-    if (!gpsCoords || airDistance(gpsCoords, coords) > PICKUP_MAX_SHIFT_M) {
-      showNotice(`Pickup can only move up to ${PICKUP_MAX_SHIFT_M} m.`);
+    if (!gpsCoords || !pickupAllowed(gpsCoords, coords)) {
+      showNotice(PICKUP_TOO_FAR);
       return;
     }
     fromCoords = coords;
@@ -129,29 +130,33 @@
     showRoute();
   }
 
-  /** The camera over the rider, close enough to place the pickup and see the circle. */
-  function flyToPickup(): void {
-    if (!gpsCoords) return;
-    void globe.camera.flyTo({ ...gpsCoords, height: PICKUP_VIEW_HEIGHT_M });
-  }
-
-  function startMovingPickup(): void {
-    movingPickup = true;
-    flyToPickup();
+  /**
+   * The pickup step: the position is read afresh, the camera goes over the rider and the circle shows where the pickup
+   * may be. The pickup is the one the dialog has, or the rider's position the first time.
+   */
+  async function placePickup(): Promise<void> {
+    const fix = deviceLocation.position.latest() ?? (await deviceLocation.position.waitForFix());
+    gpsCoords = { latitude: fix.lat, longitude: fix.lon };
+    fromCoords = fromCoords ?? gpsCoords;
+    status = nextRouteStep(status, 'movePickup', !!toCoords);
+    void globe.camera.flyTo({ ...gpsCoords, height: PICKUP_VIEW_HEIGHT_M }, { duration: PICKUP_FLIGHT_S });
     showRoute();
   }
 
   /** The pickup is settled: on to the drop, or back to the preview if there already is one. */
   function usePickup(): void {
-    movingPickup = false;
+    if (!gpsCoords || !fromCoords || !pickupAllowed(gpsCoords, fromCoords)) {
+      showNotice(PICKUP_TOO_FAR);
+      return;
+    }
+    status = nextRouteStep(status, 'pickupUsed', !!toCoords);
     showRoute();
-    status = toCoords ? 'previewing' : 'picking';
   }
 
   function handlePick(coords: LocalCoords | null): void {
     if (!coords) return;
 
-    if (movingPickup) {
+    if (status === 'pickup') {
       movePickup(coords);
       return;
     }
@@ -173,18 +178,18 @@
     toAddress = '';
     toAddressLoading = false;
 
+    status = nextRouteStep(status, 'dropPicked', true);
     showRoute();
-    status = 'previewing';
   }
 
-  function pickAgain(): void {
+  function moveDrop(): void {
     toCoords = null;
     toAddress = '';
     toAddressLoading = false;
     globe.pick.clear();
+    status = nextRouteStep(status, 'moveDrop', false);
     // Only the pickup stays on the globe.
     showRoute();
-    status = 'picking';
   }
 
   let fromAddressRequestId = 0;
@@ -219,7 +224,7 @@
 
   // Fill in the address for whichever point is shown but wasn't already
   // labeled by selectAddress() below (i.e. it came from a globe click).
-  $: if (status === 'previewing' && !movingPickup && fromCoords && !fromAddress && !fromAddressLoading) {
+  $: if (status === 'previewing' && fromCoords && !fromAddress && !fromAddressLoading) {
     loadAddress(fromCoords, 'from');
   }
   $: if (status === 'previewing' && geometry === 'route' && toCoords && !toAddress && !toAddressLoading) {
@@ -395,17 +400,12 @@
     try {
       if (geometry === 'route') {
         releasePosition = deviceLocation.position.retain();
-        const fix = await deviceLocation.position.waitForFix();
-        fromCoords = { latitude: fix.lat, longitude: fix.lon };
-        gpsCoords = fromCoords;
-      }
-
-      status = 'picking';
-
-      // A route starts with the pickup.
-      if (geometry === 'route') {
+        fromCoords = initialFrom;
         toCoords = initialTo;
-        startMovingPickup();
+        // A route starts with the pickup.
+        await placePickup();
+      } else {
+        status = 'picking';
       }
 
       if (geometry === 'area') {
@@ -447,18 +447,19 @@
   {:else if status === 'error'}
     <p class="error">{errorMessage}</p>
 
+  {:else if status === 'pickup'}
+    <p class="hint">{PICKUP_QUESTION}</p>
+
   {:else if status === 'picking'}
     <p class="hint">
       {geometry === 'point'
         ? 'Select a location on the globe or search for an address.'
         : geometry === 'area'
           ? 'Drag to select an area on the globe.'
-          : movingPickup
-            ? PICKUP_QUESTION
-            : 'Select the destination point on the globe or search for an address.'}
+          : 'Select the destination point on the globe or search for an address.'}
     </p>
 
-    {#if geometry !== 'area' && !movingPickup}
+    {#if geometry !== 'area'}
       <div class="search-wrapper">
         <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
@@ -508,9 +509,7 @@
         ? 'Location selected.'
         : geometry === 'area'
           ? 'Area selected.'
-          : movingPickup
-            ? PICKUP_QUESTION
-            : 'Route selected.'}
+          : 'Route selected.'}
     </p>
 
     {#if geometry !== 'area'}
@@ -549,7 +548,7 @@
 
   <div class="actions">
 
-    {#if movingPickup}
+    {#if status === 'pickup'}
       <button class="primary" on:click={usePickup}>
         Use this pickup
       </button>
@@ -564,10 +563,10 @@
       </button>
 
       {#if geometry === 'route'}
-        <button class="secondary" on:click={startMovingPickup}>
+        <button class="secondary" on:click={placePickup}>
           Move Pickup
         </button>
-        <button class="secondary" on:click={pickAgain}>
+        <button class="secondary" on:click={moveDrop}>
           Move Drop
         </button>
       {/if}

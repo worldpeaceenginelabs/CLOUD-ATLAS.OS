@@ -14,6 +14,7 @@
     type LocationValue,
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
+  import { canOpenLocation } from './live/liveRoutePick';
   import {
     BASE_COL, BASE_ROW, BASE_R, MIN_COLS_VISIBLE, MIN_ROWS_VISIBLE,
     hexCenter, hexPath, computeNeededBox, computeBgHexes, wrapLabel,
@@ -340,12 +341,6 @@
     delete values.color;
     delete values.model;
 
-    // A live ride of a driver starts from the position as it is now; a rider's route keeps the pickup he confirmed.
-    const here = livePosition ? devicePosition.latest() : null;
-    const place = here && selLocation && selLocation.geometry !== 'route'
-      ? { geometry: 'point', point: { latitude: here.lat, longitude: here.lon } }
-      : selLocation;
-
     return {
       tags: [
         ['domain', selDomain],
@@ -358,7 +353,7 @@
         // definition — but every listing states it explicitly.
         ...(inPersonOnlyModel ? { interactionMode: 'in_person' } : {}),
         ...values,
-        location: place,
+        location: selLocation,
       }),
     };
   }
@@ -451,13 +446,8 @@
     if (id === 'anypay') { anypayModalOpen = true; return; }
     if (id === 'details') { detailsModalOpen = true; return; }
     if (id === 'location') {
-    if (livePosition) {
-      // No position, no location step: a tap after an outage looks again. The driver has nothing to pick.
-      if (!positionOk) { devicePosition.retry(); return; }
-      if (locationSchema?.source === 'device') return;
-    }
-    locationModalOpen = true;
-    return;
+      openLocation();
+      return;
     }
     if (ACTIONS.some(a => a.submitNodeId === id)) {
       // Hand off via the existing buildPayload()/submitEvent mechanism.
@@ -510,6 +500,13 @@
     // closes it themselves via the X button
   }
 
+  /** THE ONE WAY to the route dialog: a tap on the Location hex, and "Search Again". */
+  function openLocation() {
+    const how = canOpenLocation(livePosition, positionOk, locationSchema?.source === 'device');
+    if (how === 'retry') devicePosition.retry();
+    else if (how === 'open') locationModalOpen = true;
+  }
+
   function onLocationConfirm(e) {
   selLocation = e.detail;
   locationModalOpen = false;
@@ -519,7 +516,8 @@
 
   function onLocationCancel() {
     locationModalOpen = false;
-      selLocation = null;
+    // A route stays as it was last confirmed; the dialog only worked on a draft of it.
+    if (selLocation?.geometry !== 'route') selLocation = null;
   }
 
   // ─── DERIVED NODE ROWS ───
@@ -804,7 +802,7 @@
   /** "Search Again" of a rider: once the ride is gone, the route dialog opens with the drop as it was and the pickup at the GPS position. */
   export let repick = false;
   $: if (repick && !locked) {
-    locationModalOpen = true;
+    openLocation();
     dispatch('repicked');
   }
 
@@ -1077,6 +1075,7 @@
   {#if locationModalOpen}
   <Location
   geometry={locationSchema?.geometry ?? 'point'}
+  initialFrom={selLocation?.geometry === 'route' ? selLocation.from : null}
   initialTo={selLocation?.geometry === 'route' ? selLocation.to : null}
   on:confirm={onLocationConfirm}
   on:cancel={onLocationCancel}
