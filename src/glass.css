@@ -24,7 +24,7 @@
  * Abstand zu allen vier Bildschirmrändern: --modal-gap (plus Safe-Area).
  */
 :root {
-  --modal-gap: 12px;
+  --modal-gap: 10px;
   --modal-max-height: calc(
     100dvh - 2 * var(--modal-gap) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
   );
