@@ -1,0 +1,63 @@
+<script lang="ts">
+  // shared/ModalHeader.svelte
+  // -----------------------------------------------------------------------
+  // Kopfleiste jedes Fensters: Titel in der Mitte, Schließen-Knopf rechts.
+  // Darunter folgt der scrollende Inhalt — die Leiste selbst bleibt stehen.
+  // Ohne `onClose` zeigt sie nur den Titel.
+  // -----------------------------------------------------------------------
+  import CloseButton from './CloseButton.svelte';
+
+  export let title: string;
+  export let onClose: (() => void) | undefined = undefined;
+</script>
+
+<div class="modal-header">
+  <span class="side" />
+  <h2 class="title">{title}</h2>
+  <span class="side end">
+    {#if onClose}
+      <CloseButton position="relative" top="0" right="0" {onClose} />
+    {/if}
+  </span>
+</div>
+
+<style>
+  /* Wie das Etikett einer Akte: dunkleres Glas, unten eine Trennlinie. */
+  .modal-header {
+    position: relative;
+    z-index: 1;
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 0.5em;
+    padding: 0.55em 0.9em;
+    background: rgba(0, 0, 0, 0.28);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.25);
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+
+  .title {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+
+  .side {
+    display: flex;
+    align-items: center;
+    min-height: 22px;
+  }
+
+  .side.end {
+    justify-content: flex-end;
+  }
+</style>

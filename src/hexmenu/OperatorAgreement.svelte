@@ -2,16 +2,16 @@
   // hexmenu/OperatorAgreement.svelte
   // -----------------------------------------------------------------------
   // One-time operator agreement, shown the first time the person clicks a
-  // gated hex (LIVE / OFFER). Owns its own chrome (.panel + CloseButton),
+  // gated hex (LIVE / OFFER). Owns its own chrome (.modal-panel + ModalHeader),
   // same pattern Omnipedia.svelte, SwarmGovernance.svelte and
   // Mission1.svelte each use independently — HexMenu just decides whether
   // to mount it and reacts to its events:
   //   accept — checkbox ticked and the accept button pressed
-  //   close  — dismissed via the CloseButton (= not accepted)
+  //   close  — dismissed via the header's close button (= not accepted)
   // -----------------------------------------------------------------------
 
   import { createEventDispatcher } from 'svelte';
-  import CloseButton from '../shared/CloseButton.svelte';
+  import ModalHeader from '../shared/ModalHeader.svelte';
 
   const dispatch = createEventDispatcher();
 
@@ -27,8 +27,8 @@
   }
 </script>
 
-<div class="panel">
-  <CloseButton onClose={close} />
+<div class="modal-panel">
+  <ModalHeader title="Operator Agreement" onClose={close} />
 
   <div class="scroll">
     <main>
@@ -69,58 +69,16 @@
 </div>
 
 <style>
-  .panel {
-    position: fixed;
-    top: 50%;
-    left: 4vw;
-    transform: translateY(-50%);
 
-    width: min(640px, 44vw);
-    max-height: 88vh;
-    box-sizing: border-box;
 
-    /* Column: only .scroll scrolls, the CloseButton stays put. */
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-
-    background: var(--accent-stripe), var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
-
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
-
-    z-index: 9999;
-  }
-
-  @media (max-width: 700px) {
-    .panel {
-    position: fixed;
-    inset: 0;
-
-    width: 100%;
-    height: 100dvh;
-    max-height: none;
-
-    transform: none;
-
-    border-radius: var(--glass-radius);
-
-    overflow: hidden;
-    box-sizing: border-box;
-    }
-  }
-
-  /* Only this area scrolls — the CloseButton (child of .panel) stays put. */
+  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
   .scroll {
     flex: 1 1 auto;
     min-height: 0; /* required, otherwise a flex child cannot scroll */
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 2.5rem 1.5rem 1.5rem;
+    padding: 1.25rem 1.5rem 1.5rem;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -145,7 +103,7 @@
     text-decoration: none;
   }
 
-  /* No padding of its own anymore — .panel provides the frame. */
+  /* No padding of its own anymore — .modal-panel provides the frame. */
   .textbox {
     line-height: 1.65;
     color: rgba(255, 255, 255, 0.85);

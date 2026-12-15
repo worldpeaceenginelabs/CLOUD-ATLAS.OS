@@ -18,7 +18,7 @@
   import { LIMITS } from '../orchestrator/SharedValidationRules';
   import type { ListingRecord, MissionRecord } from '../orchestrator/appStore';
   import { formatExpiry } from '../shared/formatExpiry';
-  import CloseButton from '../shared/CloseButton.svelte';
+  import ModalHeader from '../shared/ModalHeader.svelte';
 
   // Snapshot of the validated time, taken when the panel opens.
   let now: number | null = null;
@@ -121,8 +121,7 @@
 <div class="overlay" role="dialog" aria-label={strings.profile.heading}>
   <div class="column">
     <div class="header">
-      <CloseButton position="absolute" top="0" right="0" onClose={() => dispatch('close')} />
-      <h2 class="heading">{strings.profile.heading}</h2>
+      <ModalHeader title={strings.profile.heading} onClose={() => dispatch('close')} />
     </div>
 
     <div class="stack">
@@ -262,14 +261,22 @@
     position: relative;
     display: flex;
     flex-direction: column;
+    gap: 0.6rem;
     width: min(520px, 100%);
     max-height: 100%;
     pointer-events: auto;
   }
 
+  /* The header is a glass card of its own above the three cards. */
   .header {
-    position: relative;
     flex: none;
+    overflow: hidden;
+    background: var(--accent-stripe), var(--glass-bg);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border: var(--glass-border);
+    border-radius: var(--glass-radius);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
   }
 
   /* Three separate cards, one below the other; only this part scrolls. */
@@ -283,13 +290,6 @@
     overscroll-behavior: contain;
   }
 
-  .heading {
-    margin: 0;
-    padding: 0.2rem 3rem 0.6rem; /* symmetric, so the text stays centred next to the close button */
-    text-align: center;
-    font-size: 1.2em;
-    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
-  }
 
   .block {
     box-sizing: border-box;

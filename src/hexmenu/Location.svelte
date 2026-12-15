@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-  import CloseButton from '../shared/CloseButton.svelte';
+  import ModalHeader from '../shared/ModalHeader.svelte';
   import { createLocation, type Draft, type LocalBox, type LocalCoords, type PickupRule } from './Location';
 
   /**
@@ -70,84 +70,82 @@
   onDestroy(() => location.stop());
 </script>
 
-<div class="modal" use:portal role="dialog" aria-modal="true" aria-label="Location">
+<div class="modal-panel" use:portal role="dialog" aria-modal="true" aria-label="Location">
+  <ModalHeader title={$view.title} onClose={() => location.press('back')} />
 
-  <CloseButton onClose={() => location.press('back')} />
+  <div class="scroll">
+    <p class={$view.error ? 'error' : 'hint'}>{$view.text}</p>
 
-  <h2>{$view.title}</h2>
+    {#if $view.search}
+      {@const search = $view.search}
+      <div class="search-wrapper">
+        <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input
+          bind:this={searchInput}
+          class="search-input"
+          type="text"
+          placeholder="Search an address or place..."
+          value={search.query}
+          on:input={(e) => location.setQuery(e.currentTarget.value)}
+          on:keydown={(e) => location.searchKey(e)}
+          on:focus={() => location.searchFocus()}
+          on:blur={() => location.searchBlur()}
+          autocomplete="off"
+        />
+        {#if search.loading}
+          <div class="search-spinner"></div>
+        {/if}
 
-  <p class={$view.error ? 'error' : 'hint'}>{$view.text}</p>
-
-  {#if $view.search}
-    {@const search = $view.search}
-    <div class="search-wrapper">
-      <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-      </svg>
-      <input
-        bind:this={searchInput}
-        class="search-input"
-        type="text"
-        placeholder="Search an address or place..."
-        value={search.query}
-        on:input={(e) => location.setQuery(e.currentTarget.value)}
-        on:keydown={(e) => location.searchKey(e)}
-        on:focus={() => location.searchFocus()}
-        on:blur={() => location.searchBlur()}
-        autocomplete="off"
-      />
-      {#if search.loading}
-        <div class="search-spinner"></div>
-      {/if}
-
-      {#if search.open}
-        <ul class="suggestions-list suggestions-down">
-          {#each search.suggestions as suggestion, i}
-            <li>
-              <button
-                class="suggestion-item"
-                class:highlighted={i === search.selected}
-                on:mousedown|preventDefault={() => location.chooseSuggestion(i)}
-              >
-                <svg class="suggestion-pin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>
-                </svg>
-                <span class="suggestion-text">{suggestion}</span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {:else if search.noResults}
-        <div class="no-results suggestions-down">No results found</div>
-      {/if}
-    </div>
-  {/if}
-
-  {#each $view.cards as card}
-    <div class="selectcard">
-      <div class="selected-header">
-        <span class="selected-label">{card.label}</span>
+        {#if search.open}
+          <ul class="suggestions-list suggestions-down">
+            {#each search.suggestions as suggestion, i}
+              <li>
+                <button
+                  class="suggestion-item"
+                  class:highlighted={i === search.selected}
+                  on:mousedown|preventDefault={() => location.chooseSuggestion(i)}
+                >
+                  <svg class="suggestion-pin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>
+                  </svg>
+                  <span class="suggestion-text">{suggestion}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {:else if search.noResults}
+          <div class="no-results suggestions-down">No results found</div>
+        {/if}
       </div>
-      <p class="coords-display">{card.coords}</p>
-      {#if card.loading}
-        <span class="address-loading">Looking up address...</span>
-      {:else if card.address}
-        <p class="address-display">{card.address}</p>
-      {/if}
-    </div>
-  {/each}
-  {#if $view.distance}
-    <p class="address-display">{$view.distance}</p>
-  {/if}
+    {/if}
 
-  <div class="actions">
-    {#each $view.buttons as button}
-      <button class={button.primary ? 'primary' : 'secondary'} on:click={() => location.press(button.id)}>
-        {button.label}
-      </button>
+    {#each $view.cards as card}
+      <div class="selectcard">
+        <div class="selected-header">
+          <span class="selected-label">{card.label}</span>
+        </div>
+        <p class="coords-display">{card.coords}</p>
+        {#if card.loading}
+          <span class="address-loading">Looking up address...</span>
+        {:else if card.address}
+          <p class="address-display">{card.address}</p>
+        {/if}
+      </div>
     {/each}
-  </div>
+    {#if $view.distance}
+      <p class="address-display">{$view.distance}</p>
+    {/if}
 
+    <div class="actions">
+      {#each $view.buttons as button}
+        <button class={button.primary ? 'primary' : 'secondary'} on:click={() => location.press(button.id)}>
+          {button.label}
+        </button>
+      {/each}
+    </div>
+  </div>
 </div>
 
 {#if $view.notice}
@@ -156,40 +154,36 @@
   </div>
 {/if}
 <style>
-  .modal {
-    position: fixed;
+  /* Sits in the middle of the left half (top half on narrow screens) — the
+     half the globe does not cover. Glass and the rest come from .modal-panel. */
+  .modal-panel {
     top: 50%;
     left: 25%;
     transform: translate(-50%, -50%);
     z-index: 999;
-    background: var(--accent-stripe), var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
-
-    padding: 28px 24px 24px;
     width: min(360px, 44vw);
-    box-sizing: border-box;
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
   @media (max-width: 700px) {
-    .modal {
+    .modal-panel {
       top: 25%;
       left: 50%;
-      transform: translate(-50%, -50%);
-      width: min(360px, 92vw);
+      width: min(360px, var(--modal-max-width));
+      max-height: calc(50dvh - 2 * var(--modal-gap) - env(safe-area-inset-top, 0px));
     }
   }
 
-  h2 {
-    margin: 0 0 6px;
-    color: #fff;
-    font-size: 1em;
-    letter-spacing: 1.5px;
-    text-align: center;
+  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
+  .scroll {
+    flex: 1 1 auto;
+    min-height: 0; /* required, otherwise a flex child cannot scroll */
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding: 18px 24px 24px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
 
   .hint {

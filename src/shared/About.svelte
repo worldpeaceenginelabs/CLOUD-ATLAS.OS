@@ -2,13 +2,13 @@
   // shared/About.svelte
   // -----------------------------------------------------------------------
   // Static "about" page, opened from App.svelte's bottom-left ⓘ button. Owns
-  // its own chrome (.panel + CloseButton), same pattern Mission1.svelte,
+  // its own chrome (.modal-panel + ModalHeader), same pattern Mission1.svelte,
   // SwarmGovernance.svelte and Omnipedia.svelte each use independently —
   // App.svelte just decides whether to mount it and reacts to `close`.
   // -----------------------------------------------------------------------
 
   import { createEventDispatcher } from 'svelte';
-  import CloseButton from './CloseButton.svelte';
+  import ModalHeader from './ModalHeader.svelte';
 
   const dispatch = createEventDispatcher();
 
@@ -24,8 +24,8 @@
   }
 </script>
 
-<div class="panel">
-  <CloseButton onClose={close} />
+<div class="modal-panel">
+  <ModalHeader title="About" onClose={close} />
 
   <!-- Nur dieser Bereich scrollt; die Linkleiste unten bleibt stehen. -->
   <div class="scroll">
@@ -222,52 +222,11 @@
 </div>
 
 <style>
-  .panel {
-    position: fixed;
-    top: 50%;
-    left: 4vw;
-    transform: translateY(-50%);
-
-    width: min(640px, 44vw);
-    max-height: 88vh;
-    box-sizing: border-box;
-
-    /* Karte = Spalte: scrollender Inhalt + feste Linkleiste unten */
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-
-    background: var(--accent-stripe), var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
-
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
-
+  .modal-panel {
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-
-    z-index: 9999;
   }
 
-  @media (max-width: 700px) {
-    .panel {
-    position: fixed;
-    inset: 0;
-
-    width: 100%;
-    height: 100dvh;
-    max-height: none;
-
-    transform: none;
-
-    border-radius: var(--glass-radius);
-
-    overflow: hidden;
-    box-sizing: border-box;
-    }
-  }
 
   /* Scrollbereich: nimmt den Platz über der Linkleiste ein */
   .scroll {
@@ -276,7 +235,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 2.5rem 1.5rem 1rem;
+    padding: 1.25rem 1.5rem 1rem;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 215, 0, 0.35) transparent;
   }
@@ -290,7 +249,7 @@
     border-radius: 3px;
   }
 
-  /* No padding of its own — .panel provides the frame. */
+  /* No padding of its own — .modal-panel provides the frame. */
   .textbox {
     line-height: 1.65;
     color: rgba(255, 255, 255, 0.85);

@@ -3,7 +3,7 @@
   // -----------------------------------------------------------------------
   // The single, universal "show what I clicked on" panel for every entity
   // type (Listing, Mission) selected from the Cesium globe. Owns its
-  // own chrome (backdrop, panel, position, CloseButton) entirely — it is
+  // own chrome (backdrop, panel, position, header) entirely — it is
   // the only place a globe-selected entity gets shown, so there's no
   // sibling component competing for the same job (see
   // missions/SwarmGovernance.svelte's header comment: that component is
@@ -63,7 +63,7 @@
   import { pick } from './api';
   import Location from '../hexmenu/Location.svelte';
   import Marketing from '../shared/Marketing.svelte';
-  import CloseButton from '../shared/CloseButton.svelte';
+  import ModalHeader from '../shared/ModalHeader.svelte';
   import { formatExpiry } from '../shared/formatExpiry';
   import TimeModal from '../shared/TimeModal.svelte';
   import { getNow } from '../orchestrator/TimeSync';
@@ -416,13 +416,8 @@
     <div class="backdrop" on:click={() => canCloseOnBackdrop && close()} />
   {/if}
 
-  <div class="panel" class:picker-open={locationPickerOpen} role="dialog" aria-modal="true">
-    <div class="panel-header">
-      <span class="kind-badge" class:mission={record.kind === 'mission'}>
-        {record.kind === 'mission' ? 'MISSION' : 'LISTING'}
-      </span>
-      <CloseButton onClose={close} position="relative" top="0" right="0" />
-    </div>
+  <div class="modal-panel" class:picker-open={locationPickerOpen} role="dialog" aria-modal="true">
+    <ModalHeader title={record.kind === 'mission' ? 'Mission' : 'Listing'} onClose={close} />
 
     <div class="scroll">
       {#if record.kind === 'mission' && editing}
@@ -644,32 +639,10 @@
     background: rgba(0, 0, 0, 0.35);
   }
 
-  .panel {
-      position: fixed;
-      top: 50%;
-      left: 4vw;
-      transform: translateY(-50%);
-
-      width: min(640px, 44vw);
-      max-height: 88vh;
-      box-sizing: border-box;
-
-      /* Column: header stays put, only .scroll scrolls. */
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-
-      background: var(--accent-stripe), var(--glass-bg);
-      backdrop-filter: var(--glass-blur);
-      -webkit-backdrop-filter: var(--glass-blur);
-      border: var(--glass-border);
-      border-radius: var(--glass-radius);
-
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
-
+  /* Position, size and glass come from the global .modal-panel. */
+  .modal-panel {
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-
     z-index: 41;
   }
 
@@ -680,27 +653,18 @@
    * either way, and Location.svelte's own DOM lives in document.body
    * via its portal action so this never hides it too.
    */
-  .panel.picker-open {
+  .modal-panel.picker-open {
     visibility: hidden;
   }
 
-  /* Pinned: kind badge + CloseButton never scroll away. */
-  .panel-header {
-    flex: 0 0 auto;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 2.5rem 1.5rem 0.75em;
-  }
-
-  /* Only this area scrolls — the CloseButton (child of .panel) stays put. */
+  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
   .scroll {
     flex: 1 1 auto;
     min-height: 0; /* required, otherwise a flex child cannot scroll */
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 0 1.5rem 1.5rem;
+    padding: 1rem 1.5rem 1.5rem;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -712,19 +676,6 @@
   .scroll::-webkit-scrollbar-thumb {
     background: rgba(255, 255, 255, 0.28);
     border-radius: 3px;
-  }
-
-  .kind-badge {
-    font-size: 0.7em;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    padding: 0.25em 0.6em;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
-    color: #8fb0ff;
-  }
-  .kind-badge.mission {
-    color: #cbb6f0;
   }
 
   .title {
@@ -1012,7 +963,7 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .panel {
+    .modal-panel {
       animation: slide-in 0.18s ease-out;
     }
   }
@@ -1027,36 +978,30 @@
     }
   }
 
-  /* Mobile/narrow viewports: center the panel instead of anchoring it to
-     the right edge, and keep it within the viewport either way. The
-     entrance animation gets its own mobile variant too, since it
-     otherwise re-applies the desktop transform (translateY only, no
-     horizontal centering) and would jump on first appearance. */
+  /* Mobile/narrow viewports: the panel sits in the top half of the screen,
+     centred, with the usual gap to the top and the sides. */
   @media (max-width: 700px) {
-    .panel {
-        top: 0;
-        left: 5px;
-        transform: none;
-
-        width: 100%;
-        max-height: 50vh;
-
-        box-sizing: border-box;
+    .modal-panel {
+      top: calc(var(--modal-gap) + env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      width: var(--modal-max-width);
+      max-height: calc(50dvh - var(--modal-gap) - env(safe-area-inset-top, 0px));
     }
   }
   @media (max-width: 700px) and (prefers-reduced-motion: no-preference) {
-    .panel {
+    .modal-panel {
       animation: slide-in-mobile 0.18s ease-out;
     }
   }
   @keyframes slide-in-mobile {
     from {
       opacity: 0;
-      transform: translate(-50%, -50%) scale(0.96);
+      transform: translateX(-50%) scale(0.96);
     }
     to {
       opacity: 1;
-      transform: translate(-50%, -50%) scale(1);
+      transform: translateX(-50%) scale(1);
     }
   }
 </style>

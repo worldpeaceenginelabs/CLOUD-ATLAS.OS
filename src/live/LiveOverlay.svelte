@@ -21,6 +21,7 @@
   import { createEventDispatcher, onDestroy } from 'svelte';
   import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
   import { liveView } from './liveView';
+  import ModalHeader from '../shared/ModalHeader.svelte';
 
   /** Null while a ride from the menu has not started yet. */
   export let record: LiveRecord | null;
@@ -121,6 +122,9 @@
 
 {#if view}
   <div class="live-overlay" class:matched={matchScreen} transition:slide={{ duration: 250 }}>
+    <ModalHeader title="Live" />
+
+    <div class="live-body">
     {#if view.title}
       <div class="title-row">
         <h3 class="title">{view.title}</h3>
@@ -259,6 +263,7 @@
         </div>
       {/if}
     {/if}
+    </div>
   </div>
 
   {#if guideFor}
@@ -302,8 +307,8 @@
     bottom: 5.5em;
     transform: translateX(-50%);
     z-index: 30;
-    width: min(22em, calc(100vw - 2em));
-    padding: 1.1em 1.3em;
+    width: min(22em, var(--modal-max-width));
+    max-height: calc(100dvh - 5.5em - var(--modal-gap) - env(safe-area-inset-top, 0px));
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
     -webkit-backdrop-filter: var(--glass-blur);
@@ -313,17 +318,30 @@
     font: 0.85em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
     text-align: center;
+
+    /* Column: the header stays put, only .live-body scrolls. */
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
+  .live-body {
+    flex: 1 1 auto;
+    min-height: 0; /* required, otherwise a flex child cannot scroll */
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1.1em 1.3em;
+  }
+
+  /* On a phone the card takes the half that is not the map. */
   @media (max-width: 700px) {
     .live-overlay {
-      top: 5px;
+      top: calc(var(--modal-gap) + env(safe-area-inset-top, 0px));
       bottom: auto;
-      left: 5px;
-      transform: none;
-
-      width: calc(100vw - 10px);
+      left: 50%;
+      width: var(--modal-max-width);
       max-width: none;
+      max-height: calc(50dvh - var(--modal-gap) - env(safe-area-inset-top, 0px));
       box-sizing: border-box;
     }
   }
@@ -555,18 +573,19 @@
   /* The match screen: big targets, one column of blocks with equal gaps. It
      has to fit the half of a phone that is not the map. */
   .live-overlay.matched {
+    /* Dark glass: the blur of the rest of the app, but dark enough to read in sunlight. */
+    background: rgba(14, 18, 25, 0.85);
+    border-radius: 22px;
+  }
+
+  .matched .live-body {
     display: flex;
     flex-direction: column;
     gap: 10px;
     padding: 14px 14px 12px;
-    /* Dark glass: the blur of the rest of the app, but dark enough to read in sunlight. */
-    background: rgba(14, 18, 25, 0.85);
-    border-radius: 22px;
-    max-height: calc(50dvh - 10px);
-    overflow-y: auto;
   }
 
-  .matched > * {
+  .matched .live-body > * {
     flex-shrink: 0;
   }
 

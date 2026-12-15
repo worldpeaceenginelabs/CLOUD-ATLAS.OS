@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher } from 'svelte';
-  import CloseButton from '../shared/CloseButton.svelte';
+  import ModalHeader from '../shared/ModalHeader.svelte';
 
   export let options = [];     // [{ id, label }] — always all 5, in fixed order
   export let available = [];   // ids that are enabled for the current domain/model
@@ -20,21 +20,23 @@
 
 <div class="backdrop" on:click={onBackdrop}>
   <div class="modal" role="dialog" aria-modal="true" aria-label="AnyPay">
-    <CloseButton onClose={() => dispatch('close')} />
-    <h2>ANYPAY</h2>
-    <p class="hint">Select any that apply, then close with ✕.</p>
-    <div class="options">
-      {#each options as opt}
-        <button
-          class="option"
-          class:selected={selected.includes(opt.id)}
-          class:disabled={!available.includes(opt.id)}
-          disabled={!available.includes(opt.id)}
-          on:click={() => pick(opt.id)}
-        >
-          {opt.label}
-        </button>
-      {/each}
+    <ModalHeader title="Anypay" onClose={() => dispatch('close')} />
+
+    <div class="scroll">
+      <p class="hint">Select any that apply, then close with ✕.</p>
+      <div class="options">
+        {#each options as opt}
+          <button
+            class="option"
+            class:selected={selected.includes(opt.id)}
+            class:disabled={!available.includes(opt.id)}
+            disabled={!available.includes(opt.id)}
+            on:click={() => pick(opt.id)}
+          >
+            {opt.label}
+          </button>
+        {/each}
+      </div>
     </div>
   </div>
 </div>
@@ -57,18 +59,27 @@
     -webkit-backdrop-filter: var(--glass-blur);
     border: var(--glass-border);
     border-radius: var(--glass-radius);
-    padding: 28px 24px 24px;
-    width: min(340px, calc(100vw - 40px));
+    width: min(340px, var(--modal-max-width));
+    max-height: var(--modal-max-height);
+
+    /* Column: only .scroll scrolls, the header stays put. */
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
-  h2 {
-    margin: 0 0 6px;
-    color: #fff;
-    font-size: 1em;
-    letter-spacing: 1.5px;
-    text-align: center;
+  /* Only this area scrolls — the ModalHeader (child of .modal) stays put. */
+  .scroll {
+    flex: 1 1 auto;
+    min-height: 0; /* required, otherwise a flex child cannot scroll */
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding: 18px 24px 24px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
 
   .hint {

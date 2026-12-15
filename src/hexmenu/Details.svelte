@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher } from 'svelte';
-  import CloseButton from '../shared/CloseButton.svelte';
+  import ModalHeader from '../shared/ModalHeader.svelte';
   import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS, VEHICLE_DETAIL_MAX } from './domains';
   import { supportedTimeZones, deviceTimeZone, zonedFromLocalDateTime } from '../orchestrator/SharedValidationRules';
   import TimeModal from '../shared/TimeModal.svelte';
@@ -71,14 +71,12 @@
 
 <div class="backdrop" on:click={onBackdrop}>
   <div class="modal" role="dialog" aria-modal="true" aria-label="Details">
-    <CloseButton onClose={() => dispatch('close')} />
+    <ModalHeader title="Details" onClose={() => dispatch('close')} />
 
     <div class="scroll">
       {#if !schema}
-        <h2>DETAILS</h2>
         <p class="hint">No fields defined for this model yet.</p>
       {:else}
-        <h2>DETAILS</h2>
         <p class="hint">Fill in what applies, then close with ✕.</p>
 
         {#if schema.interactionMode}
@@ -240,7 +238,6 @@
     align-items: center;
     justify-content: center;
     z-index: 999;
-    padding: 24px 0;
   }
 
   .modal {
@@ -250,10 +247,10 @@
     -webkit-backdrop-filter: var(--glass-blur);
     border: var(--glass-border);
     border-radius: var(--glass-radius);
-    width: min(360px, calc(100vw - 40px));
-    max-height: calc(100vh - 48px);
+    width: min(360px, var(--modal-max-width));
+    max-height: var(--modal-max-height);
 
-    /* Column: only .scroll scrolls, the CloseButton stays put. */
+    /* Column: only .scroll scrolls, the header stays put. */
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -261,14 +258,14 @@
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
-  /* Only this area scrolls — the CloseButton (child of .panel) stays put. */
+  /* Only this area scrolls — the ModalHeader (child of .modal) stays put. */
   .scroll {
     flex: 1 1 auto;
     min-height: 0; /* required, otherwise a flex child cannot scroll */
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 28px 24px 24px;
+    padding: 18px 24px 24px;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -282,13 +279,6 @@
     border-radius: 3px;
   }
 
-  h2 {
-    margin: 0 0 6px;
-    color: #fff;
-    font-size: 1em;
-    letter-spacing: 1.5px;
-    text-align: center;
-  }
 
   .hint {
     margin: 0 0 18px;

@@ -11,7 +11,7 @@
   // deliberately (no model, action, title, or payload data).
   // -----------------------------------------------------------------------
   import { createEventDispatcher } from 'svelte';
-  import CloseButton from './CloseButton.svelte';
+  import ModalHeader from './ModalHeader.svelte';
 
   export let domain: string;
   export let author: string;
@@ -61,24 +61,22 @@
 <svelte:window on:keydown={onKeydown} />
 
 <div class="backdrop" on:click={close} />
-<div class="panel" role="dialog" aria-modal="true">
-  <CloseButton onClose={close} />
+<div class="modal-panel" role="dialog" aria-modal="true">
+  <ModalHeader title="Share" onClose={close} />
 
-  <div class="panel-header">
-    <span class="kind-badge">Share</span>
-  </div>
+  <div class="scroll">
+    <p class="lead">Share this listing with a direct link:</p>
 
-  <p class="lead">Share this listing with a direct link:</p>
+    <div class="link-row">
+      <input class="link-input" type="text" readonly value={shareUrl} on:click={(e) => e.currentTarget.select()} />
+      <button class="copy-btn" on:click={copyLink}>{copied ? 'Copied!' : 'Copy'}</button>
+    </div>
 
-  <div class="link-row">
-    <input class="link-input" type="text" readonly value={shareUrl} on:click={(e) => e.currentTarget.select()} />
-    <button class="copy-btn" on:click={copyLink}>{copied ? 'Copied!' : 'Copy'}</button>
-  </div>
-
-  <div class="share-row">
-    {#each shareLinks as { name, href }}
-      <a class="share-btn" {href} target="_blank" rel="noopener noreferrer">{name}</a>
-    {/each}
+    <div class="share-row">
+      {#each shareLinks as { name, href }}
+        <a class="share-btn" {href} target="_blank" rel="noopener noreferrer">{name}</a>
+      {/each}
+    </div>
   </div>
 </div>
 
@@ -90,39 +88,23 @@
     background: rgba(0, 0, 0, 0.35);
   }
 
-  .panel {
-    position: fixed;
-    top: 50%;
+  /* Position and glass come from the global .modal-panel; this one is centred. */
+  .modal-panel {
     left: 50%;
     transform: translate(-50%, -50%);
     z-index: 51;
-    width: min(380px, calc(100vw - 4em));
-    padding: 1.5em;
-    background: var(--accent-stripe), var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+    width: min(380px, var(--modal-max-width));
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
-  .panel-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 0.75em;
-  }
-
-  .kind-badge {
-    font-size: 0.7em;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    padding: 0.25em 0.6em;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
-    color: #8fb0ff;
+  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
+  .scroll {
+    flex: 1 1 auto;
+    min-height: 0; /* required, otherwise a flex child cannot scroll */
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1.2em 1.5em 1.5em;
   }
 
   .lead {

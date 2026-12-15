@@ -14,7 +14,7 @@
   import { describeLocalTime } from '../orchestrator/SharedValidationRules';
   import { getNow } from '../orchestrator/TimeSync';
   import { formatRelative } from './formatExpiry';
-  import CloseButton from './CloseButton.svelte';
+  import ModalHeader from './ModalHeader.svelte';
 
   /** A local time with its offset, e.g. `2027-01-15T18:00:00+01:00`. */
   export let value: string;
@@ -42,27 +42,29 @@
 
 <div class="backdrop" on:click|self={() => dispatch('close')} role="presentation">
   <div class="modal" role="dialog" aria-label="Event time">
-    <CloseButton position="absolute" top="8px" right="8px" onClose={() => dispatch('close')} />
+    <ModalHeader title="Time" onClose={() => dispatch('close')} />
 
-    {#if valid && local}
-      <div class="row">
-        <span class="label">Local time of the event</span>
-        <span class="value">{local.date} {local.time} ({local.utc})</span>
-      </div>
-      <div class="row">
-        <span class="label">UTC</span>
-        <span class="value">{utcText}</span>
-      </div>
-      <div class="row">
-        <span class="label">Your local time</span>
-        <span class="value">{yoursText}</span>
-      </div>
-      {#if relative}
-        <div class="relative">{relative}</div>
+    <div class="scroll">
+      {#if valid && local}
+        <div class="row">
+          <span class="label">Local time of the event</span>
+          <span class="value">{local.date} {local.time} ({local.utc})</span>
+        </div>
+        <div class="row">
+          <span class="label">UTC</span>
+          <span class="value">{utcText}</span>
+        </div>
+        <div class="row">
+          <span class="label">Your local time</span>
+          <span class="value">{yoursText}</span>
+        </div>
+        {#if relative}
+          <div class="relative">{relative}</div>
+        {/if}
+      {:else}
+        <div class="row"><span class="value">This time cannot be shown.</span></div>
       {/if}
-    {:else}
-      <div class="row"><span class="value">This time cannot be shown.</span></div>
-    {/if}
+    </div>
   </div>
 </div>
 
@@ -80,16 +82,29 @@
   .modal {
     position: relative;
     min-width: 260px;
-    max-width: 90vw;
-    padding: 28px 22px 20px;
+    max-width: var(--modal-max-width);
+    max-height: var(--modal-max-height);
     border-radius: 14px;
     background: rgba(20, 24, 32, 0.92);
     color: #fff;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+    text-align: center;
+
+    /* Column: only .scroll scrolls, the header stays put. */
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .scroll {
+    flex: 1 1 auto;
+    min-height: 0; /* required, otherwise a flex child cannot scroll */
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 18px 22px 20px;
     display: flex;
     flex-direction: column;
     gap: 14px;
-    text-align: center;
   }
 
   .row {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, createEventDispatcher } from 'svelte';
-  import CloseButton from '../shared/CloseButton.svelte';
+  import ModalHeader from '../shared/ModalHeader.svelte';
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION1_STEPS } from '../onboarding/missionSteps';
   import { getNow } from '../orchestrator/TimeSync';
@@ -200,22 +200,21 @@
     }
   }
 
-  // Own chrome now (see .panel below and the template) — previously
+  // Own chrome now (see .modal-panel below and the template) — previously
   // HexMenu mounted this inside its own shared .mission-modal-content
-  // with its own CloseButton. Same pattern as SwarmGovernance.svelte and
+  // with its own ModalHeader. Same pattern as SwarmGovernance.svelte and
   // Omnipedia.svelte now use independently.
   function close() {
     dispatch('close');
   }
 </script>
 
-<div class="panel">
-  <CloseButton onClose={close} />
+<div class="modal-panel">
+  <ModalHeader title={missionTitleMain} onClose={close} />
 
   <div class="mission-frame">
     <div class="mission-content">
 
-      <h2>{missionTitleMain}</h2>
       <h3>{missionTitleSub}</h3>
 
       <p class="mission-share-label">SHARE THIS ON 3 DIFFERENT DAYS</p>
@@ -286,54 +285,13 @@
 {/if}
 
 <style>
-  .panel {
-    position: fixed;
-    top: 50%;
-    left: 4vw;
-    transform: translateY(-50%);
-
-    width: min(640px, 44vw);
-    max-height: 88vh;
-    box-sizing: border-box;
-
-    /* Column: only .scroll scrolls, the CloseButton stays put. */
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-
-    background: var(--accent-stripe), var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
-
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
-
+  .modal-panel {
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-
-    z-index: 9999;
   }
 
-  @media (max-width: 700px) {
-    .panel {
-    position: fixed;
-    inset: 0;
 
-    width: 100%;
-    height: 100dvh;
-    max-height: none;
-
-    transform: none;
-
-    border-radius: var(--glass-radius);
-
-    overflow: hidden;
-    box-sizing: border-box;
-    }
-  }
-
-  /* .mission-frame is the scroll area. Only this scrolls — the CloseButton (child of .panel) stays put. */
+  /* .mission-frame is the scroll area. Only this scrolls — the ModalHeader (child of .modal-panel) stays put. */
   .mission-frame {
     flex: 1 1 auto;
     width: 100%;
@@ -342,7 +300,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 2.5rem 1.5rem 1.5rem;
+    padding: 1.25rem 1.5rem 1.5rem;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -361,7 +319,6 @@
     box-sizing: border-box;
   }
 
-  h2,
   h3 {
     margin: 0;
   }

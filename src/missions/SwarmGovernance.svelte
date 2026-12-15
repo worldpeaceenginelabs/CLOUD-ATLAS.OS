@@ -6,8 +6,8 @@
   // Viewing/editing an *existing* mission is EntityDetails.svelte's job
   // now (see cesium/EntityDetails.svelte's Mission Edit section) — this
   // component no longer has a `record` prop, no read-only/owner mode, no
-  // Marketing/Delete. It renders its own chrome (`.panel`, own
-  // CloseButton) — same pattern EntityDetails.svelte uses for itself,
+  // Marketing/Delete. It renders its own chrome (`.modal-panel`, own
+  // ModalHeader) — same pattern EntityDetails.svelte uses for itself,
   // and Mission1.svelte/Omnipedia.svelte each do independently too.
   // HexMenu just decides *whether* to mount it (missionModal===2) and
   // reacts to its `submit`/`close` events; it owns none of this
@@ -33,7 +33,7 @@
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import { pick } from '../cesium/api';
   import Location from '../hexmenu/Location.svelte';
-  import CloseButton from '../shared/CloseButton.svelte';
+  import ModalHeader from '../shared/ModalHeader.svelte';
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION2_STEPS } from '../onboarding/missionSteps';
   import type { MissionLocation } from '../orchestrator/appStore';
@@ -157,7 +157,7 @@
     locationPickerOpen = true;
   }
 
-  // Own CloseButton now (previously HexMenu's, on .mission-modal-content)
+  // Own ModalHeader now (previously HexMenu's, on .mission-modal-content)
   // — just needs to signal the parent to unmount this component.
   // onDestroy below already handles the actual cleanup that follows.
   function close() {
@@ -165,7 +165,7 @@
   }
 
   // Covers this component being closed/destroyed *without* submitting
-  // (via the CloseButton above, or however the parent ends up unmounting
+  // (via the ModalHeader above, or however the parent ends up unmounting
   // it) while a location was already confirmed — handleSubmit's
   // clearPickerPreview() only runs on the submit path, so this is the
   // other place a confirmed marker/rectangle needs to be wiped. If
@@ -203,12 +203,11 @@
   }
 </script>
 
-<div class="panel" class:picker-open={locationPickerOpen}>
-  <CloseButton onClose={close} />
+<div class="modal-panel" class:picker-open={locationPickerOpen}>
+  <ModalHeader title="Swarm Governance" onClose={close} />
 
   <div class="scroll">
     <form class="mf" on:submit|preventDefault={handleSubmit}>
-      <h2 class="mf-heading">Swarm Governance</h2>
 
       <label class="mf-label" for="mf-title">Title</label>
       <input
@@ -317,33 +316,9 @@
 {/if}
 
 <style>
-  .panel {
-    position: fixed;
-    top: 50%;
-    left: 4vw;
-    transform: translateY(-50%);
-
-    width: min(640px, 44vw);
-    max-height: 88vh;
-    box-sizing: border-box;
-
-    /* Column: only .scroll scrolls, the CloseButton stays put. */
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-
-    background: var(--accent-stripe), var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
-
-    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
-
+  .modal-panel {
     color: #eee;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-
-    z-index: 9999;
   }
 
   /*
@@ -353,36 +328,19 @@
    * regardless either way. Location.svelte's own DOM lives in
    * document.body via its portal action, so this never hides it too.
    */
-  .panel.picker-open {
+  .modal-panel.picker-open {
     visibility: hidden;
   }
 
-  @media (max-width: 700px) {
-    .panel {
-        position: fixed;
-        inset: 0;
 
-        width: 100%;
-        height: 100dvh;
-        max-height: none;
-
-        transform: none;
-
-        border-radius: var(--glass-radius);
-
-        overflow: hidden;
-        box-sizing: border-box;
-    }
-  }
-
-  /* Only this area scrolls — the CloseButton (child of .panel) stays put. */
+  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
   .scroll {
     flex: 1 1 auto;
     min-height: 0; /* required, otherwise a flex child cannot scroll */
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 2.5rem 1.5rem 1.5rem;
+    padding: 1.25rem 1.5rem 1.5rem;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -404,13 +362,6 @@
     font-family: inherit;
   }
 
-  .mf-heading {
-    margin: 0 0 0.75rem;
-    font-size: 1.1rem;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: #fff;
-  }
 
   .mf-label {
     margin-top: 0.75rem;

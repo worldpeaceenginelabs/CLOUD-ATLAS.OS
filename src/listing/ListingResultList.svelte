@@ -22,7 +22,7 @@
   import type { ListingViewState } from '../orchestrator/appStore';
   import { INTERACTION_MODE_LABELS } from '../hexmenu/domains';
   import { formatExpiry } from '../shared/formatExpiry';
-  import CloseButton from '../shared/CloseButton.svelte';
+  import ModalHeader from '../shared/ModalHeader.svelte';
 
   export let view: ListingViewState;
 
@@ -64,16 +64,14 @@
 </script>
 
 <div class="list" role="region" aria-label="Search results">
-  <div class="head">
-    <div class="titles">
-      <span class="area">{view.areaLabel}</span>
+  <ModalHeader title="Results" onClose={() => dispatch('close')} />
 
-      {#if view.updatedAt !== null && now !== null}
-        <span class="updated">Updated {ago(view.updatedAt, now * 1000)}</span>
-      {/if}
-    </div>
+  <div class="info">
+    <span class="area">{view.areaLabel}</span>
 
-    <CloseButton position="relative" top="0" right="0" onClose={() => dispatch('close')} />
+    {#if view.updatedAt !== null && now !== null}
+      <span class="updated">Updated {ago(view.updatedAt, now * 1000)}</span>
+    {/if}
   </div>
 
   <div class="rows">
@@ -146,7 +144,6 @@
     display: flex;
     flex-direction: column;
     gap: 0.6em;
-    padding: 0.9em;
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
     -webkit-backdrop-filter: var(--glass-blur);
@@ -168,22 +165,15 @@
     }
   }
 
-  /* Header: normal flow — title block left, close button right. Nothing is
-     absolutely positioned, so a long area name wraps instead of running
-     into the rows below. */
-  .head {
+  /* Area name and age of the results, right under the header. A long area
+     name wraps instead of running into the rows below. */
+  .info {
     flex: 0 0 auto;
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.75em;
-  }
-
-  .titles {
     min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 0.1em;
+    padding: 0.7em 0.9em 0;
   }
 
   .area {
@@ -205,6 +195,7 @@
     gap: 0.5em;
     overscroll-behavior: contain;
     scrollbar-width: thin;
+    padding: 0 0.9em 0.9em;
   }
 
   /* Rows never shrink (that is what made them overlap); the container
@@ -279,6 +270,7 @@
 
   .foot {
     flex: 0 0 auto;
+    padding: 0 0.9em 0.9em;
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
