@@ -41,9 +41,10 @@ function isCoordinate(v: unknown): v is { latitude: number; longitude: number } 
 
 function advanceQueue(state: DriverState): LiveStep {
   const [next, ...rest] = state.candidateQueue;
+  // A request that comes onto the screen is a new one for the driver, even if it waited in the line.
   return {
     state: { ...state, currentOffer: next ?? null, candidateQueue: rest },
-    actions: [{ type: 'syncStore' }],
+    actions: next ? [{ type: 'syncStore' }, { type: 'vibrate' }] : [{ type: 'syncStore' }],
   };
 }
 
@@ -97,7 +98,7 @@ function confirmMatch(state: DriverState, now: number): LiveStep {
   };
   return {
     state: startSharing(matched, now),
-    actions: [{ type: 'publishClaim', purpose: 'confirm' }, { type: 'syncStore' }],
+    actions: [{ type: 'publishClaim', purpose: 'confirm' }, { type: 'syncStore' }, { type: 'vibrate' }],
   };
 }
 
@@ -144,14 +145,14 @@ function onRequest(state: DriverState, input: ClaimInput, body: any, now: number
 
   // A heartbeat of a request that is known already only moves its end on.
   if (s.currentOffer?.pubkey === input.pubkey) {
-    return { state: { ...s, currentOffer: candidate }, actions: s.currentOffer.requestId === input.requestId ? [] : [{ type: 'syncStore' }] };
+    return { state: { ...s, currentOffer: candidate }, actions: s.currentOffer.requestId === input.requestId ? [] : [{ type: 'syncStore' }, { type: 'vibrate' }] };
   }
   if (s.candidateQueue.some((c) => c.pubkey === input.pubkey)) {
     return { state: { ...s, candidateQueue: s.candidateQueue.map((c) => (c.pubkey === input.pubkey ? candidate : c)) }, actions: [] };
   }
 
   if (s.currentOffer) return { state: { ...s, candidateQueue: [...s.candidateQueue, candidate] }, actions: [] };
-  return { state: { ...s, currentOffer: candidate }, actions: [{ type: 'syncStore' }] };
+  return { state: { ...s, currentOffer: candidate }, actions: [{ type: 'syncStore' }, { type: 'vibrate' }] };
 }
 
 function onCounterpartClaim(state: DriverState, input: ClaimInput, now: number): LiveStep {

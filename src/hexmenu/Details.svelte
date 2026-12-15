@@ -1,7 +1,7 @@
 <script>
   import { createEventDispatcher } from 'svelte';
   import CloseButton from '../shared/CloseButton.svelte';
-  import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS } from './domains';
+  import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS, VEHICLE_DETAIL_MAX } from './domains';
   import { supportedTimeZones, deviceTimeZone, zonedFromLocalDateTime } from '../orchestrator/SharedValidationRules';
   import TimeModal from '../shared/TimeModal.svelte';
 
@@ -140,6 +140,36 @@
           </div>
           {#if schema.vehicle.remember}
             <p class="subtle">We remember your choice for next time.</p>
+          {/if}
+          {#if schema.vehicle.identify && values.vehicle}
+            <label class="field-label" for="details-plate">Plate *</label>
+            <input
+              id="details-plate"
+              class="text-input"
+              type="text"
+              maxlength={VEHICLE_DETAIL_MAX.plate}
+              value={values.plate || ''}
+              on:input={(e) => set('plate', e.currentTarget.value)}
+            />
+            <label class="field-label" for="details-color">Color</label>
+            <input
+              id="details-color"
+              class="text-input"
+              type="text"
+              maxlength={VEHICLE_DETAIL_MAX.color}
+              value={values.color || ''}
+              on:input={(e) => set('color', e.currentTarget.value)}
+            />
+            <label class="field-label" for="details-model">Model</label>
+            <input
+              id="details-model"
+              class="text-input"
+              type="text"
+              maxlength={VEHICLE_DETAIL_MAX.model}
+              value={values.model || ''}
+              on:input={(e) => set('model', e.currentTarget.value)}
+            />
+            <p class="subtle">Your rider sees this after the match, nobody else.</p>
           {/if}
         {/if}
 

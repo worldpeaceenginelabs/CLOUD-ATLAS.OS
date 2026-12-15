@@ -46,6 +46,10 @@ export interface LiveView {
     partnerPill: string | null;
     pills: { id: string; label: string; mark: string | null }[];
   } | null;
+  /** One line with the straight-line distances, like "Pickup 800 m · Ride 5 km". */
+  distances: string | null;
+  /** Rider, while a match stands: the message "Share Ride" hands to the phone's share menu. */
+  shareRide: string | null;
   /** The safety notes shown while a match stands. */
   safety: boolean;
   buttons: LiveButton[];
@@ -74,6 +78,33 @@ function vehiclesLabel(content: Record<string, any> | undefined): string | null 
   return names.length ? names.join(', ') : null;
 }
 
+const pointOf = (p: { lat: number; lon: number }): Point => ({ latitude: p.lat, longitude: p.lon });
+
+/** The straight-line distance between two points in meters. */
+export function airDistance(a: Point, b: Point): number {
+  const rad = Math.PI / 180;
+  const dLat = (b.latitude - a.latitude) * rad;
+  const dLon = (b.longitude - a.longitude) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371008.8 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** "800 m" (to 10 m), "1.2 km", "5 km", "12 km". */
+export function distanceLabel(meters: number): string {
+  if (meters < 1000) return `${Math.max(10, Math.round(meters / 10) * 10)} m`;
+  const km = meters / 1000;
+  return `${km < 10 ? km.toFixed(1).replace(/\.0$/, '') : Math.round(km)} km`;
+}
+
+/** "Pickup 800 m · Ride 5 km": each part only if there is a distance for it. */
+function distancesLine(pickup: number | null, ride: number | null): string | null {
+  const parts = [
+    pickup === null ? null : `Pickup ${distanceLabel(pickup)}`,
+    ride === null ? null : `Ride ${distanceLabel(ride)}`,
+  ].filter(Boolean);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 function asRoute(location: unknown) {
   const loc = location as LocationValue | null | undefined;
   return loc && loc.geometry === 'route' ? loc : null;
@@ -99,7 +130,7 @@ const NOTICES: Record<string, string> = {
   not_selected: 'The rider did not take your offer.',
 };
 
-const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, info: null, navigate: [], details: [], card: null, notice: null, reminder: null, share: null, safety: false, buttons: [], confirm: null };
+const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, info: null, navigate: [], details: [], distances: null, shareRide: null, card: null, notice: null, reminder: null, share: null, safety: false, buttons: [], confirm: null };
 
 const SAFETY = true;
 
@@ -157,6 +188,19 @@ function mapsUrl(lat: number, lon: number): string {
   return `https://www.google.com/maps/search/?api=1&query=${lat}%2C${lon}`;
 }
 
+/** What a friend gets from "Share Ride": the state at the moment of sharing, no live position. */
+function shareRideText(route: { from: Point; to: Point }, vehicle: { plate: string; color: string; model: string }, now: number): string {
+  const car = [vehicle.color, vehicle.model].filter(Boolean).join(' ');
+  return [
+    'My ride',
+    ...(car ? [`Vehicle: ${car}`] : []),
+    `Plate: ${vehicle.plate}`,
+    ...(now > 0 ? [`Time: ${new Date(now * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`] : []),
+    `PICKUP: ${mapsUrl(route.from.latitude, route.from.longitude)}`,
+    `DROP: ${mapsUrl(route.to.latitude, route.to.longitude)}`,
+  ].join('\n');
+}
+
 /** What a person can do while a match stands. Neither button does anything to the other side before it is confirmed. */
 function matchedControls(record: LiveRecord): Pick<LiveView, 'buttons' | 'confirm'> {
   return {
@@ -174,10 +218,22 @@ function matchedControls(record: LiveRecord): Pick<LiveView, 'buttons' | 'confir
 /** The match as a screen: used while it stands and, frozen, after it is over. */
 function matchView(record: LiveRecord, now: number): LiveView {
   if (record.role === 'requester') {
+    const own = asRoute(record.content?.location);
+    const share = record.share;
+    const vehicle = share?.partnerVehicle;
+    const pickup = share?.partner && share.own ? airDistance(pointOf(share.partner), pointOf(share.own)) : null;
     return {
       ...EMPTY,
       title: 'Driver Accepted!',
       info: seen(record, now),
+      details: vehicle
+        ? [
+            { label: 'Plate', value: vehicle.plate },
+            ...(vehicle.color || vehicle.model ? [{ label: 'Vehicle', value: [vehicle.color, vehicle.model].filter(Boolean).join(' ') }] : []),
+          ]
+        : [],
+      distances: distancesLine(pickup, own ? airDistance(own.from, own.to) : null),
+      shareRide: own && vehicle ? shareRideText(own, vehicle, now) : null,
       share: shareView(record, now),
       safety: SAFETY,
     };
@@ -188,10 +244,13 @@ function matchView(record: LiveRecord, now: number): LiveView {
   // Pickup leads to where the rider is now, which may not be where he asked from.
   const rider = record.share?.partner;
   const pickup = rider ? { latitude: rider.lat, longitude: rider.lon } : offered?.from;
+  // The driver's last sent position; before the first one, where the ride started.
+  const driverAt = record.share?.own ? pointOf(record.share.own) : record.location;
   return {
     ...EMPTY,
     title: 'Rider Matched!',
     info: [carrying, seen(record, now)].filter(Boolean).join(' · ') || null,
+    distances: offered ? distancesLine(driverAt && pickup ? airDistance(driverAt, pickup) : null, airDistance(offered.from, offered.to)) : null,
     navigate: offered && pickup
       ? [
           { label: 'Pickup', url: mapsUrl(pickup.latitude, pickup.longitude) },
@@ -295,6 +354,7 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
           title: 'Waiting for Driver',
           indicator: { tone: 'rider', text: 'Looking for a driver nearby…' },
           hint: route ? `${route.pickup} → ${route.drop}` : null,
+          distances: own ? distancesLine(null, airDistance(own.from, own.to)) : null,
           notice: noticeOf(record),
           buttons: [CANCEL('Cancel Request')],
         };
@@ -344,6 +404,9 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
         ...EMPTY,
         card: { title: 'New Ride Request' },
         notice: noticeOf(record),
+        distances: offered
+          ? distancesLine(record.location ? airDistance(record.location, offered.from) : null, airDistance(offered.from, offered.to))
+          : null,
         details,
         buttons: [
           { id: 'reject', label: 'Decline', style: 'danger' },

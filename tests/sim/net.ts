@@ -158,6 +158,8 @@ export class SimPeer {
   deaf = false;
   /** Actions that were carried out, in order. */
   actions: LiveAction[] = [];
+  /** What the driver's runtime reads from the device: sent with every position. */
+  vehicle: { plate: string; color: string; model: string } | null = null;
 
   /** The device position the peer reports; null = none (no permission, no signal). */
   devicePos: { lat: number; lon: number } | null = { lat: 10.31, lon: 123.88 };
@@ -277,6 +279,7 @@ export class SimPeer {
           const pill = s.share.pill;
           const message: LivePositionMessage = {
             pos: this.devicePos,
+            ...(this.vehicle && s.role === 'provider' ? { vehicle: this.vehicle } : {}),
             ...(pill ? { pill: { id: pill.id, seq: pill.seq } } : {}),
             ...(s.share.seenPillSeq > 0 ? { ack: s.share.seenPillSeq } : {}),
           };
@@ -287,6 +290,7 @@ export class SimPeer {
         }
         // The Orchestrator updates the store / releases what the session held; nothing to do in the simulation.
         case 'syncStore':
+        case 'vibrate':
         case 'destroy':
         case 'discard':
           break;

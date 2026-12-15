@@ -95,8 +95,9 @@ export interface DetailsConfig {
   /**
    * Which vehicle: one choice that has to be made. `remember`: it is kept on this device and set again next time.
    * The choice "both" stands for every real vehicle.
+   * `identify`: the driver also says plate (required), color and model of this vehicle; they are kept per vehicle.
    */
-  vehicle?: { options: CategoryOption[]; remember: boolean };
+  vehicle?: { options: CategoryOption[]; remember: boolean; identify?: true };
   date?: { label?: string; required: boolean };
   /** `optional`: shown, but nothing has to be typed to submit. */
   description?: { placeholder: string; optional?: boolean };
@@ -199,6 +200,7 @@ export function isDetailsComplete(schema: DetailsConfig | null, values: Record<s
       ? (values.categoryIds || []).length > 0
       : !!values.categoryId)) &&
     (!schema.vehicle || !!values.vehicle) &&
+    (!schema.vehicle?.identify || !!values.plate?.trim()) &&
     (!schema.date || !schema.date.required || !!values.date)
   );
 }
@@ -462,6 +464,36 @@ export const RIDE_VEHICLES: CategoryOption[] = [
 ];
 export const RIDE_VEHICLE_BOTH: CategoryOption = { id: 'both', name: 'Both' };
 
+/** How a driver's vehicle is recognised: only the matched rider gets it (see LivePositionMessage). */
+export interface VehicleDetails {
+  plate: string;
+  color: string;
+  model: string;
+}
+export const VEHICLE_DETAIL_MAX: Record<keyof VehicleDetails, number> = { plate: 16, color: 24, model: 40 };
+
+const vehicleDetailsKey = (vehicleId: string) => `live.vehicle.details.${vehicleId}`;
+
+/** What this device remembers for one vehicle: null if nothing (or no storage). */
+export function readVehicleDetails(vehicleId: string): VehicleDetails | null {
+  try {
+    const raw = localStorage.getItem(vehicleDetailsKey(vehicleId));
+    if (!raw) return null;
+    const v = JSON.parse(raw);
+    return { plate: String(v.plate ?? ''), color: String(v.color ?? ''), model: String(v.model ?? '') };
+  } catch {
+    return null;
+  }
+}
+
+export function saveVehicleDetails(vehicleId: string, details: VehicleDetails): void {
+  try {
+    localStorage.setItem(vehicleDetailsKey(vehicleId), JSON.stringify(details));
+  } catch {
+    // Without storage it is asked again next time.
+  }
+}
+
 /** The vehicles a choice stands for: "both" is all of them. Empty for no or an unknown choice. */
 export function vehicleIdsOf(choice: unknown): string[] {
   if (choice === RIDE_VEHICLE_BOTH.id) return RIDE_VEHICLES.map((v) => v.id);
@@ -553,7 +585,7 @@ export const DOMAINS: DomainConfig[] = [
           },
           offer: {
             category: { options: RIDE_CARGO_CATEGORIES, multi: true },
-            vehicle: { options: RIDE_VEHICLES, remember: true },
+            vehicle: { options: RIDE_VEHICLES, remember: true, identify: true },
           },
         },
       },

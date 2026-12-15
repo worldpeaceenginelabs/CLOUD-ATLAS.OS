@@ -81,6 +81,14 @@
     setTimeout(() => (guideFor = null));
   }
 
+  // The share menu of the phone (WhatsApp, SMS …); where the browser has none, there is no button.
+  const canShare = typeof navigator.share === 'function';
+
+  function shareRide(text: string) {
+    // A person who closes the menu without sending is no error.
+    navigator.share({ text }).catch(() => {});
+  }
+
   function press(id: string) {
     if (view?.confirm && (id === 'abort' || id === 'finish' || id === 'block')) asking = id;
     else dispatch(id);
@@ -130,6 +138,9 @@
     {#if view.card}
       <div class="match-card">
         <h4>{view.card.title}</h4>
+        {#if view.distances}
+          <p class="detail">{view.distances}</p>
+        {/if}
         {#each view.details as detail}
           <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
         {/each}
@@ -140,6 +151,9 @@
         </div>
       </div>
     {:else}
+      {#if view.distances}
+        <p class="detail">{view.distances}</p>
+      {/if}
       {#each view.details as detail}
         <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
       {/each}
@@ -185,6 +199,9 @@
         {#if view.reminder}
           <p class="hint">{view.reminder}</p>
         {/if}
+      {/if}
+      {#if view.shareRide && canShare}
+        <button class="btn back" on:click={() => shareRide(view.shareRide)}>Share Ride</button>
       {/if}
       {#if record?.status === 'matched'}
         <div class="match-actions">

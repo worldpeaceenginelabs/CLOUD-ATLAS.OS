@@ -50,7 +50,7 @@ import {
 } from '../live/liveTimings';
 import { encode } from './geohash';
 import { categoryIdsOf } from './listingView';
-import { isInteractionMode, ANYPAY_OPTIONS, RIDE_CARGO_CATEGORIES, RIDE_VEHICLES } from '../hexmenu/domains';
+import { isInteractionMode, ANYPAY_OPTIONS, RIDE_CARGO_CATEGORIES, RIDE_VEHICLES, VEHICLE_DETAIL_MAX, type VehicleDetails } from '../hexmenu/domains';
 import type { NostrEvent } from '../nostr';
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -921,6 +921,8 @@ export interface LivePositionMessage {
   ack?: number;
   /** The sender has ended the match: he cancelled it, the ride is done, or (rider only) the handshake never stood on his side. */
   end?: 'cancel' | 'done' | 'failed';
+  /** Driver only: how his vehicle is recognised. In every position, because the event is replaceable. */
+  vehicle?: VehicleDetails;
 }
 
 export function validatePositionPlaintext(plaintext: string): Verdict<LivePositionMessage> {
@@ -953,6 +955,13 @@ export function validatePositionPlaintext(plaintext: string): Verdict<LivePositi
   if (body.end !== undefined) {
     if (body.end !== 'cancel' && body.end !== 'done' && body.end !== 'failed') return violation('end is not cancel, done or failed');
     out.end = body.end;
+  }
+
+  if (body.vehicle !== undefined) {
+    const v = body.vehicle as any;
+    const fits = (field: keyof VehicleDetails) => typeof v?.[field] === 'string' && v[field].length <= VEHICLE_DETAIL_MAX[field];
+    if (!fits('plate') || !v.plate.trim() || !fits('color') || !fits('model')) return violation('vehicle is not plate, color and model');
+    out.vehicle = { plate: v.plate, color: v.color, model: v.model };
   }
 
   return pass(out);

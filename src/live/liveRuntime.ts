@@ -49,6 +49,7 @@ import {
   LIVE_ORDER_RETRY_MS,
   LIVE_TIMER_MIN_MS,
   LIVE_CLOCK_REFRESH_MS,
+  LIVE_VIBRATION_MS,
   liveTimings,
 } from './liveTimings';
 import {
@@ -59,6 +60,7 @@ import {
 import { get } from 'svelte/store';
 import { appStore } from '../orchestrator/appStore';
 import { devicePosition } from '../cesium/location';
+import { readVehicleDetails } from '../hexmenu/domains';
 import { getNow, cachedNow } from '../orchestrator/TimeSync';
 import {
   type IngestItem,
@@ -276,6 +278,11 @@ export function createLiveRuntime(host: LiveHost) {
     if (liveState?.dTag !== over?.dTag) {
       dropStart();
       return true;
+    }
+
+    // A driver offers rides only with a plate: the matched rider needs it to find him.
+    if (role === 'provider' && !readVehicleDetails(vehiclesOf(content)[0])?.plate.trim()) {
+      return failed('Enter the plate of your vehicle to offer rides.');
     }
 
     const current = withCurrentPosition(content);
@@ -557,6 +564,10 @@ export function createLiveRuntime(host: LiveHost) {
 
       case 'sendPosition':
         void publishLivePosition(dTag);
+        return;
+
+      case 'vibrate':
+        navigator.vibrate?.(LIVE_VIBRATION_MS);
         return;
 
       case 'destroy':
@@ -863,8 +874,11 @@ export function createLiveRuntime(host: LiveHost) {
     livePositionCreatedAt.set(dTag, createdAt);
 
     const pill = s.share.pill;
+    // The driver's vehicle goes with every position (the event is replaceable); a rider has none.
+    const vehicle = s.role === 'provider' ? readVehicleDetails(vehiclesOf(s.content)[0]) : null;
     const body = JSON.stringify({
       pos,
+      ...(vehicle ? { vehicle } : {}),
       ...(pill ? { pill: { id: pill.id, seq: pill.seq } } : {}),
       ...(s.share.seenPillSeq > 0 ? { ack: s.share.seenPillSeq } : {}),
     });

@@ -88,7 +88,7 @@ function onDriverClaim(state: RiderState, input: ClaimInput, body: any, now: num
   if (input.createdAt > state.attempt!.until || now > state.handshakeUntil!) return none(state);
   return {
     state: startSharing({ ...state, status: 'matched', notice: null, deadlines: {} }, now),
-    actions: [{ type: 'syncStore' }],
+    actions: [{ type: 'syncStore' }, { type: 'vibrate' }],
   };
 }
 

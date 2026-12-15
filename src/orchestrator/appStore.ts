@@ -14,7 +14,7 @@
  */
 
 import { createStore, type Store } from '../store';
-import type { InteractionMode } from '../hexmenu/domains';
+import type { InteractionMode, VehicleDetails } from '../hexmenu/domains';
 
 /** A single LIVE match/claim record, as far as the rest of the app needs to see it. */
 export interface LiveRecord {
@@ -50,6 +50,8 @@ export interface LiveRecord {
   share: {
     own: { lat: number; lon: number } | null;
     partner: { lat: number; lon: number; at: number } | null;
+    /** Rider only: plate, color and model of the matched driver's vehicle. */
+    partnerVehicle: VehicleDetails | null;
     pill: { id: string; status: 'sending' | 'sent' | 'arrived' } | null;
     partnerPill: { id: string; at: number } | null;
   } | null;

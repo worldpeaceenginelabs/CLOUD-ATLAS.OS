@@ -34,6 +34,7 @@
 // match until "Close".
 
 import type { LiveRecord } from '../orchestrator/appStore';
+import type { VehicleDetails } from '../hexmenu/domains';
 import { cells3x3, cells5x5, cellsInParent, encode } from '../orchestrator/geohash';
 import {
   LIVE_ANYPAY_IDS,
@@ -144,6 +145,8 @@ export interface ShareState {
   partner: { lat: number; lon: number; at: number } | null;
   /** The own position as last sent. */
   own: { lat: number; lon: number } | null;
+  /** Rider only: how the driver's vehicle is recognised, as his latest position says. */
+  partnerVehicle: VehicleDetails | null;
   /** created_at of the newest event taken from the other side; older ones are ignored. */
   lastPartnerAt: number;
 }
@@ -262,6 +265,8 @@ export type LiveAction =
   | { type: 'sendAccept' }
   /** Send the own position and quick reply; the executor reads the device position and builds the message from the state, then reports back with `positionResult`. */
   | { type: 'sendPosition' }
+  /** The device vibrates: long, short, short. */
+  | { type: 'vibrate' }
   /** The session is over: everything it holds outside this state goes (subscriptions, storage, caches, locks). */
   | { type: 'destroy' }
   /** The picture of the session that is over is closed. */
@@ -393,6 +398,7 @@ export function toLiveRecord(s: LiveState): LiveRecord {
       ? {
           own: s.share.own,
           partner: s.share.partner,
+          partnerVehicle: s.share.partnerVehicle,
           pill: s.share.pill ? { id: s.share.pill.id, status: s.share.pill.status } : null,
           partnerPill: s.share.partnerPill ? { id: s.share.partnerPill.id, at: s.share.partnerPill.at } : null,
         }
@@ -643,7 +649,7 @@ export function backToSearching(state: LiveState, notice: LiveNoticeCode, now: n
 
 // ─── positions and quick replies ──────────────────────────────────────
 
-const EMPTY_SHARE: ShareState = { pill: null, seenPillSeq: 0, partnerPill: null, partner: null, own: null, lastPartnerAt: 0 };
+const EMPTY_SHARE: ShareState = { pill: null, seenPillSeq: 0, partnerPill: null, partner: null, own: null, partnerVehicle: null, lastPartnerAt: 0 };
 
 /** The match stands: from now on both sides tell each other where they are. */
 export function startSharing(state: LiveState, now: number): LiveState {
@@ -675,6 +681,7 @@ function onPosition(state: LiveState, input: Extract<LiveInput, { type: 'positio
   let deadlines = state.deadlines;
 
   if (m.pos) share = { ...share, partner: { lat: m.pos.lat, lon: m.pos.lon, at: input.createdAt } };
+  if (m.vehicle) share = { ...share, partnerVehicle: m.vehicle };
 
   // A new quick reply is acknowledged at once, in the next position, instead of up to one interval later.
   if (m.pill && m.pill.seq > share.seenPillSeq) {

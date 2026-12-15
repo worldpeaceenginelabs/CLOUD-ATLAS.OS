@@ -817,3 +817,60 @@ test('cancel and done both go through the outbox', () => {
     assert.equal(rider.status, 'ended');
   }
 });
+
+// ─── recognition marks and vibration ───────────────────────────────────
+
+const vibrations = (p: SimPeer) => p.actions.filter((a) => a.type === 'vibrate').length;
+
+test('the driver vibrates for each request that comes onto his screen and for the match; the rider for the match', () => {
+  const world = new SimWorld();
+  const rider = world.peer('rider');
+  const driver = world.peer('driver');
+  driver.start('provider', DRIVER);
+  world.advance(1);
+  assert.equal(vibrations(driver), 0, 'nobody is looking yet');
+
+  rider.start('requester', RIDER);
+  world.advance(1);
+  assert.equal(vibrations(driver), 1, 'a new request');
+  world.advance(15);
+  assert.equal(vibrations(driver), 1, 'its renewals are not new');
+
+  driver.feed({ type: 'userAccept' });
+  world.advance(1);
+  assert.equal(driver.status, 'matched');
+  assert.equal(vibrations(driver), 2, 'and the match');
+  assert.equal(vibrations(rider), 1, 'the rider: the match only');
+});
+
+test('a request that waited in the line vibrates when it comes onto the screen', () => {
+  const world = new SimWorld();
+  const first = world.peer('rider');
+  const second = world.peer('rider2');
+  const driver = world.peer('driver');
+  driver.start('provider', DRIVER);
+  first.start('requester', RIDER);
+  second.start('requester', RIDER);
+  world.advance(1);
+  assert.equal(vibrations(driver), 1, 'the first one is on the screen, the second waits');
+
+  driver.feed({ type: 'userReject' });
+  assert.equal(vibrations(driver), 2, 'the second one comes up');
+  driver.feed({ type: 'userReject' });
+  assert.equal(vibrations(driver), 2, 'nothing comes up');
+});
+
+test('the matched rider gets the driver\'s vehicle with his position, the driver gets none of the rider', () => {
+  const { world, rider, driver } = pair();
+  driver.vehicle = { plate: 'ABC 123', color: 'red', model: 'Honda Click' };
+  rider.devicePos = { lat: 10.3157, lon: 123.8854 };
+  driver.devicePos = { lat: 10.3158, lon: 123.8855 };
+  assert.equal(r(rider).share, null, 'nothing before the match');
+
+  driver.feed({ type: 'userAccept' });
+  world.advance(3);
+  assert.equal(r(rider).status, 'matched');
+  assert.deepEqual(r(rider).share!.partnerVehicle, { plate: 'ABC 123', color: 'red', model: 'Honda Click' });
+  assert.equal(d(driver).share!.partnerVehicle, null);
+  assert.equal(world.claimLog.some((c) => c.content.includes('ABC 123')), false, 'no claim carries it');
+});

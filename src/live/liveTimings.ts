@@ -80,3 +80,5 @@ export const LIVE_ORDER_RETRY_MS = 10_000;
 export const LIVE_TIMER_MIN_MS = 250;
 /** How often the time behind "40 s ago" is refreshed. */
 export const LIVE_CLOCK_REFRESH_MS = 5_000;
+/** The vibration for a new request and a match: once long, twice short (vibrate, pause, vibrate, pause, vibrate). */
+export const LIVE_VIBRATION_MS = [600, 150, 150, 150, 150];
