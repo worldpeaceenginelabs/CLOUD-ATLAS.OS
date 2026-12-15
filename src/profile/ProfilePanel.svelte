@@ -118,14 +118,10 @@
   }
 </script>
 
-<div class="overlay" role="dialog" aria-label={strings.profile.heading}>
-  <div class="column">
-    <div class="header">
-      <ModalHeader title={strings.profile.heading} onClose={() => dispatch('close')} />
-    </div>
+<div class="modal-panel profile" role="dialog" aria-label={strings.profile.heading}>
+  <ModalHeader title={strings.profile.heading} onClose={() => dispatch('close')} />
 
-    <div class="stack">
-
+  <div class="scroll">
     <section class="block">
       <h3 class="subheading first">{strings.profile.listingsHeading} ({listings.length} {strings.profile.limitOf} {LIMITS.listing})</h3>
       {#if listings.length}
@@ -234,73 +230,57 @@
         </div>
       {/if}
     </section>
-    </div>
   </div>
 </div>
 
 <style>
-  /* Positions the column inside the globe window; it has no background and
-     lets every click and drag outside the cards through to the globe. Below
-     EntityDetails (z-index 40): a record opened from a row appears on top,
-     the profile stays open. */
-  .overlay {
-    position: absolute;
-    inset: 0;
+  /* Placement like the search result list: the half of the screen that belongs
+     to the HexMenu (left in landscape, top in portrait), same distance to the
+     edges as the corner buttons. Glass, header and the column come from the
+     global .modal-panel. Below EntityDetails (z-index 40): a record opened from
+     a row appears on top, the profile stays open. */
+  .profile {
+    --gap: var(--edge-gap, 10px);
+    --btn: 40px; /* corner-btn size in App.svelte */
+
+    top: calc(var(--gap) + env(safe-area-inset-top, 0px));
+    left: var(--gap);
+    transform: none;
     z-index: 30;
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: calc(1rem + env(safe-area-inset-top, 0px)) 1rem calc(4.5rem + env(safe-area-inset-bottom, 0px));
-    box-sizing: border-box;
-    pointer-events: none;
+    width: min(520px, calc(50vw - 2 * var(--gap)));
+    /* leaves room at the bottom for the About button (bottom left) */
+    max-height: calc(
+      100dvh - (var(--gap) + env(safe-area-inset-top, 0px)) -
+        (2 * var(--gap) + var(--btn) + env(safe-area-inset-bottom, 0px))
+    );
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
-  .column {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    width: min(520px, 100%);
-    max-height: 100%;
-    pointer-events: auto;
+  @media (orientation: portrait) {
+    .profile {
+      width: auto;
+      right: var(--gap);
+      max-height: calc(50dvh - (var(--gap) + env(safe-area-inset-top, 0px)) - var(--gap));
+    }
   }
 
-  /* The header is a glass card of its own above the three cards. */
-  .header {
-    flex: none;
-    overflow: hidden;
-    background: var(--accent-stripe), var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  }
-
-  /* Three separate cards, one below the other; only this part scrolls. */
-  .stack {
+  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
+  .scroll {
     flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
+    min-height: 0; /* required, otherwise a flex child cannot scroll */
     overflow-y: auto;
+    overflow-x: hidden;
     overscroll-behavior: contain;
+    padding: 0 1.2rem 1.2rem;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
 
-
-  .block {
-    box-sizing: border-box;
-    padding: 0 1.2rem 1.2rem;
-    background: var(--accent-stripe), var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-left: 3px solid #335bf4;
-    border-radius: var(--glass-radius);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  /* The three sections are told apart by a line, not by separate cards. */
+  .block + .block {
+    margin-top: 1.4rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.25);
   }
 
   .subheading {

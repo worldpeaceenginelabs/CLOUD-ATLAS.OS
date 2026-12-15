@@ -63,7 +63,7 @@
   $: hasListings = view.rows.some((r) => r.type === 'listing');
 </script>
 
-<div class="list" role="region" aria-label="Search results">
+<div class="list modal-panel" role="region" aria-label="Search results">
   <ModalHeader title="Results" onClose={() => dispatch('close')} />
 
   <div class="info">
@@ -130,9 +130,9 @@
     --gap: var(--edge-gap, 10px);
     --btn: 40px; /* corner-btn size in App.svelte */
 
-    position: fixed;
     top: calc(var(--gap) + env(safe-area-inset-top, 0px));
     left: var(--gap);
+    transform: none;
     z-index: var(--result-list-z, 18);
     width: calc(50vw - 2 * var(--gap));
     /* leaves room at the bottom for the About button (bottom left) */
@@ -140,19 +140,9 @@
       100dvh - (var(--gap) + env(safe-area-inset-top, 0px)) -
         (2 * var(--gap) + var(--btn) + env(safe-area-inset-bottom, 0px))
     );
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
     gap: 0.6em;
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
     color: #fff;
     font: 0.85em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-    overflow: hidden;
   }
 
   /* Portrait: top half of the screen, full width. The MissionTV button is

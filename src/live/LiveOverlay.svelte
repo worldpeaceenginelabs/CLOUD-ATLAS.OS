@@ -121,7 +121,7 @@
 </script>
 
 {#if view}
-  <div class="live-overlay" class:matched={matchScreen} transition:slide={{ duration: 250 }}>
+  <div class="live-overlay modal-panel" class:matched={matchScreen} transition:slide={{ duration: 250 }}>
     <ModalHeader title="Live" />
 
     <div class="live-body">
@@ -302,27 +302,16 @@
 
 <style>
   .live-overlay {
-    position: fixed;
-    left: 50%;
+    top: auto;
     bottom: 5.5em;
+    left: 50%;
     transform: translateX(-50%);
     z-index: 30;
     width: min(22em, var(--modal-max-width));
     max-height: calc(100dvh - 5.5em - var(--modal-gap) - env(safe-area-inset-top, 0px));
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
     color: #fff;
     font: 0.85em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
     text-align: center;
-
-    /* Column: the header stays put, only .live-body scrolls. */
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
   }
 
   .live-body {
@@ -338,11 +327,8 @@
     .live-overlay {
       top: calc(var(--modal-gap) + env(safe-area-inset-top, 0px));
       bottom: auto;
-      left: 50%;
       width: var(--modal-max-width);
-      max-width: none;
       max-height: calc(50dvh - var(--modal-gap) - env(safe-area-inset-top, 0px));
-      box-sizing: border-box;
     }
   }
 
