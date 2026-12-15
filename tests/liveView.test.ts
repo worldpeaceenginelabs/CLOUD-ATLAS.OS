@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { airDistance, distanceLabel, liveMap, liveView } from '../src/live/liveView';
 import type { LiveRecord } from '../src/orchestrator/appStore';
 import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
-import { PICKUP_MAX_SHIFT_M, canOpenLocation, nextRouteStep, pickupAllowed } from '../src/live/liveRoutePick';
+import { PICKUP_MAX_SHIFT_M, canOpenLocation, nextRouteStep, pickupAllowed, type RouteStep } from '../src/live/liveRoutePick';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
 import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, isDetailsComplete, vehicleIdsOf } from '../src/hexmenu/domains';
 
@@ -304,16 +304,30 @@ test('a pickup is valid up to 50 m from the live position, not further', () => {
 });
 
 test('route steps: pickup, then drop, then preview; a drop that is there skips its step', () => {
-  assert.equal(nextRouteStep('pickup', 'pickupUsed', false), 'picking');
-  assert.equal(nextRouteStep('pickup', 'pickupUsed', true), 'previewing');
-  assert.equal(nextRouteStep('picking', 'dropPicked', true), 'previewing');
-  assert.equal(nextRouteStep('previewing', 'dropPicked', true), 'previewing', 'a tap in the preview picks the drop again');
-  assert.equal(nextRouteStep('previewing', 'movePickup', true), 'pickup');
-  assert.equal(nextRouteStep('picking', 'movePickup', false), 'pickup');
-  assert.equal(nextRouteStep('previewing', 'moveDrop', false), 'picking');
-  assert.equal(nextRouteStep('pickup', 'dropPicked', true), 'pickup', 'no drop while the pickup is placed');
-  assert.equal(nextRouteStep('pickup', 'moveDrop', false), 'pickup');
-  assert.equal(nextRouteStep('previewing', 'pickupUsed', true), 'previewing');
+  const none = { hasDrop: false, fromPreview: false };
+  const drop = { hasDrop: true, fromPreview: false };
+  assert.equal(nextRouteStep('pickup', 'pickupUsed', none), 'picking');
+  assert.equal(nextRouteStep('pickup', 'pickupUsed', drop), 'previewing');
+  assert.equal(nextRouteStep('picking', 'dropPicked', drop), 'previewing');
+  assert.equal(nextRouteStep('previewing', 'dropPicked', drop), 'previewing', 'a tap in the preview picks the drop again');
+  assert.equal(nextRouteStep('previewing', 'movePickup', drop), 'pickup');
+  assert.equal(nextRouteStep('picking', 'movePickup', none), 'pickup');
+  assert.equal(nextRouteStep('previewing', 'moveDrop', drop), 'picking');
+  assert.equal(nextRouteStep('pickup', 'dropPicked', drop), 'pickup', 'no drop while the pickup is placed');
+  assert.equal(nextRouteStep('pickup', 'moveDrop', none), 'pickup');
+  assert.equal(nextRouteStep('previewing', 'pickupUsed', drop), 'previewing');
+});
+
+test('route steps: Cancel and the close button go one step back, or stay where there is none', () => {
+  const back = (step: RouteStep, hasDrop: boolean, fromPreview: boolean) => nextRouteStep(step, 'back', { hasDrop, fromPreview });
+  assert.equal(back('pickup', false, false), 'pickup', 'the pickup at the start: nowhere to go, the dialog closes');
+  assert.equal(back('pickup', true, false), 'pickup', 'the start with a drop that was there: the same');
+  assert.equal(back('picking', false, false), 'pickup', 'the first drop goes back to the pickup');
+  assert.equal(back('pickup', true, true), 'previewing', 'Move Pickup goes back to the preview');
+  assert.equal(back('picking', true, false), 'previewing', 'Move Drop goes back to the preview');
+  assert.equal(back('previewing', true, false), 'previewing', 'the preview closes the dialog');
+  assert.equal(back('locating', false, false), 'locating');
+  assert.equal(back('error', false, false), 'error');
 });
 
 test('the Location hex: opens, looks for the position again, or does nothing for a driver', () => {

@@ -244,7 +244,6 @@
   let entityLayer: EntityLayer | undefined;
 
   // LIVE on the map: HexMenu says what is chosen, liveMap() what is shown, LiveLayer draws it.
-  let liveLayer: LiveLayer | undefined;
   let liveMenu: { active: boolean; route: Parameters<typeof liveMap>[1] } = { active: false, route: null };
   $: liveActive = liveMenu.active || !!$appStore.live;
   $: liveOnMap = liveMap($appStore.live, liveMenu.route, $appStore.liveNow);
@@ -348,7 +347,6 @@
       </div>
 
       <LiveLayer
-        bind:this={liveLayer}
         route={liveOnMap.route}
         partner={liveOnMap.partner}
         northUp={liveActive}
@@ -405,7 +403,7 @@
     {/if}
 
     {#if $appStore.liveRestored}
-      <button class="corner-btn locate-btn" on:click={() => entityLayer?.locateMe(liveLayer?.zoomLimit())} title="My location" aria-label="My location">
+      <button class="corner-btn locate-btn" on:click={() => entityLayer?.locateMe()} title="My location" aria-label="My location">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"/>
           <circle cx="12" cy="12" r="8"/>

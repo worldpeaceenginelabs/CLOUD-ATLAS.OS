@@ -70,14 +70,16 @@
 
   const PICKUP_QUESTION = 'Is this where you are standing? Check the pickup marker on the map.';
 
-  /** How high the camera stands over the rider while he places the pickup (meters). */
-  const PICKUP_VIEW_HEIGHT_M = 100;
+  /** How high the camera stands over the pickup or the drop while it is placed (meters). */
+  const VIEW_HEIGHT_M = 100;
   /** The flight takes as long as that of the My location button. */
-  const PICKUP_FLIGHT_S = 1.5;
+  const FLIGHT_S = 1.5;
 
   let fromCoords: LocalCoords | null = null;
   /** Where the GPS puts the rider: the middle of the circle the pickup may move in. */
   let gpsCoords: LocalCoords | null = null;
+  /** The pickup as it was when "Move Pickup" began: what Cancel goes back to. */
+  let pickupBefore: { coords: LocalCoords; address: string } | null = null;
   let toCoords: LocalCoords | null = null;
   let preview: RoutePreview | null = null;
   let areaBox: LocalBox | null = null;
@@ -116,6 +118,12 @@
     });
   }
 
+  const stepContext = () => ({ hasDrop: !!toCoords, fromPreview: !!pickupBefore });
+
+  function flyOver(point: LocalCoords): void {
+    void globe.camera.flyTo({ ...point, height: VIEW_HEIGHT_M }, { duration: FLIGHT_S });
+  }
+
   function movePickup(coords: LocalCoords): void {
     // The tap's own marker would lie on the pickup the route draws.
     globe.pick.clear();
@@ -138,9 +146,15 @@
     const fix = deviceLocation.position.latest() ?? (await deviceLocation.position.waitForFix());
     gpsCoords = { latitude: fix.lat, longitude: fix.lon };
     fromCoords = fromCoords ?? gpsCoords;
-    status = nextRouteStep(status, 'movePickup', !!toCoords);
-    void globe.camera.flyTo({ ...gpsCoords, height: PICKUP_VIEW_HEIGHT_M }, { duration: PICKUP_FLIGHT_S });
+    status = nextRouteStep(status, 'movePickup', stepContext());
+    flyOver(gpsCoords);
     showRoute();
+  }
+
+  /** "Move Pickup" in the preview: the pickup as it is stays what Cancel goes back to. */
+  function movePickupAgain(): void {
+    if (fromCoords) pickupBefore = { coords: fromCoords, address: fromAddress };
+    void placePickup();
   }
 
   /** The pickup is settled: on to the drop, or back to the preview if there already is one. */
@@ -149,7 +163,8 @@
       showNotice(PICKUP_TOO_FAR);
       return;
     }
-    status = nextRouteStep(status, 'pickupUsed', !!toCoords);
+    pickupBefore = null;
+    status = nextRouteStep(status, 'pickupUsed', stepContext());
     showRoute();
   }
 
@@ -178,18 +193,14 @@
     toAddress = '';
     toAddressLoading = false;
 
-    status = nextRouteStep(status, 'dropPicked', true);
+    status = nextRouteStep(status, 'dropPicked', stepContext());
     showRoute();
   }
 
+  /** "Move Drop": the drop that is there stays until a new one is picked; the camera goes over it. */
   function moveDrop(): void {
-    toCoords = null;
-    toAddress = '';
-    toAddressLoading = false;
-    globe.pick.clear();
-    status = nextRouteStep(status, 'moveDrop', false);
-    // Only the pickup stays on the globe.
-    showRoute();
+    status = nextRouteStep(status, 'moveDrop', stepContext());
+    if (toCoords) flyOver(toCoords);
   }
 
   let fromAddressRequestId = 0;
@@ -392,6 +403,26 @@
     dispatch('cancel');
   }
 
+  /** Cancel and the close button: one step back, and where there is none the dialog closes. */
+  function back(): void {
+    if (geometry !== 'route') return cancel();
+    const next = nextRouteStep(status, 'back', stepContext());
+    if (next === status) return cancel();
+    if (status === 'pickup' && pickupBefore) {
+      fromCoords = pickupBefore.coords;
+      fromAddress = pickupBefore.address;
+      fromAddressLoading = false;
+      fromAddressRequestId++;
+      pickupBefore = null;
+    }
+    if (next === 'pickup') {
+      void placePickup();
+    } else {
+      status = next;
+      showRoute();
+    }
+  }
+
   // A route starts where the person is: held while this dialog is open. The
   // position is already there when the menu opened it (the shared watch runs).
   let releasePosition: (() => void) | null = null;
@@ -437,7 +468,7 @@
 
 <div class="modal" use:portal role="dialog" aria-modal="true" aria-label="Location">
 
-  <CloseButton onClose={cancel} />
+  <CloseButton onClose={back} />
 
   <h2>LOCATION</h2>
 
@@ -552,6 +583,9 @@
       <button class="primary" on:click={usePickup}>
         Use this pickup
       </button>
+      <button class="secondary" on:click={back}>
+        Cancel
+      </button>
 
     {:else if status === 'previewing'}
       <button class="primary" on:click={confirm}>
@@ -563,7 +597,7 @@
       </button>
 
       {#if geometry === 'route'}
-        <button class="secondary" on:click={placePickup}>
+        <button class="secondary" on:click={movePickupAgain}>
           Move Pickup
         </button>
         <button class="secondary" on:click={moveDrop}>
@@ -577,7 +611,7 @@
       </button>
 
     {:else if status === 'picking'}
-      <button class="secondary" on:click={cancel}>
+      <button class="secondary" on:click={back}>
         Cancel
       </button>
     {/if}

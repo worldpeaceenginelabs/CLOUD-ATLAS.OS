@@ -19,8 +19,6 @@
   /** Fullscreen or split view: the route is centred again on a change. */
   export let fullscreen = false;
 
-  /** The camera is never closer to a route than this. */
-  const MIN_HEIGHT_M = 3000;
   /** The other side's rings, told apart from one's own at a glance. */
   const PARTNER_COLOR = '#22C55E';
 
@@ -28,9 +26,8 @@
 
   let globeReady = false;
   let drawn: Drawn | null = null;
-  /** The route and view the camera was last centred for, and how high it went. */
+  /** The route and view the camera was last centred for. */
   let centred = '';
-  let centredHeight: number | undefined;
   let partnerRings: LocationRings | null = null;
 
   function removeRoute() {
@@ -42,7 +39,6 @@
     if (!next) {
       removeRoute();
       centred = '';
-      centredHeight = undefined;
       return;
     }
     const { from, to } = next;
@@ -62,8 +58,7 @@
     centred = wanted;
     // As high above the middle of the route as it is long, looking straight down, north up.
     const { longitude, latitude, distance } = routeApi.view(from, to);
-    centredHeight = Math.max(MIN_HEIGHT_M, distance);
-    void camera.flyTo({ longitude, latitude, height: centredHeight }, { duration: 1 });
+    void camera.flyTo({ longitude, latitude, height: distance }, { duration: 1 });
   }
 
   function syncPartner(next: typeof partner) {
@@ -77,11 +72,6 @@
   $: if (globeReady) camera.lockNorthUp(northUp);
   $: if (globeReady) syncRoute(route, fullscreen);
   $: if (globeReady) syncPartner(partner);
-
-  /** The height the camera was given for the route on screen; undefined without one. */
-  export function zoomLimit(): number | undefined {
-    return centredHeight;
-  }
 
   onMount(async () => {
     await ready();

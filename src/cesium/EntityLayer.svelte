@@ -395,12 +395,12 @@
   /** The "My location" button zooms in to this height (a district), but never out. */
   const LOCATE_HEIGHT_M = 3000;
 
-  /** The "My location" button: flies to the own position and comes down to `limit` if the camera is higher. */
-  export async function locateMe(limit = LOCATE_HEIGHT_M) {
+  /** The "My location" button: flies to the own position and comes down to that height if the camera is higher. */
+  export async function locateMe() {
     try {
       devicePosition.retry();
       const { lat, lon } = await devicePosition.waitForFix();
-      await flyToPosition(lon, lat, Math.min(limit, camera.getState().height));
+      await flyToPosition(lon, lat, Math.min(LOCATE_HEIGHT_M, camera.getState().height));
     } catch (error) {
       console.warn('[EntityLayer] User location unavailable:', error);
     }
