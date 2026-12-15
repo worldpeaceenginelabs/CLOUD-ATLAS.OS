@@ -83,14 +83,6 @@
     setTimeout(() => (guideFor = null));
   }
 
-  /** Only where the browser can hand a text to other apps. */
-  const canShare = typeof navigator.share === 'function';
-
-  function shareRide(text: string) {
-    // Closing the phone's share sheet again is not an error.
-    navigator.share({ text }).catch(() => {});
-  }
-
   function press(id: string) {
     if (view?.confirm && (id === 'abort' || id === 'finish' || id === 'block')) asking = id;
     else dispatch(id);
@@ -116,12 +108,6 @@
             </svg>
           </button>
         {/if}
-      </div>
-    {/if}
-    {#if view.vehicle}
-      <div class="vehicle">
-        <span>{view.vehicle.name}</span>
-        <strong>{view.vehicle.plate}</strong>
       </div>
     {/if}
     {#if view.message}
@@ -204,10 +190,6 @@
         {#if view.reminder}
           <p class="hint">{view.reminder}</p>
         {/if}
-      {/if}
-      {#if view.shareRide && canShare}
-        {@const text = view.shareRide}
-        <button class="share-ride" on:click={() => shareRide(text)}>Share Ride</button>
       {/if}
       {#if record?.status === 'matched'}
         <div class="match-actions">
@@ -486,30 +468,6 @@
     background: transparent;
     border: 1px solid rgba(255, 255, 255, 0.35);
     color: #fff;
-  }
-
-  .vehicle {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.2em;
-    margin: 0.5em 0;
-  }
-
-  .vehicle strong {
-    font-size: 1.5em;
-    letter-spacing: 0.08em;
-  }
-
-  .share-ride {
-    width: 100%;
-    margin-top: 0.7em;
-    padding: 0.6em;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    border-radius: 999px;
-    background: transparent;
-    color: #fff;
-    font: inherit;
   }
 
   .btn.primary {

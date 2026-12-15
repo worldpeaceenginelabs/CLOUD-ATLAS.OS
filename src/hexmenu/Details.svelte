@@ -4,7 +4,6 @@
   import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS } from './domains';
   import { supportedTimeZones, deviceTimeZone, zonedFromLocalDateTime } from '../orchestrator/SharedValidationRules';
   import TimeModal from '../shared/TimeModal.svelte';
-  import { VEHICLE_CARD_MAX } from '../shared/rideVehicle';
 
   // The entered time as a moment (local time with offset), for the three-way view; null if nothing valid is entered.
   let timeModalValue = null;
@@ -141,18 +140,6 @@
           </div>
           {#if schema.vehicle.remember}
             <p class="subtle">We remember your choice for next time.</p>
-          {/if}
-          {#if schema.vehicle.card && values.vehicle}
-            <label class="field-label" for="details-plate">Plate Number *</label>
-            <input id="details-plate" class="text-input" autocapitalize="characters" maxlength={VEHICLE_CARD_MAX.plate}
-              value={values.plate || ''} on:input={(e) => set('plate', e.currentTarget.value)} />
-            <label class="field-label" for="details-color">Color</label>
-            <input id="details-color" class="text-input" maxlength={VEHICLE_CARD_MAX.color}
-              value={values.color || ''} on:input={(e) => set('color', e.currentTarget.value)} />
-            <label class="field-label" for="details-model">Model</label>
-            <input id="details-model" class="text-input" maxlength={VEHICLE_CARD_MAX.model}
-              value={values.model || ''} on:input={(e) => set('model', e.currentTarget.value)} />
-            <p class="subtle">Only the rider you are matched with sees this.</p>
           {/if}
         {/if}
 

@@ -49,10 +49,6 @@ export interface LiveView {
   } | null;
   /** The safety notes shown while a match stands. */
   safety: boolean;
-  /** For a rider: what to look for on the street. */
-  vehicle: { name: string; plate: string } | null;
-  /** For a rider while the match stands: the message "Share Ride" hands to the phone. */
-  shareRide: string | null;
   buttons: LiveButton[];
   /** What is asked before `abort`, `finish` or `block` is carried out. `code`: shown large. */
   confirm: Partial<Record<'abort' | 'finish' | 'block', { title: string; code: string | null }>> | null;
@@ -104,7 +100,7 @@ const NOTICES: Record<string, string> = {
   not_selected: 'The rider did not take your offer.',
 };
 
-const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, info: null, navigate: [], details: [], card: null, notice: null, reminder: null, share: null, safety: false, vehicle: null, shareRide: null, buttons: [], confirm: null };
+const EMPTY: LiveView = { title: null, message: null, indicator: null, hint: null, info: null, navigate: [], details: [], card: null, notice: null, reminder: null, share: null, safety: false, buttons: [], confirm: null };
 
 const SAFETY = true;
 
@@ -175,31 +171,6 @@ function mapsUrl(lat: number, lon: number): string {
   return `https://www.google.com/maps/search/?api=1&query=${lat}%2C${lon}`;
 }
 
-/** "Motorbike · Red Honda Click" and the plate. */
-function vehicleOf(record: LiveRecord): LiveView['vehicle'] {
-  const v = record.share?.vehicle;
-  if (!v) return null;
-  const type = RIDE_VEHICLES.find((o) => o.id === v.type)?.name;
-  return { name: [type, `${v.color} ${v.model}`.trim()].filter(Boolean).join(' · '), plate: v.plate };
-}
-
-/** What friends or family get to read. It is how things stand now, not a live position. */
-function rideMessage(record: LiveRecord, now: number): string | null {
-  const vehicle = vehicleOf(record);
-  const route = asRoute(record.content?.location);
-  if (!vehicle || !route) return null;
-  return [
-    'I’m on a ride with Cloud Atlas OS.',
-    `Vehicle: ${vehicle.name}`,
-    `Plate: ${vehicle.plate}`,
-    now > 0 ? `Time: ${new Date(now * 1000).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}` : null,
-    `Pickup: ${mapsUrl(route.from.latitude, route.from.longitude)}`,
-    `Drop: ${mapsUrl(route.to.latitude, route.to.longitude)}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
 /** What a person can do while a match stands. Neither button does anything to the other side before it is confirmed. */
 function matchedControls(record: LiveRecord): Pick<LiveView, 'buttons' | 'confirm'> {
   return {
@@ -229,8 +200,6 @@ function matchView(record: LiveRecord, now: number, fix?: Fix): LiveView {
           .join(' · ') || null,
       share: shareView(record, now),
       safety: SAFETY,
-      vehicle: vehicleOf(record),
-      shareRide: record.status === 'matched' ? rideMessage(record, now) : null,
     };
   }
 

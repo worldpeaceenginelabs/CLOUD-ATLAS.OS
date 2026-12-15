@@ -70,7 +70,6 @@ import {
   type StoredLiveOrder,
 } from './liveSessionStore';
 import { createLiveWakeLock } from './wakeLock';
-import { readVehicleCard } from '../shared/rideVehicle';
 import { liveSignal } from './liveView';
 import { LIVE_VIBRATION_MS } from './liveTimings';
 import { diagReset, diagInfo, diagClock, diagLine, diagConnected, diagFrame } from './liveDiag'; // DIAG
@@ -861,12 +860,8 @@ export function createLiveRuntime(host: LiveHost) {
     livePositionCreatedAt.set(dTag, createdAt);
 
     const pill = s.share.pill;
-    // A driver says with every position what he is recognized by: the relays keep the newest one only.
-    const type = s.role === 'provider' ? vehiclesOf(s.content)[0] : undefined;
-    const card = type ? readVehicleCard(type) : null;
     const body = JSON.stringify({
       pos,
-      ...(card?.plate.trim() ? { vehicle: { type, ...card } } : {}),
       ...(pill ? { pill: { id: pill.id, seq: pill.seq } } : {}),
       ...(s.share.seenPillSeq > 0 ? { ack: s.share.seenPillSeq } : {}),
     });

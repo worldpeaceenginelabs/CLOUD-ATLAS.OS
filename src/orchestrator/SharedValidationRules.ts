@@ -42,7 +42,6 @@
  * violation.
  */
 
-import { VEHICLE_CARD_MAX, type VehicleCard } from '../shared/rideVehicle';
 import {
   LIVE_END_TTL_SECS,
   LIVE_HANDSHAKE_SECS,
@@ -912,11 +911,6 @@ function validatePosition(event: NostrEvent, ctx: RuleContext): Verdict<Validate
   return pass({ type: 'position', recipient, matchId: dTag.slice(4), expiresAt: expiration.value });
 }
 
-export interface LiveVehicle extends VehicleCard {
-  /** One of LIVE_VEHICLE_IDS. */
-  type: string;
-}
-
 /** What a position event says once decrypted. */
 export interface LivePositionMessage {
   /** The sender's own position, if he has one. */
@@ -925,8 +919,6 @@ export interface LivePositionMessage {
   pill?: { id: string; seq: number };
   /** The highest quick-reply number he has seen from the other side. */
   ack?: number;
-  /** A driver's vehicle, so that his rider finds it; only if he has given a plate. */
-  vehicle?: LiveVehicle;
   /** The sender has ended the match: he cancelled it, the ride is done, or (rider only) the handshake never stood on his side. */
   end?: 'cancel' | 'done' | 'failed';
 }
@@ -956,15 +948,6 @@ export function validatePositionPlaintext(plaintext: string): Verdict<LivePositi
   if (body.ack !== undefined) {
     if (!Number.isInteger(body.ack) || (body.ack as number) < 0) return violation('ack is not a number');
     out.ack = body.ack as number;
-  }
-
-  if (body.vehicle !== undefined) {
-    const v = body.vehicle as any;
-    const fits = (field: keyof VehicleCard) => typeof v?.[field] === 'string' && v[field].length <= VEHICLE_CARD_MAX[field];
-    if (!v || !LIVE_VEHICLE_IDS.includes(v.type) || !fits('plate') || !v.plate.trim() || !fits('color') || !fits('model')) {
-      return violation('vehicle is not a known one with a plate');
-    }
-    out.vehicle = { type: v.type, plate: v.plate, color: v.color, model: v.model };
   }
 
   if (body.end !== undefined) {
