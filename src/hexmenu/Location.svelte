@@ -30,7 +30,7 @@
   }
 
   export let geometry: 'point' | 'route' | 'area' = 'point';
-  /** A route that starts with its drop already chosen ("Search Again"): the dialog opens on the preview. */
+  /** A route with its drop already chosen: after the pickup the dialog goes straight to the preview. */
   export let initialTo: LocalCoords | null = null;
 
   const dispatch = createEventDispatcher<{
@@ -67,9 +67,15 @@
     showNotice('Zoom in closer to pick a precise location.');
   }
 
+  const PICKUP_QUESTION = 'Is this where you are standing? Check the pickup marker on the map.';
+
+  /** How high the camera stands over the rider while he places the pickup (meters). */
+  const PICKUP_VIEW_HEIGHT_M = 300;
+
   let fromCoords: LocalCoords | null = null;
   /** Where the GPS puts the rider: the middle of the circle the pickup may move in. */
   let gpsCoords: LocalCoords | null = null;
+  /** The pickup is being placed: the first step of a route, and "Move Pickup" in the preview. */
   let movingPickup = false;
   let toCoords: LocalCoords | null = null;
   let preview: RoutePreview | null = null;
@@ -99,9 +105,9 @@
     status = 'previewing';
   }
 
-  /** The route as the preview shows it: with the pickup marked, and the circle while the pickup is being moved. */
+  /** The route as the preview shows it (before the drop is chosen: only the pickup), with the circle while the pickup is being moved. */
   function showRoute(): void {
-    if (!fromCoords || !toCoords) return;
+    if (!fromCoords) return;
     clearPreview();
     preview = globe.route.preview(fromCoords, toCoords, {
       fromLabel: 'PICKUP',
@@ -123,14 +129,23 @@
     showRoute();
   }
 
+  /** The camera over the rider, close enough to place the pickup and see the circle. */
+  function flyToPickup(): void {
+    if (!gpsCoords) return;
+    void globe.camera.flyTo({ ...gpsCoords, height: PICKUP_VIEW_HEIGHT_M });
+  }
+
   function startMovingPickup(): void {
     movingPickup = true;
+    flyToPickup();
     showRoute();
   }
 
+  /** The pickup is settled: on to the drop, or back to the preview if there already is one. */
   function usePickup(): void {
     movingPickup = false;
     showRoute();
+    status = toCoords ? 'previewing' : 'picking';
   }
 
   function handlePick(coords: LocalCoords | null): void {
@@ -166,8 +181,9 @@
     toCoords = null;
     toAddress = '';
     toAddressLoading = false;
-    clearPreview();
     globe.pick.clear();
+    // Only the pickup stays on the globe.
+    showRoute();
     status = 'picking';
   }
 
@@ -386,10 +402,10 @@
 
       status = 'picking';
 
-      if (geometry === 'route' && initialTo) {
+      // A route starts with the pickup.
+      if (geometry === 'route') {
         toCoords = initialTo;
-        showRoute();
-        status = 'previewing';
+        startMovingPickup();
       }
 
       if (geometry === 'area') {
@@ -437,10 +453,12 @@
         ? 'Select a location on the globe or search for an address.'
         : geometry === 'area'
           ? 'Drag to select an area on the globe.'
-          : 'Select the destination point on the globe or search for an address.'}
+          : movingPickup
+            ? PICKUP_QUESTION
+            : 'Select the destination point on the globe or search for an address.'}
     </p>
 
-    {#if geometry !== 'area'}
+    {#if geometry !== 'area' && !movingPickup}
       <div class="search-wrapper">
         <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
@@ -491,8 +509,8 @@
         : geometry === 'area'
           ? 'Area selected.'
           : movingPickup
-            ? 'Place the pickup where you will actually wait.'
-            : 'Is this where you are standing? Check the pickup marker on the map.'}
+            ? PICKUP_QUESTION
+            : 'Route selected.'}
     </p>
 
     {#if geometry !== 'area'}
@@ -531,7 +549,7 @@
 
   <div class="actions">
 
-    {#if status === 'previewing' && movingPickup}
+    {#if movingPickup}
       <button class="primary" on:click={usePickup}>
         Use this pickup
       </button>
@@ -550,7 +568,7 @@
           Move Pickup
         </button>
         <button class="secondary" on:click={pickAgain}>
-          Pick again
+          Move Drop
         </button>
       {/if}
 

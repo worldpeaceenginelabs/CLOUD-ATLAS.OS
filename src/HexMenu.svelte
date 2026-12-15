@@ -513,15 +513,13 @@
   function onLocationConfirm(e) {
   selLocation = e.detail;
   locationModalOpen = false;
-  repickTo = null;
   // In LIVE the chosen route is drawn by cesium/LiveLayer.svelte; the picker's own point would lie on top of it.
   if (activeShortcut && e.detail.geometry === 'route') pick.clear();
   }
 
   function onLocationCancel() {
     locationModalOpen = false;
-    repickTo = null;
-    selLocation = null;
+      selLocation = null;
   }
 
   // ─── DERIVED NODE ROWS ───
@@ -803,12 +801,9 @@
         : null,
   });
 
-  /** The drop of the ride that is over, while the route dialog is open again for "Search Again"; null otherwise. */
-  let repickTo = null;
   /** "Search Again" of a rider: once the ride is gone, the route dialog opens with the drop as it was and the pickup at the GPS position. */
   export let repick = false;
   $: if (repick && !locked) {
-    repickTo = selLocation?.geometry === 'route' ? selLocation.to : null;
     locationModalOpen = true;
     dispatch('repicked');
   }
@@ -843,7 +838,7 @@
             : !positionOk
               ? 'Locating…'
               : locationSchema?.source !== 'device' && !locationDone
-                ? 'Choose drop off'
+                ? 'Choose route'
                 : FORM_STEP_LABELS.location
           : FORM_STEP_LABELS.location,
         col: 0, lrow: formLrow, formRow: true, done: locationDone,
@@ -1082,7 +1077,7 @@
   {#if locationModalOpen}
   <Location
   geometry={locationSchema?.geometry ?? 'point'}
-  initialTo={repickTo}
+  initialTo={selLocation?.geometry === 'route' ? selLocation.to : null}
   on:confirm={onLocationConfirm}
   on:cancel={onLocationCancel}
 />

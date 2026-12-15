@@ -66,15 +66,15 @@ export interface RouteHandle {
   remove(): void;
 }
 
-/** Draw a temporary start marker, end marker, and connecting line between two coordinates (and a circle, if asked). */
+/** Draw a temporary start marker, end marker, and connecting line between two coordinates (and a circle, if asked). Without an end: the start marker alone. */
 export function previewRoute(
   viewer: Cesium.Viewer,
   from: Coordinates,
-  to: Coordinates,
+  to: Coordinates | null,
   { startPoint = true, fromLabel, toLabel, circle }: RouteOptions = {}
 ): RouteHandle {
   const startPosition = Cesium.Cartesian3.fromDegrees(from.longitude, from.latitude);
-  const endPosition = Cesium.Cartesian3.fromDegrees(to.longitude, to.latitude);
+  const endPosition = to && Cesium.Cartesian3.fromDegrees(to.longitude, to.latitude);
 
   const startEntity = startPoint
     ? viewer.entities.add({
@@ -90,17 +90,19 @@ export function previewRoute(
       })
     : null;
 
-  const endEntity = viewer.entities.add({
-    position: endPosition,
-    label: toLabel ? pointLabel(toLabel) : undefined,
-    point: {
-      pixelSize: 10,
-      color: ROUTE_COLORS.dropoff,
-      outlineColor: Cesium.Color.BLACK,
-      outlineWidth: 1,
-      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
-    }
-  });
+  const endEntity = endPosition
+    ? viewer.entities.add({
+        position: endPosition,
+        label: toLabel ? pointLabel(toLabel) : undefined,
+        point: {
+          pixelSize: 10,
+          color: ROUTE_COLORS.dropoff,
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 1,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+        }
+      })
+    : null;
 
   const circleEntity = circle
     ? viewer.entities.add({
@@ -114,21 +116,23 @@ export function previewRoute(
       })
     : null;
 
-  const lineEntity = viewer.entities.add({
-    polyline: {
-      positions: [startPosition, endPosition],
-      width: 3,
-      material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLORS.line }),
-      clampToGround: true
-    }
-  });
+  const lineEntity = endPosition
+    ? viewer.entities.add({
+        polyline: {
+          positions: [startPosition, endPosition],
+          width: 3,
+          material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLORS.line }),
+          clampToGround: true
+        }
+      })
+    : null;
 
   return {
     remove(): void {
       if (startEntity) viewer.entities.remove(startEntity);
-      viewer.entities.remove(endEntity);
+      if (endEntity) viewer.entities.remove(endEntity);
       if (circleEntity) viewer.entities.remove(circleEntity);
-      viewer.entities.remove(lineEntity);
+      if (lineEntity) viewer.entities.remove(lineEntity);
     }
   };
 }

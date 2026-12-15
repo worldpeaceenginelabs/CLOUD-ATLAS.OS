@@ -215,7 +215,7 @@ export const route = {
   /** Draw a temporary start marker, end marker, and connecting line between two coordinates. */
   preview(
     from: { longitude: number; latitude: number },
-    to: { longitude: number; latitude: number },
+    to: { longitude: number; latitude: number } | null,
     options?: RouteOptions
   ): RoutePreview {
     return previewRoute(requireViewer(), from, to, options);
