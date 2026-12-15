@@ -69,11 +69,16 @@
   }
 
   const PICKUP_QUESTION = 'Is this where you are standing? Check the pickup marker on the map.';
+  const DROP_QUESTION = 'Is this where you want to go? Check the drop marker on the map.';
 
   /** How high the camera stands over the pickup or the drop while it is placed (meters). */
   const VIEW_HEIGHT_M = 100;
   /** The flight takes as long as that of the My location button. */
   const FLIGHT_S = 1.5;
+
+  /** A route's dialog is named for its step; a single point or an area is a location. */
+  $: title =
+    geometry !== 'route' ? 'LOCATION' : status === 'picking' ? 'DROP' : status === 'previewing' || status === 'error' ? 'ROUTE' : 'PICKUP';
 
   let fromCoords: LocalCoords | null = null;
   /** Where the GPS puts the rider: the middle of the circle the pickup may move in. */
@@ -310,7 +315,8 @@
     selectedIndex = -1;
     searchInput?.blur();
 
-    globe.camera.flyTo({ longitude: coords.longitude, latitude: coords.latitude });
+    if (geometry === 'route') flyOver(coords);
+    else globe.camera.flyTo({ longitude: coords.longitude, latitude: coords.latitude });
     // Draws the same marker a click would and runs it through handlePick
     // via the onPick callback passed to globe.pick.enable() in onMount —
     // no separate point/route branching needed here. handlePick() clears
@@ -491,7 +497,7 @@
 
   <CloseButton onClose={back} />
 
-  <h2>LOCATION</h2>
+  <h2>{title}</h2>
 
   {#if status === 'locating'}
     <p class="hint">Determining your location…</p>
@@ -504,11 +510,13 @@
 
   {:else if status === 'picking'}
     <p class="hint">
-      {geometry === 'point'
-        ? 'Select a location on the globe or search for an address.'
-        : geometry === 'area'
-          ? 'Drag to select an area on the globe.'
-          : 'Select the destination point on the globe or search for an address.'}
+      {geometry === 'route' && toCoords
+        ? DROP_QUESTION
+        : geometry === 'point'
+          ? 'Select a location on the globe or search for an address.'
+          : geometry === 'area'
+            ? 'Drag to select an area on the globe.'
+            : 'Select the destination point on the globe or search for an address.'}
     </p>
 
     {#if geometry !== 'area'}
