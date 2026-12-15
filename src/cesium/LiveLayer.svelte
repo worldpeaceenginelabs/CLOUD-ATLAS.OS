@@ -12,7 +12,13 @@
 
   type Point = { latitude: number; longitude: number };
 
-  export let route: { key: string; from: Point; to: Point } | null = null;
+  export let route: {
+    key: string;
+    from: Point;
+    to: Point | null;
+    circle: { longitude: number; latitude: number; radius: number } | null;
+    draft: boolean;
+  } | null = null;
   export let partner: LocationRingsOptions | null = null;
   /** North stays up, no turning or tilting. */
   export let northUp = false;
@@ -22,7 +28,8 @@
   /** The other side's rings, told apart from one's own at a glance. */
   const PARTNER_COLOR = '#22C55E';
 
-  type Drawn = { handle: RoutePreview; from: Point; to: Point };
+  /** `shape`: what was drawn, to tell when something else is to be drawn. */
+  type Drawn = { handle: RoutePreview; shape: string };
 
   let globeReady = false;
   let drawn: Drawn | null = null;
@@ -41,17 +48,15 @@
       centred = '';
       return;
     }
-    const { from, to } = next;
-    if (
-      !drawn ||
-      drawn.to.latitude !== to.latitude ||
-      drawn.to.longitude !== to.longitude ||
-      drawn.from.latitude !== from.latitude ||
-      drawn.from.longitude !== from.longitude
-    ) {
+    const { from, to, circle } = next;
+    const shape = JSON.stringify([from, to, circle]);
+    if (!drawn || drawn.shape !== shape) {
       removeRoute();
-      drawn = { handle: routeApi.preview(from, to, { fromLabel: 'PICKUP', toLabel: 'DROP' }), from, to };
+      drawn = { handle: routeApi.preview(from, to, { fromLabel: 'PICKUP', toLabel: 'DROP', circle: circle ?? undefined }), shape };
     }
+
+    // A route that is still being chosen is drawn, but the dialog flies the camera.
+    if (next.draft || !to) return;
 
     const wanted = `${next.key}|${full}`;
     if (wanted === centred) return;

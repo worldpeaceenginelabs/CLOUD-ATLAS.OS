@@ -14,7 +14,7 @@
     type LocationValue,
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
-  import { canOpenLocation } from './hexmenu/Location';
+  import { canOpenLocation, type Draft } from './hexmenu/Location';
   import { LIVE_PICKUP } from './live/liveRoutePick';
   import {
     BASE_COL, BASE_ROW, BASE_R, MIN_COLS_VISIBLE, MIN_ROWS_VISIBLE,
@@ -503,7 +503,7 @@
 
   /** THE ONE WAY to the route dialog: a tap on the Location hex, and "Search Again". */
   function openLocation() {
-    const how = canOpenLocation(livePosition, positionOk, locationSchema?.source === 'device');
+    const how = canOpenLocation(positionNeeded, positionOk, locationSchema?.source === 'device');
     if (how === 'retry') devicePosition.retry();
     else if (how === 'open') locationModalOpen = true;
   }
@@ -511,8 +511,6 @@
   function onLocationConfirm(e) {
   selLocation = e.detail;
   locationModalOpen = false;
-  // In LIVE the chosen route is drawn by cesium/LiveLayer.svelte; the picker's own point would lie on top of it.
-  if (activeShortcut && e.detail.geometry === 'route') pick.clear();
   }
 
   function onLocationCancel() {
@@ -629,10 +627,12 @@
   // The Location step is only done while the position is there.
   const devicePosition = deviceLocation.position;
   $: livePosition = showFormShortcut;
+  // A route starts where the person is, in LIVE and anywhere else.
+  $: positionNeeded = livePosition || (showForm && locationRequired && locationSchema?.geometry === 'route');
   let releasePosition: (() => void) | null = null;
   $: {
-    if (livePosition && !releasePosition) releasePosition = devicePosition.retain();
-    else if (!livePosition && releasePosition) {
+    if (positionNeeded && !releasePosition) releasePosition = devicePosition.retain();
+    else if (!positionNeeded && releasePosition) {
       releasePosition();
       releasePosition = null;
     }
@@ -774,7 +774,7 @@
   // marker on the globe (the block below only reacts to a step turning
   // incomplete, which this switch is not).
   $: locationRequired = isLocationRequired(detailsSchema, detailsValues);
-  $: locationDone = !locationRequired || ((!livePosition || positionOk) && isLocationComplete(locationSchema, selLocation));
+  $: locationDone = !locationRequired || ((!positionNeeded || positionOk) && isLocationComplete(locationSchema, selLocation));
   let previousLocationDone = false;
 
   $: if (!locationRequired && selLocation) {
@@ -791,13 +791,21 @@
     previousLocationDone = locationDone;
   }
 
-  // For the map: whether LIVE is chosen, and the route chosen there. Not while the route is being changed.
+  // The route the dialog is working on, while it is open: the map draws it.
+  let draft: Draft | null = null;
+  $: if (!locationModalOpen) draft = null;
+
+  // For the map: whether LIVE is chosen, and the route: the draft while the dialog is open, else the one chosen.
   $: dispatch('live', {
     active: !!activeShortcut,
     route:
-      activeShortcut && !locationModalOpen && locationSchema?.geometry === 'route' && selLocation?.geometry === 'route'
-        ? { from: selLocation.from, to: selLocation.to }
-        : null,
+      locationSchema?.geometry !== 'route'
+        ? null
+        : locationModalOpen
+          ? draft && { ...draft, draft: true }
+          : selLocation?.geometry === 'route'
+            ? { from: selLocation.from, to: selLocation.to }
+            : null,
   });
 
   /** "Search Again" of a rider: once the ride is gone, the route dialog opens with the drop as it was and the pickup at the GPS position. */
@@ -831,7 +839,7 @@
     const base = [
       {
         id: 'location',
-        label: livePosition
+        label: positionNeeded
           ? $devicePosition.status === 'error'
             ? 'Location — retry'
             : !positionOk
@@ -1078,7 +1086,8 @@
   geometry={locationSchema?.geometry ?? 'point'}
   initialFrom={selLocation?.geometry === 'route' ? selLocation.from : null}
   initialTo={selLocation?.geometry === 'route' ? selLocation.to : null}
-  pickup={LIVE_PICKUP}
+  pickup={activeShortcut ? LIVE_PICKUP : null}
+  on:draft={(e) => (draft = e.detail)}
   on:confirm={onLocationConfirm}
   on:cancel={onLocationCancel}
 />

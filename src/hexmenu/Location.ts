@@ -8,12 +8,21 @@
 // pickup; without a rule the pickup may be anywhere) comes in as `pickup`.
 
 import { writable, type Readable } from 'svelte/store';
-import { globe, location as deviceLocation, type RoutePreview } from '../cesium/api';
+import { globe, location as deviceLocation } from '../cesium/api';
 import { autocomplete, reverse, formatShortAddress, type NominatimResult } from '../services/nominatimService';
 
 type Point = { latitude: number; longitude: number };
 export type LocalCoords = { longitude: number; latitude: number };
 export type LocalBox = { west: number; south: number; east: number; north: number };
+/** A circle on the ground around a point; radius in meters. */
+export type Circle = { longitude: number; latitude: number; radius: number };
+
+/** The route as the dialog has it just now: the pickup alone before a drop is chosen, and the circle while the pickup is placed. */
+export interface Draft {
+  from: LocalCoords;
+  to: LocalCoords | null;
+  circle: Circle | null;
+}
 
 // ─── distances ────────────────────────────────────────────────────────
 
@@ -128,6 +137,8 @@ export interface LocationOptions {
   /** Without a rule the pickup may be anywhere. */
   pickup: PickupRule | null;
   blurSearch(): void;
+  /** The map draws the route; the dialog only says what it is just now. */
+  onDraft(draft: Draft): void;
   onConfirm(result: LocationResult): void;
   onCancel(): void;
 }
@@ -155,7 +166,6 @@ export function createLocation(options: LocationOptions) {
   /** The pickup or the drop as it was when "Move Pickup" or "Move Drop" began: what Cancel goes back to. */
   let before: { coords: LocalCoords; address: string } | null = null;
   let toCoords: LocalCoords | null = null;
-  let preview: RoutePreview | null = null;
   let areaBox: LocalBox | null = null;
 
   // Reverse-geocoded labels of the points. A search result brings its own; a tap on the globe leaves them blank and
@@ -321,10 +331,7 @@ export function createLocation(options: LocationOptions) {
 
   // ── the map ──
 
-  function clearPreview(): void {
-    preview?.remove();
-    preview = null;
-
+  function clearArea(): void {
     // No-op if no area picker was ever enabled (point/route geometry) —
     // globe.pick.area.clear() is safe to call regardless, same as
     // globe.pick.clear() already is for point/route.
@@ -332,13 +339,13 @@ export function createLocation(options: LocationOptions) {
     areaBox = null;
   }
 
-  /** The route as the preview shows it (before the drop is chosen: only the pickup), with the circle while the pickup is being moved. */
+  /** Tells the map the route as it is just now (before the drop is chosen: only the pickup), with the circle while the pickup is being moved. */
   function showRoute(): void {
     if (!fromCoords) return;
-    clearPreview();
-    preview = globe.route.preview(fromCoords, toCoords, {
-      fromLabel: 'PICKUP',
-      circle: status === 'pickup' && gpsCoords && pickup ? { ...gpsCoords, radius: pickup.radius } : undefined
+    options.onDraft({
+      from: fromCoords,
+      to: toCoords,
+      circle: status === 'pickup' && gpsCoords && pickup ? { ...gpsCoords, radius: pickup.radius } : null
     });
   }
 
@@ -348,7 +355,7 @@ export function createLocation(options: LocationOptions) {
 
   const stepContext = () => ({ hasDrop: !!toCoords, fromPreview: !!before });
 
-  /** Sets the step and draws the route; the preview shows the whole route. */
+  /** Sets the step and shows the route; the preview shows the whole route. */
   function goTo(next: RouteStep): void {
     status = next;
     showRoute();
@@ -488,7 +495,6 @@ export function createLocation(options: LocationOptions) {
 
     if (!fromCoords || !toCoords) return;
 
-    clearPreview();
     globe.pick.disable();
     options.onConfirm({
       geometry: 'route',
@@ -498,7 +504,7 @@ export function createLocation(options: LocationOptions) {
   }
 
   function cancel(): void {
-    clearPreview();
+    clearArea();
     globe.pick.clear();
     globe.pick.disable();
     // No-op for point/route, same reasoning as clearPreview()'s
@@ -668,7 +674,7 @@ export function createLocation(options: LocationOptions) {
       }
     } catch (err) {
       status = 'error';
-      errorMessage = err instanceof Error ? err.message : 'Position konnte nicht ermittelt werden.';
+      errorMessage = (err as Error).message;
     }
     commit();
   }
@@ -679,7 +685,7 @@ export function createLocation(options: LocationOptions) {
     // Do not clear the picker here. After a successful confirm,
     // HexMenu owns the confirmed location and clears the preview
     // when that workflow state is reset.
-    clearPreview();
+    clearArea();
     globe.pick.disable();
     globe.pick.area.disable();
     if (noticeTimer) clearTimeout(noticeTimer);

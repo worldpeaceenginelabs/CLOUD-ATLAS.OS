@@ -10,7 +10,7 @@
 // rings of the other side.
 
 import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
-import { airDistance, distanceLabel } from '../hexmenu/Location';
+import { airDistance, distanceLabel, type Circle } from '../hexmenu/Location';
 import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
 import { LIVE_PARTNER_STALE_SECS } from './liveTimings';
 import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
@@ -432,7 +432,19 @@ export interface LiveMapRoute {
   /** The camera centres on a route when this changes: a new destination (rider) or a new request (driver). */
   key: string;
   from: Point;
-  to: Point;
+  /** Not chosen yet: the pickup alone. */
+  to: Point | null;
+  circle: Circle | null;
+  /** The route is still being chosen: it is drawn, but the camera stays where the dialog put it. */
+  draft: boolean;
+}
+
+/** The route as the menu has it: the one chosen, or the draft of the dialog. */
+export interface MenuRoute {
+  from: Point;
+  to: Point | null;
+  circle?: Circle | null;
+  draft?: boolean;
 }
 
 export interface LiveMapRings {
@@ -455,13 +467,14 @@ export interface LiveMap {
  */
 export function liveMap(
   record: LiveRecord | null,
-  selection: { from: Point; to: Point } | null,
+  selection: MenuRoute | null,
   now: number
 ): LiveMap {
   const driver = record?.role === 'provider';
   // Without a ride on screen it is what the rider has chosen in the menu.
   const chosen = !record || record.status === 'cancelled';
-  const planned = chosen ? selection : asRoute(driver ? record.offer?.content?.location : record.content?.location);
+  const planned: MenuRoute | null = chosen ? selection : asRoute(driver ? record.offer?.content?.location : record.content?.location);
+  const routeOf = (key: string, r: MenuRoute): LiveMapRoute => ({ key, from: r.from, to: r.to, circle: r.circle ?? null, draft: r.draft ?? false });
   const share = !chosen && (record.status === 'matched' || record.status === 'ended') ? record.share : null;
 
   const other = share?.partner ?? null;
@@ -476,12 +489,12 @@ export function liveMap(
 
   if (!driver) {
     const partner = other ? rings(at(other), 'DRIVER', stale) : null;
-    return { route: planned && { key: `${planned.to.latitude},${planned.to.longitude}`, from: planned.from, to: planned.to }, partner };
+    return { route: planned && routeOf(planned.to ? `${planned.to.latitude},${planned.to.longitude}` : '', planned), partner };
   }
 
   if (!planned) return { route: null, partner: null };
   return {
-    route: { key: record!.offer!.requestId, from: planned.from, to: planned.to },
+    route: routeOf(record!.offer!.requestId, planned),
     partner: other ? rings(at(other), 'RIDER', stale) : null,
   };
 }

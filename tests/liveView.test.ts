@@ -262,7 +262,7 @@ const fix = { lat: 10.31, lon: 123.88 };
 
 test('map: the chosen route starts at the confirmed pickup, keyed by the destination, before and during the ride', () => {
   const chosen = liveMap(null, selection, 0);
-  assert.deepEqual(chosen.route, { key: '10.33,123.9', from: route.from, to: route.to });
+  assert.deepEqual(chosen.route, { key: '10.33,123.9', from: route.from, to: route.to, circle: null, draft: false });
   assert.equal(chosen.partner, null);
   assert.deepEqual(liveMap(record({}), null, 0).route, chosen.route, 'same route after the submit');
   assert.deepEqual(liveMap(record({ status: 'cancelled' }), selection, 0).route, chosen.route);

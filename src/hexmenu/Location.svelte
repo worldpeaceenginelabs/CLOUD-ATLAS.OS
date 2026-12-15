@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
   import CloseButton from '../shared/CloseButton.svelte';
-  import { createLocation, type LocalBox, type LocalCoords, type PickupRule } from './Location';
+  import { createLocation, type Draft, type LocalBox, type LocalCoords, type PickupRule } from './Location';
 
   /**
    * A `transform` on ANY ancestor (e.g. a modal wrapper's own
@@ -44,6 +44,8 @@
           area: LocalBox;
         };
     cancel: void;
+    /** The route as the dialog has it just now. */
+    draft: Draft;
   }>();
 
   let searchInput: HTMLInputElement;
@@ -55,6 +57,7 @@
     initialTo,
     pickup,
     blurSearch: () => searchInput?.blur(),
+    onDraft: (draft) => dispatch('draft', draft),
     onConfirm: (result) => dispatch('confirm', result),
     onCancel: () => dispatch('cancel')
   });
