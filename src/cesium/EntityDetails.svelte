@@ -105,6 +105,8 @@
   const dispatch = createEventDispatcher();
 
   $: isOwner = !!record && !!ownPubkey && record.author === ownPubkey;
+  /** One name for the button and the window it opens. */
+  $: marketingLabel = isOwner ? 'Marketing' : 'Share';
 
   let showMarketing = false;
 
@@ -589,13 +591,13 @@
             {#if record.kind === 'mission'}
               <button class="owner-btn edit" disabled={locked} on:click={startEdit}>Edit</button>
             {/if}
-            <button class="owner-btn marketing" data-onboarding="entity-marketing" disabled={locked} on:click={() => (showMarketing = true)}>Marketing</button>
+            <button class="owner-btn marketing" data-onboarding="entity-marketing" disabled={locked} on:click={() => (showMarketing = true)}>{marketingLabel}</button>
             <button class="owner-btn delete" disabled={locked} on:click={requestDelete}>Delete</button>
           </div>
         {:else}
           <!-- Non-owner: same Marketing panel, just labelled "Share". -->
           <div class="owner-actions">
-            <button class="owner-btn marketing" data-onboarding="entity-share" on:click={() => (showMarketing = true)}>Share</button>
+            <button class="owner-btn marketing" data-onboarding="entity-share" on:click={() => (showMarketing = true)}>{marketingLabel}</button>
           </div>
         {/if}
       {/if}
@@ -616,6 +618,7 @@
     domain={record.kind === 'mission' ? 'mission' : record.domain}
     author={record.author}
     dTag={record.dTag}
+    title={marketingLabel}
     on:close={() => (showMarketing = false)}
   />
 {/if}

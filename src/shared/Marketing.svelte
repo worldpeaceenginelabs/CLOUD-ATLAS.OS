@@ -16,6 +16,8 @@
   export let domain: string;
   export let author: string;
   export let dTag: string;
+  /** Window title and button label alike: "Marketing" for the owner, "Share" for everyone else. */
+  export let title: string;
 
   const dispatch = createEventDispatcher();
 
@@ -62,7 +64,7 @@
 
 <div class="backdrop" on:click={close} />
 <div class="modal-panel" role="dialog" aria-modal="true">
-  <ModalHeader title="Share" onClose={close} />
+  <ModalHeader {title} onClose={close} />
 
   <div class="scroll">
     <p class="lead">Share this listing with a direct link:</p>
