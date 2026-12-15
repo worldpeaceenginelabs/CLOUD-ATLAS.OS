@@ -197,9 +197,12 @@
                 {#if !canShare}Copy Ride{/if}
               </button>
             </div>
-            <p class="warning">{view.shareRide.note}</p>
+            <p class="share-note">{view.shareRide.note}</p>
           {/if}
           <div class="safety">
+            <p class="warning check">
+              ⚠️ Before you start, compare the plate on the vehicle with the plate shown in the app, and compare the Match Code with each other. Both must match.
+            </p>
             <p class="warning">
               ⚠️ If something feels unsafe, trust your instincts. Cancel the ride, then block the other person so you are not matched again, and look for a new match. No ride is worth a risk.
             </p>
@@ -442,6 +445,16 @@
     margin: 0 0 0.4em;
     font-size: 0.9em;
     color: #ffb3b3;
+  }
+
+  .warning.check {
+    color: #fff;
+  }
+
+  .share-note {
+    margin: 0 0 1em;
+    font-size: 0.9em;
+    color: #fff;
   }
 
   .warning:last-child {

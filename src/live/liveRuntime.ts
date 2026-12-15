@@ -284,11 +284,6 @@ export function createLiveRuntime(host: LiveHost) {
       return true;
     }
 
-    // A driver offers rides only with a plate: the matched rider needs it to find him.
-    if (role === 'provider' && !readVehicleDetails(vehiclesOf(content)[0])?.plate.trim()) {
-      return failed('Enter the plate of your vehicle to offer rides.');
-    }
-
     const current = withCurrentPosition(content);
     if ('why' in current) return failed(current.why);
 
@@ -895,22 +890,27 @@ export function createLiveRuntime(host: LiveHost) {
     dispatch(dTag, { type: 'positionResult', ok: sent.delivered, pillSeq: pill?.seq, ...(pos ? { pos } : {}) });
   }
 
+  /** "Search Again": the ride that is over (if any) goes, and the rider confirms his pickup and route again. */
+  function repickRide(over: LiveState | null) {
+    if (over) dispatch(over.dTag, { type: 'dismiss' });
+    dropStart();
+    appStore.update((a) => ({ ...a, repick: true }));
+  }
+
   /**
-   * "Offer Again": a plain new session with the inputs of the ride on screen, or of the one that did not start, from
-   * the position as it is now. "Search Again": the ride goes, and the rider confirms his pickup and route again.
+   * One button for all the ways a ride ends without a match or after one. Rider ("Search Again"): the route dialog
+   * opens, and he submits as always. Driver ("Offer Again"): a plain new session with the inputs of the ride on
+   * screen, or of the one that did not start, from the position as it is now.
    */
   function again() {
     // One that is on its way is not asked for twice.
     if (get(appStore).liveStart?.busy) return;
     const s = liveState;
-    if (!s) {
-      if (asked) void newRide(asked.role, asked.model, asked.content, null);
-    } else if (s.status === 'expired' || s.status === 'ended') {
-      if (s.role === 'requester') {
-        dispatch(s.dTag, { type: 'dismiss' });
-        appStore.update((a) => ({ ...a, repick: true }));
-      } else void newRide(s.role, s.model, s.content, s);
-    }
+    if (s && s.status !== 'expired' && s.status !== 'ended') return;
+    const ride = s ?? asked;
+    if (!ride) return;
+    if (ride.role === 'requester') repickRide(s);
+    else void newRide(ride.role, ride.model, ride.content, s);
   }
 
   /** The partner of the ride that is over is blocked, on this device only: shown at once, entered through the outbox. */
