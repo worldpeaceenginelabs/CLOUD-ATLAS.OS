@@ -78,8 +78,8 @@
   let fromCoords: LocalCoords | null = null;
   /** Where the GPS puts the rider: the middle of the circle the pickup may move in. */
   let gpsCoords: LocalCoords | null = null;
-  /** The pickup as it was when "Move Pickup" began: what Cancel goes back to. */
-  let pickupBefore: { coords: LocalCoords; address: string } | null = null;
+  /** The pickup or the drop as it was when "Move Pickup" or "Move Drop" began: what Cancel goes back to. */
+  let before: { coords: LocalCoords; address: string } | null = null;
   let toCoords: LocalCoords | null = null;
   let preview: RoutePreview | null = null;
   let areaBox: LocalBox | null = null;
@@ -118,15 +118,22 @@
     });
   }
 
-  const stepContext = () => ({ hasDrop: !!toCoords, fromPreview: !!pickupBefore });
+  const stepContext = () => ({ hasDrop: !!toCoords, fromPreview: !!before });
+
+  /** Sets the step and draws the route; the preview shows the whole route. */
+  function goTo(next: RouteStep): void {
+    status = next;
+    showRoute();
+    if (next === 'previewing' && fromCoords && toCoords) {
+      void globe.route.flyTo(fromCoords, toCoords, { duration: FLIGHT_S });
+    }
+  }
 
   function flyOver(point: LocalCoords): void {
     void globe.camera.flyTo({ ...point, height: VIEW_HEIGHT_M }, { duration: FLIGHT_S });
   }
 
   function movePickup(coords: LocalCoords): void {
-    // The tap's own marker would lie on the pickup the route draws.
-    globe.pick.clear();
     if (!gpsCoords || !pickupAllowed(gpsCoords, coords)) {
       showNotice(PICKUP_TOO_FAR);
       return;
@@ -153,7 +160,7 @@
 
   /** "Move Pickup" in the preview: the pickup as it is stays what Cancel goes back to. */
   function movePickupAgain(): void {
-    if (fromCoords) pickupBefore = { coords: fromCoords, address: fromAddress };
+    if (fromCoords) before = { coords: fromCoords, address: fromAddress };
     void placePickup();
   }
 
@@ -163,16 +170,32 @@
       showNotice(PICKUP_TOO_FAR);
       return;
     }
-    pickupBefore = null;
-    status = nextRouteStep(status, 'pickupUsed', stepContext());
+    before = null;
+    goTo(nextRouteStep(status, 'pickupUsed', stepContext()));
+  }
+
+  /** A tapped or searched drop is only proposed: the route shows it, "Use this drop" takes it. */
+  function proposeDrop(coords: LocalCoords): void {
+    toCoords = coords;
+    toAddress = '';
+    toAddressLoading = false;
+    toAddressRequestId++;
     showRoute();
+  }
+
+  function useDrop(): void {
+    before = null;
+    goTo(nextRouteStep(status, 'dropUsed', stepContext()));
   }
 
   function handlePick(coords: LocalCoords | null): void {
     if (!coords) return;
 
-    if (status === 'pickup') {
-      movePickup(coords);
+    if (geometry === 'route') {
+      // The tap's own marker would lie on the point the route draws.
+      globe.pick.clear();
+      if (status === 'pickup') movePickup(coords);
+      else if (status === 'picking') proposeDrop(coords);
       return;
     }
 
@@ -184,23 +207,15 @@
       fromAddress = '';
       fromAddressLoading = false;
       status = 'previewing';
-      return;
     }
-
-    if (!fromCoords) return;
-
-    toCoords = coords;
-    toAddress = '';
-    toAddressLoading = false;
-
-    status = nextRouteStep(status, 'dropPicked', stepContext());
-    showRoute();
   }
 
-  /** "Move Drop": the drop that is there stays until a new one is picked; the camera goes over it. */
+  /** "Move Drop": the drop that is there stays until a new one is used; the camera goes over it. */
   function moveDrop(): void {
+    if (!toCoords) return;
+    before = { coords: toCoords, address: toAddress };
     status = nextRouteStep(status, 'moveDrop', stepContext());
-    if (toCoords) flyOver(toCoords);
+    flyOver(toCoords);
   }
 
   let fromAddressRequestId = 0;
@@ -408,19 +423,25 @@
     if (geometry !== 'route') return cancel();
     const next = nextRouteStep(status, 'back', stepContext());
     if (next === status) return cancel();
-    if (status === 'pickup' && pickupBefore) {
-      fromCoords = pickupBefore.coords;
-      fromAddress = pickupBefore.address;
+    discardProposal();
+    if (next === 'pickup') void placePickup();
+    else goTo(next);
+  }
+
+  /** Cancel: what was proposed goes, what was there before comes back (the first drop has nothing before it). */
+  function discardProposal(): void {
+    if (status === 'pickup' && before) {
+      fromCoords = before.coords;
+      fromAddress = before.address;
       fromAddressLoading = false;
       fromAddressRequestId++;
-      pickupBefore = null;
+    } else if (status === 'picking') {
+      toCoords = before?.coords ?? null;
+      toAddress = before?.address ?? '';
+      toAddressLoading = false;
+      toAddressRequestId++;
     }
-    if (next === 'pickup') {
-      void placePickup();
-    } else {
-      status = next;
-      showRoute();
-    }
+    before = null;
   }
 
   // A route starts where the person is: held while this dialog is open. The
@@ -611,6 +632,11 @@
       </button>
 
     {:else if status === 'picking'}
+      {#if toCoords}
+        <button class="primary" on:click={useDrop}>
+          Use this drop
+        </button>
+      {/if}
       <button class="secondary" on:click={back}>
         Cancel
       </button>

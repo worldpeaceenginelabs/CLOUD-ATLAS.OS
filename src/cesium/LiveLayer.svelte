@@ -57,8 +57,7 @@
     if (wanted === centred) return;
     centred = wanted;
     // As high above the middle of the route as it is long, looking straight down, north up.
-    const { longitude, latitude, distance } = routeApi.view(from, to);
-    void camera.flyTo({ longitude, latitude, height: distance }, { duration: 1 });
+    void routeApi.flyTo(from, to, { duration: 1 });
   }
 
   function syncPartner(next: typeof partner) {

@@ -220,8 +220,11 @@ export const route = {
   ): RoutePreview {
     return previewRoute(requireViewer(), from, to, options);
   },
-  /** Halfway point and straight-line distance. Doesn't need a viewer. */
-  view: routeView
+  /** Fly over the middle of a route, as high as it is long, looking straight down. */
+  flyTo(from: { longitude: number; latitude: number }, to: { longitude: number; latitude: number }, options?: { duration?: number }): Promise<void> {
+    const { longitude, latitude, distance } = routeView(from, to);
+    return flyTo(requireViewer(), { longitude, latitude, height: distance }, options);
+  }
 };
 
 /* -------------------------------------------------------------------------- */

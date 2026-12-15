@@ -308,12 +308,12 @@ test('route steps: pickup, then drop, then preview; a drop that is there skips i
   const drop = { hasDrop: true, fromPreview: false };
   assert.equal(nextRouteStep('pickup', 'pickupUsed', none), 'picking');
   assert.equal(nextRouteStep('pickup', 'pickupUsed', drop), 'previewing');
-  assert.equal(nextRouteStep('picking', 'dropPicked', drop), 'previewing');
-  assert.equal(nextRouteStep('previewing', 'dropPicked', drop), 'previewing', 'a tap in the preview picks the drop again');
+  assert.equal(nextRouteStep('picking', 'dropUsed', drop), 'previewing');
+  assert.equal(nextRouteStep('previewing', 'dropUsed', drop), 'previewing', 'no drop to use in the preview');
   assert.equal(nextRouteStep('previewing', 'movePickup', drop), 'pickup');
   assert.equal(nextRouteStep('picking', 'movePickup', none), 'pickup');
   assert.equal(nextRouteStep('previewing', 'moveDrop', drop), 'picking');
-  assert.equal(nextRouteStep('pickup', 'dropPicked', drop), 'pickup', 'no drop while the pickup is placed');
+  assert.equal(nextRouteStep('pickup', 'dropUsed', drop), 'pickup', 'no drop while the pickup is placed');
   assert.equal(nextRouteStep('pickup', 'moveDrop', none), 'pickup');
   assert.equal(nextRouteStep('previewing', 'pickupUsed', drop), 'previewing');
 });
@@ -324,7 +324,8 @@ test('route steps: Cancel and the close button go one step back, or stay where t
   assert.equal(back('pickup', true, false), 'pickup', 'the start with a drop that was there: the same');
   assert.equal(back('picking', false, false), 'pickup', 'the first drop goes back to the pickup');
   assert.equal(back('pickup', true, true), 'previewing', 'Move Pickup goes back to the preview');
-  assert.equal(back('picking', true, false), 'previewing', 'Move Drop goes back to the preview');
+  assert.equal(back('picking', true, true), 'previewing', 'Move Drop goes back to the preview');
+  assert.equal(back('picking', true, false), 'pickup', 'a first drop that is only proposed goes back to the pickup');
   assert.equal(back('previewing', true, false), 'previewing', 'the preview closes the dialog');
   assert.equal(back('locating', false, false), 'locating');
   assert.equal(back('error', false, false), 'error');

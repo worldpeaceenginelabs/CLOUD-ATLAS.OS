@@ -21,10 +21,10 @@ export function pickupAllowed(live: Point, pickup: Point): boolean {
  */
 export type RouteStep = 'locating' | 'pickup' | 'picking' | 'previewing' | 'error';
 
-export type RouteEvent = 'pickupUsed' | 'dropPicked' | 'movePickup' | 'moveDrop' | 'back';
+export type RouteEvent = 'pickupUsed' | 'dropUsed' | 'movePickup' | 'moveDrop' | 'back';
 
 /**
- * `hasDrop`: a drop is chosen. `fromPreview`: the pickup is being moved from the preview, so there is one to go back to.
+ * `hasDrop`: a drop is chosen. `fromPreview`: the pickup or the drop is being moved from the preview, so there is one to go back to.
  * `back` (Cancel, and the close button): one step back; where there is none, the step stays and the dialog closes.
  */
 export type RouteContext = { hasDrop: boolean; fromPreview: boolean };
@@ -35,13 +35,13 @@ export function nextRouteStep(step: RouteStep, event: RouteEvent, { hasDrop, fro
       return 'pickup';
     case 'pickupUsed':
       return step === 'pickup' ? (hasDrop ? 'previewing' : 'picking') : step;
-    case 'dropPicked':
-      return step === 'pickup' ? step : 'previewing';
+    case 'dropUsed':
+      return step === 'picking' ? 'previewing' : step;
     case 'moveDrop':
       return step === 'previewing' ? 'picking' : step;
     case 'back':
       if (step === 'pickup') return fromPreview ? 'previewing' : step;
-      if (step === 'picking') return hasDrop ? 'previewing' : 'pickup';
+      if (step === 'picking') return fromPreview ? 'previewing' : 'pickup';
       return step;
   }
 }
