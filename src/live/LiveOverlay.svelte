@@ -29,12 +29,10 @@
   export let offline = false;
   /** The validated time in unix seconds (for "40 s ago"); 0 while it is not known. */
   export let now = 0;
-  /** This device's position, for the distances; null while there is none. */
-  export let here: { lat: number; lon: number } | null = null;
 
   const dispatch = createEventDispatcher();
 
-  $: view = liveView(record, now, start, offline, here);
+  $: view = liveView(record, now, start, offline);
 
   /** The question that is open. It closes by itself when the screen no longer asks it (the other side's end arrives). */
   let asking: 'abort' | 'finish' | 'block' | null = null;
@@ -132,9 +130,6 @@
     {#if view.card}
       <div class="match-card">
         <h4>{view.card.title}</h4>
-        {#if view.info}
-          <p class="detail">{view.info}</p>
-        {/if}
         {#each view.details as detail}
           <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
         {/each}

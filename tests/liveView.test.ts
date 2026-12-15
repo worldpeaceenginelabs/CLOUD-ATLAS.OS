@@ -1,8 +1,7 @@
 // liveView: which screen the LIVE overlay shows for which record. No interface needed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { liveMap, liveSignal, liveView } from '../src/live/liveView';
-import { formatDistance } from '../src/shared/distance';
+import { liveMap, liveView } from '../src/live/liveView';
 import type { LiveRecord } from '../src/orchestrator/appStore';
 import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
@@ -135,11 +134,11 @@ test('the driver is told why a request is gone', () => {
 
 test('matched: no position yet, then the position with its age from the validated time; the quick replies are the own side\'s', () => {
   const none = liveView(record({ status: 'matched', share: { own: null, partner: null, pill: null, partnerPill: null } }), 1000)!;
-  assert.equal(none.info, 'Ride 2.3 km · no position yet');
+  assert.equal(none.info, 'no position yet');
   assert.deepEqual(none.share!.pills.map((p) => p.id), ['waiting_here', 'be_there_shortly', 'different_spot']);
 
   const seen = liveView(record({ status: 'matched', share: { own: null, partner: { lat: 10.3, lon: 123.9, at: 960 }, pill: { id: 'waiting_here', status: 'sent' }, partnerPill: { id: 'on_my_way', at: 900 } } }), 1000)!;
-  assert.equal(seen.info, 'Ride 2.3 km · seen 40 s ago');
+  assert.equal(seen.info, 'seen 40 s ago');
   assert.equal(seen.share!.partnerPill, '“On my way” · 1 min ago');
   assert.deepEqual(seen.share!.pills.map((p) => p.mark), ['✓', null, null]);
 
@@ -150,7 +149,7 @@ test('matched: no position yet, then the position with its age from the validate
   assert.deepEqual(driver.share!.pills.map((p) => p.id), ['on_my_way', 'stuck_in_traffic', 'almost_there', 'i_am_here']);
 
   const noTime = liveView(record({ status: 'matched', share: { own: null, partner: { lat: 1, lon: 2, at: 960 }, pill: null, partnerPill: null } }), 0)!;
-  assert.equal(noTime.info, 'Ride 2.3 km');
+  assert.equal(noTime.info, null);
 
   // Pickup leads to where the rider is now, not to where he asked from.
   const offer = { requestId: 'live-requester-1', content: { location: route, categoryId: 'person' } };
@@ -290,32 +289,4 @@ test('map: from the match on the rings follow the other side, faded when old', (
   assert.deepEqual(rider('matched', 1000).partner, { ...there, label: 'DRIVER', stale: false });
   assert.equal(rider('matched', 2000).partner?.stale, true);
   assert.equal(rider('ended', 2000).partner?.stale, false);
-});
-
-test('distances: written in meters below a kilometer, then in km', () => {
-  assert.equal(formatDistance(803), '800 m');
-  assert.equal(formatDistance(997), '1 km');
-  assert.equal(formatDistance(5230), '5.2 km');
-  assert.equal(formatDistance(23400), '23 km');
-});
-
-test('distances: ride for the rider while searching, pickup and ride on the request card and after the match', () => {
-  const offer = { requestId: 'live-requester-1', content: { location: route } };
-  assert.match(liveView(record({}))!.info!, /^Ride [\d.]+ km$/);
-  const card = liveView(record({ role: 'provider', content: point, offer }), 0, null, false, fix)!;
-  assert.match(card.info!, /^Pickup \d+ m · Ride [\d.]+ km$/);
-  assert.match(liveView(record({ role: 'provider', content: point, offer }))!.info!, /^Ride /, 'without a position no pickup distance');
-  assert.match(liveView(record({ status: 'matched', share }), 1000, null, false, fix)!.info!, /^Pickup [\d.]+ k?m · Ride [\d.]+ km · seen /);
-  assert.equal(liveView(record({ status: 'ended', share }), 1000, null, false, fix)!.info, null);
-});
-
-test('signal: a new request for the driver and the match, nothing else', () => {
-  const offer = (id: string) => ({ requestId: id, content: { location: route } });
-  const driver = (over: Partial<LiveRecord>) => record({ role: 'provider', content: point, ...over });
-  assert.equal(liveSignal(driver({}), driver({ offer: offer('a') })), true);
-  assert.equal(liveSignal(driver({ offer: offer('a') }), driver({ offer: offer('a') })), false);
-  assert.equal(liveSignal(driver({ offer: offer('a') }), driver({ offer: offer('b') })), true);
-  assert.equal(liveSignal(record({ status: 'confirming' }), record({ status: 'matched' })), true);
-  assert.equal(liveSignal(record({ status: 'matched' }), record({ status: 'matched' })), false);
-  assert.equal(liveSignal(null, record({ status: 'matched' })), false, 'read back after a restart');
 });

@@ -10,6 +10,7 @@
 import {
   buildFilter,
   type NostrClient,
+  type NostrEvent,
   type NostrFilter,
   type SubscriptionHandle,
 } from '../nostr';
@@ -68,11 +69,10 @@ import {
   loadLiveOrders,
   saveLive,
   type StoredLiveOrder,
+  type StoredOrder,
 } from './liveSessionStore';
 import { createLiveWakeLock } from './wakeLock';
-import { liveSignal } from './liveView';
-import { LIVE_VIBRATION_MS } from './liveTimings';
-import { diagReset, diagInfo, diagClock, diagLine, diagConnected, diagFrame } from './liveDiag'; // DIAG
+import { diagReset, diagInfo, diagClock, diagLine, diagConnected, diagFrame, diagLink } from './liveDiag'; // DIAG
 
 /** The hooks the pipeline's results go to. */
 export interface IngestHooks {
@@ -106,16 +106,11 @@ export type LiveRuntimeApi = ReturnType<typeof createLiveRuntime>;
  */
 const WITHOUT_TIME: ReadonlySet<LiveInput['type']> = new Set(['dismiss', 'cancel', 'userEnd', 'userAccept', 'userReject', 'userPill', 'partnerBlocked', 'acceptTimeout']);
 
-/** Fewer relays than this cannot confirm anything: no new ride is started and no accept is sent. */
-const RELAYS_TO_CONFIRM = 2;
-
 export function createLiveRuntime(host: LiveHost) {
   const { ingestRaw } = host;
 
   /** `created_at` of the last claim we published per LIVE session: a status change within the second of a heartbeat must still be newer. */
   const liveLastCreatedAt = new Map<string, number>();
-  /** The claim id last published per session. */
-  const liveClaimIds = new Map<string, string>();
 
   /**
    * A LIVE ride that is running (searching, confirming or matched) has
@@ -268,8 +263,7 @@ export function createLiveRuntime(host: LiveHost) {
     client?.reconnectNow();
     const wait = liveTimings.relayWaitSecs * 1000;
     const relays = await client?.waitReady({
-      expectedRelays: RELAYS_TO_CONFIRM,
-      minRelaysAfterSettle: RELAYS_TO_CONFIRM,
+      expectedRelays: 1,
       settleQuietMs: wait,
       timeoutMs: wait,
     });
@@ -354,6 +348,10 @@ export function createLiveRuntime(host: LiveHost) {
   let markRestored: () => void;
   const restored = new Promise<void>((resolve) => (markRestored = resolve));
 
+  /** Resolved once the stored outbox has been read: nothing is put into it from outside before that. */
+  let markOrdersLoaded: () => void;
+  const ordersLoaded = new Promise<void>((resolve) => (markOrdersLoaded = resolve));
+
   const isRestored = () => appStore.update((s) => (s.liveRestored ? s : { ...s, liveRestored: true }));
 
   /**
@@ -373,6 +371,7 @@ export function createLiveRuntime(host: LiveHost) {
 
   async function restoreLiveSession() {
     liveOrders = await loadLiveOrders();
+    markOrdersLoaded();
 
     const client = host.getClient();
     if (!client) return;
@@ -455,7 +454,7 @@ export function createLiveRuntime(host: LiveHost) {
 
   /**
    * A driver's accept goes out as soon as there is a validated time, enough relays and a request that is still alive.
-   * After LIVE_ACCEPT_WAIT_SECS it is given up, unless two relays have confirmed it by then.
+   * After LIVE_ACCEPT_WAIT_SECS it is given up, unless a relay has confirmed it by then.
    */
   async function sendAccept(dTag: string) {
     const claimNo = liveState!.claimNo;
@@ -468,7 +467,7 @@ export function createLiveRuntime(host: LiveHost) {
     let now: number | null;
     while ((now = await waitForTime(waiting)) !== null) {
       const connected = host.getClient()?.getConnectedRelayUrls().length ?? 0;
-      if (connected >= RELAYS_TO_CONFIRM && (liveState as DriverState).currentOffer!.expiresAt > now) {
+      if (connected > 0 && (liveState as DriverState).currentOffer!.expiresAt > now) {
         dispatch(dTag, { type: 'acceptSend' }, now);
         return;
       }
@@ -505,6 +504,7 @@ export function createLiveRuntime(host: LiveHost) {
     const client = host.getClient();
     if (client) {
       client.onFrame = diagFrame;
+      client.onLink = diagLink;
       diagConnected(client.getConnectedRelayUrls());
     }
     const s = liveState;
@@ -528,8 +528,6 @@ export function createLiveRuntime(host: LiveHost) {
     if (!liveState) return;
     diagState(); // DIAG
     const record = toLiveRecord(liveState);
-    // Not on every device: iPhone and iPad cannot vibrate from a web page.
-    if (liveSignal(appStore.get().live, record)) navigator.vibrate?.(LIVE_VIBRATION_MS);
     appStore.update((s) => ({ ...s, live: record }));
     void refreshLiveNow();
   }
@@ -582,11 +580,7 @@ export function createLiveRuntime(host: LiveHost) {
    * machine's stripped state, shown as a frozen picture until "Close".
    */
   function destroyLiveSession(dTag: string) {
-    const client = host.getClient();
     stopLiveRuntime();
-    // The last claim must not be followed by an older one handed to a relay that connects later.
-    client?.forgetReplaceable(liveClaimIds.get(dTag) ?? dTag, LIVE_KIND);
-    liveClaimIds.delete(dTag);
     liveLastCreatedAt.delete(dTag);
     livePositionCreatedAt.delete(dTag);
     host.forgetSeen(liveSeenIds);
@@ -708,24 +702,18 @@ export function createLiveRuntime(host: LiveHost) {
       liveLastCreatedAt.set(dTag, createdAt);
       claimNo = liveState.claimNo;
 
-      const claimId = claimIdOf(liveState);
-      const before = liveClaimIds.get(dTag);
-      // A claim id that was left behind must not be handed to a relay that connects later.
-      if (before && before !== claimId) client.forgetReplaceable(before, LIVE_KIND);
-      liveClaimIds.set(dTag, claimId);
-
       const accept = acceptOf(liveState);
 
-      // Delivered = at least two distinct relays answered OK. Fewer: the claim is not reliably out there.
+      // Delivered = a relay answered OK. None: the claim is not out there.
       const published = await client.publishReplaceableConfirmed({
-        dTag: claimId,
+        dTag: claimIdOf(liveState),
         kind: LIVE_KIND,
         tags: claimTags(liveState, expiresAt),
         content: claimBody(liveState, accept ? client.encrypt(accept.to, JSON.stringify(accept.body)) : undefined),
         createdAt,
       });
 
-      diagLine(`Eigene${liveState.role === 'provider' ? 's Angebot' : ' Anfrage'} gesendet: ${published.confirmedBy.length} Relays bestätigt`); // DIAG
+      diagLine(`Eigene${liveState.role === 'provider' ? 's Angebot' : ' Anfrage'} gesendet: ${published.delivered ? 'bestätigt' : 'NICHT bestätigt'}`); // DIAG
       return { ok: published.delivered, expiresAt, accept: published.delivered && !!accept };
     })();
 
@@ -753,12 +741,11 @@ export function createLiveRuntime(host: LiveHost) {
       content: action.body,
       createdAt,
     });
-    client.forgetReplaceable(action.claimId, LIVE_KIND);
   }
 
-  // ─── the outbox: what has to happen although its session is gone ───
+  // ─── the outbox: what has to happen although what asked for it is gone ───
 
-  let liveOrders: StoredLiveOrder[] = [];
+  let liveOrders: StoredOrder[] = [];
   let liveOrdersTimer: ReturnType<typeof setTimeout> | undefined;
   let liveOrdersRunning = false;
   /** Something was added while a run was under way: it goes right after. */
@@ -792,7 +779,18 @@ export function createLiveRuntime(host: LiveHost) {
     return sent.delivered;
   }
 
-  function dropOrder(order: StoredLiveOrder) {
+  /** A listing or mission was deleted: its marker goes out like every other order. */
+  async function queueDelete(event: NostrEvent) {
+    await ordersLoaded;
+    const client = host.getClient();
+    if (!client) return;
+    const id = `delete:${event.kind}:${event.tags.find((t) => t[0] === 'd')?.[1]}`;
+    liveOrders = [...liveOrders.filter((o) => o.id !== id), { kind: 'delete', id, from: client.pubkey, event }];
+    persist();
+    void flushLiveOrders();
+  }
+
+  function dropOrder(order: StoredOrder) {
     liveOrders = liveOrders.filter((o) => o !== order);
     persist();
   }
@@ -802,14 +800,15 @@ export function createLiveRuntime(host: LiveHost) {
 
   /** The blocks that wait are entered (that needs a validated time, no relays). */
   async function applyBlocks() {
-    for (const order of ownOrders().filter((o) => o.kind === 'block')) {
-      if (await host.block(order.to)) dropOrder(order);
+    for (const order of ownOrders()) {
+      if (order.kind === 'block' && (await host.block(order.to))) dropOrder(order);
     }
   }
 
   /**
-   * Works through the outbox: blocks first, then the messages; each stays until two relays confirmed it. A message is
-   * built and signed now, with the validated time of now.
+   * Works through the outbox: blocks first, then the messages; each stays until a relay confirmed it. A ride's
+   * message is built and signed now, with the validated time of now; a deletion is signed already and given up once
+   * it has run out.
    */
   async function flushLiveOrders() {
     const client = host.getClient();
@@ -828,7 +827,11 @@ export function createLiveRuntime(host: LiveHost) {
         if (order.kind === 'block') continue;
         const now = await getNow();
         if (now === null) break;
-        if (await sendEndEvent(order.to, order.requestId, order.kind, Math.max(now, order.notBefore))) dropOrder(order);
+        const done =
+          order.kind === 'delete'
+            ? Number(order.event.tags.find((t) => t[0] === 'expiration')?.[1]) <= now || (await client.sendConfirmed(order.event))
+            : await sendEndEvent(order.to, order.requestId, order.kind, Math.max(now, order.notBefore));
+        if (done) dropOrder(order);
       }
     } finally {
       liveOrdersRunning = false;
@@ -941,6 +944,7 @@ export function createLiveRuntime(host: LiveHost) {
     start: (role: 'requester' | 'provider', model: string, content: Record<string, any>) => newRide(role, model, content, null),
     restore,
     tap,
+    queueDelete,
     isBusy: liveBusy,
     /** A ride is open: asked for, running, or over and still on screen. */
     isOpen: () => !!liveState || !!get(appStore).liveStart,

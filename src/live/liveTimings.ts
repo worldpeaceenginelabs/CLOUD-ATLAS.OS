@@ -69,9 +69,6 @@ export const LIVE_POSITION_RETRY_SECS = 5;
 /** The partner's marker on the map is drawn faded once his position is older than this. */
 export const LIVE_PARTNER_STALE_SECS = 60;
 
-/** The vibration for a new ride request and for the match, in ms: one long, two short. */
-export const LIVE_VIBRATION_MS = [700, 200, 200, 150, 200];
-
 // ─── After the end ──────────────────────────────────────────────────
 
 /** Pause between two tries while the partner could not be told yet. */

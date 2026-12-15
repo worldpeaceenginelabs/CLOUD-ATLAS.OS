@@ -3,7 +3,6 @@
   import { globe, location as deviceLocation, type RoutePreview } from '../cesium/api';
   import { autocomplete, reverse, formatShortAddress, type NominatimResult } from '../services/nominatimService';
   import CloseButton from '../shared/CloseButton.svelte';
-  import { distanceMeters, formatDistance } from '../shared/distance';
 
   /** Local to this component — not shared with or imported from cesium/api.ts. */
   type LocalCoords = { longitude: number; latitude: number };
@@ -465,9 +464,6 @@
             <p class="address-display">{toAddress}</p>
           {/if}
         </div>
-        {#if fromCoords}
-          <p class="hint">Ride {formatDistance(distanceMeters(fromCoords, toCoords))}</p>
-        {/if}
       {/if}
     {/if}
   {/if}

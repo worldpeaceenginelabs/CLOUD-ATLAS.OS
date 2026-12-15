@@ -56,6 +56,7 @@
     NostrClient,
     buildFilter,
     type NostrFilter,
+    type ReplaceableEventInput,
     type SubscriptionHandle,
   } from './nostr';
   import { encode } from './orchestrator/geohash';
@@ -124,9 +125,7 @@
   import { isInteractionMode, type LocationValue } from './hexmenu/domains';
   import { createLiveRuntime, type IngestHooks } from './live/liveRuntime';
   import LiveOverlay from './live/LiveOverlay.svelte';
-  import { location as deviceLocation } from './cesium/api';
-
-  const devicePosition = deviceLocation.position;
+  import { diagLine } from './live/liveDiag'; // DIAG
   import ListingResultList from './listing/ListingResultList.svelte';
 
   // ─── Tuning constants (orchestrator's own policy, not infrastructure) ──
@@ -173,10 +172,7 @@
    */
   export let deleteRequest: { id: string; kind: 'listing' | 'mission' } | null = null;
 
-  $: if (deleteRequest) {
-    if (deleteRequest.kind === 'mission') deleteOwnMission(deleteRequest.id);
-    else deleteOwnListing(deleteRequest.id);
-  }
+  $: if (deleteRequest) deleteOwn(deleteRequest.id, deleteRequest.kind);
 
   /**
    * A key pasted into the profile panel (see profile/ProfilePanel.svelte).
@@ -219,7 +215,8 @@
    * this one prop, same as any other Svelte event forwarding in this app.
    */
   export let missionSubmit: {
-    dTag?: string;
+    /** Chosen by the form: the same for every try it makes, so a second try replaces the first. */
+    dTag: string;
     title: string;
     description: string;
     location: MissionLocation;
@@ -259,10 +256,13 @@
   // which renders the actual Abort control.
 
   let activeWorkflowToken: symbol | null = null;
+  /** The running workflow publishes: it cannot be aborted. What was published is in the person's list, to be deleted there. */
+  let publishing = false;
 
-  function beginWorkflow(): symbol {
+  function beginWorkflow(publishes = false): symbol {
     const token = Symbol('workflow');
     activeWorkflowToken = token;
+    publishing = publishes;
     appStore.update((s) => ({ ...s, inFlight: true, lastError: null }));
     return token;
   }
@@ -270,6 +270,7 @@
   /** The one and only place inFlight goes back to false — clears the workflow token first, so any already-in-flight await's guard check fails from this point on. */
   function endWorkflow(patch: Partial<AppState> = {}) {
     activeWorkflowToken = null;
+    publishing = false;
     // lastError is reset here too (a patch can still set a fresh one): otherwise
     // a "still busy" notice from rejectWhileBusy() would outlive the workflow
     // that caused it.
@@ -285,10 +286,10 @@
    * workflow that is legitimately running.
    */
   function rejectWhileBusy(what: string) {
-    console.warn(`[Orchestrator] Ignoring ${what} — a workflow is already active. Use Abort first.`);
+    console.warn(`[Orchestrator] Ignoring ${what} — a workflow is already active.`);
     appStore.update((s) => ({
       ...s,
-      lastError: 'Still syncing — try again when it has finished (or abort it).',
+      lastError: 'Still syncing — try again when it has finished.',
     }));
   }
 
@@ -367,8 +368,8 @@
   // Missions are one global stream, so their tombstones are watched globally:
   // live here, the older ones are caught up by the mission sync.
   // Listing tombstones are not: a search asks for the tombstones of exactly
-  // the listings it shows (see fetchTombstonesFor), and each relay is asked
-  // once for the caller's own on connect (see checkOwnTombstonesOnRelay).
+  // the listings it shows (see fetchTombstonesFor), and the caller's own come
+  // with his entries from each relay on connect (see fetchOwnEntries).
   // A tombstone only has to outlive the longest-lived copy of what it
   // retires — see tombstoneExpiration() in SharedValidationRules.ts.
   let missionTombstoneSub: SubscriptionHandle | null = null;
@@ -511,7 +512,10 @@
         if (paged) events.push(paged);
       });
 
-      return { events, complete: answer.complete };
+      // An answer of which something could not be saved counts as not received: it is asked for again.
+      const saved = !results.some((r) => r.status === 'error' && r.unsaved);
+
+      return { events, complete: answer.complete && saved };
     };
   }
 
@@ -526,7 +530,7 @@
    * flood of events does not make the check endless — it is over the limit
    * long before the cap.
    */
-  async function fetchAuthorEvents(pubkey: string, now: number): Promise<void> {
+  async function fetchAuthorEvents(pubkey: string, now: number, urls?: string[]): Promise<void> {
     if (!client) return;
 
     const base = buildFilter({ kinds: [LISTING_KIND, MISSION_KIND, LIVE_KIND], authors: [pubkey] });
@@ -534,7 +538,7 @@
     // Each relay's answer is run through the pipeline (relayPage) before the next page is asked for,
     // so what one relay claims can never take the place of what another really delivered.
     await Promise.all(
-      client.getConnectedRelayUrls().map((url) =>
+      (urls ?? client.getConnectedRelayUrls()).map((url) =>
         runRelayPages(relayPage(url, LISTING_QUERY_TIMEOUT_MS), base, {
           since: horizonSecs(now),
           limit: AUTHOR_FETCH_PAGE_LIMIT,
@@ -568,9 +572,10 @@
    * Asks the relays what the caller has published and still counts, runs it
    * through the pipeline (so only verified events count, and tombstones and
    * expirations apply), and says whether one more of this class may be
-   * published. Sets the error and returns false if not.
+   * published. The one that is about to be published does not count against
+   * itself (an edit, or a second try). Sets the error and returns false if not.
    */
-  async function checkPublishLimit(entityClass: 'listing' | 'mission', createdAt: number): Promise<boolean> {
+  async function checkPublishLimit(entityClass: 'listing' | 'mission', createdAt: number, dTag: string): Promise<boolean> {
     if (!client) return false;
 
     await fetchAuthorEvents(client.pubkey, createdAt);
@@ -578,7 +583,9 @@
     // Counted as every receiver will count: at the `created_at` of the event that is about to be signed.
     const active = await pipeline.activeEntities(client.pubkey, createdAt);
 
-    if (remainingSlots(active, entityClass) > 0) return true;
+    const others = { ...active, [entityClass]: active[entityClass].filter((d) => d !== dTag) };
+
+    if (remainingSlots(others, entityClass) > 0) return true;
 
     setError(
       entityClass === 'mission'
@@ -593,68 +600,38 @@
   // Payload contract (§1)
   // ═══════════════════════════════════════════════════════════════════
 
-  /** Publish a tombstone for one of the caller's own listings and wait for it to come back through the normal receive path (§3.2/§4), same as any other listing mutation. `id` is the `${author}:${dTag}` logical id shown in the store. */
-  async function deleteOwnListing(id: string) {
+  /**
+   * Deletes one of the caller's own listings or missions (`id`: the
+   * `${author}:${dTag}` shown in the store). It is gone here at once and
+   * remembered as deleted: the pipeline keeps the marker, so no relay's answer
+   * brings it back. The marker goes out through the outbox (liveRuntime.ts).
+   * Not a workflow: nothing is waited for.
+   */
+  async function deleteOwn(id: string, entity: 'listing' | 'mission') {
     if (!client) return;
-
-    if (activeWorkflowToken) {
-      rejectWhileBusy('delete request');
-      return;
-    }
 
     const createdAt = await stampFor(id);
 
     if (createdAt === null) {
-      setError(TIME_UNAVAILABLE);
+      // Not setError(): that would end a workflow that is running.
+      appStore.update((s) => ({ ...s, lastError: TIME_UNAVAILABLE }));
       return;
     }
 
-    const dTag = id.slice(id.indexOf(':') + 1);
-    const marker = client.publishDeletionMarker(
-      dTag,
+    const kind = entity === 'mission' ? MISSION_KIND : LISTING_KIND;
+    const marker = client.signReplaceable({
+      dTag: id.slice(id.indexOf(':') + 1),
+      kind,
+      tags: [['t', DELETION_TAG_VALUE], ['expiration', String(tombstoneExpiration(kind, createdAt))]],
+      content: '',
       createdAt,
-      [['expiration', String(tombstoneExpiration(LISTING_KIND, createdAt))]],
-      LISTING_KIND,
-    );
+    });
 
-    const own = await client.query(
-      { kinds: [LISTING_KIND], ids: [marker.id] },
-      { timeoutMs: LISTING_QUERY_TIMEOUT_MS, retries: 1 },
-    );
+    if (entity === 'mission') removeMissionFromStore(id);
+    else forgetListing(id);
 
-    await ingestRaw(fromQuery(own, 'echo'));
-  }
-
-  /** Same as deleteOwnListing, for a Mission's replaceable identity/kind instead of a listing's. */
-  async function deleteOwnMission(id: string) {
-    if (!client) return;
-
-    if (activeWorkflowToken) {
-      rejectWhileBusy('delete request');
-      return;
-    }
-
-    const createdAt = await stampFor(id);
-
-    if (createdAt === null) {
-      setError(TIME_UNAVAILABLE);
-      return;
-    }
-
-    const dTag = id.slice(id.indexOf(':') + 1);
-    const marker = client.publishDeletionMarker(
-      dTag,
-      createdAt,
-      [['expiration', String(tombstoneExpiration(MISSION_KIND, createdAt))]],
-      MISSION_KIND,
-    );
-
-    const own = await client.query(
-      { kinds: [MISSION_KIND], ids: [marker.id] },
-      { timeoutMs: MISSION_QUERY_TIMEOUT_MS, retries: 1 },
-    );
-
-    await ingestRaw(fromQuery(own, 'echo'));
+    await live.queueDelete(marker);
+    await ingestRaw([{ raw: marker, source: 'echo' }]);
   }
 
   /**
@@ -769,7 +746,7 @@
       return;
     }
 
-    const token = beginWorkflow();
+    const token = beginWorkflow(policy.mode === 'LISTING' && action === 'offer');
 
     // Everything below depends on the time: without a validated one nothing is searched or published.
     const now = await getNow();
@@ -784,10 +761,51 @@
     void startMissionBackground();
 
     if (policy.mode === 'LISTING' && action === 'offer') {
-      await publishListing(domain, effectiveModel, anypay, content, policy, token);
+      await orFailed(token, () => publishListing(domain, effectiveModel, anypay, content, policy, token));
     } else {
       await searchListings(effectiveModel, content, policy, token, now);
     }
+  }
+
+  /** Whatever breaks while publishing ends the workflow: nothing is left hanging. */
+  async function orFailed(token: symbol, publish: () => Promise<void>) {
+    try {
+      await publish();
+    } catch (err) {
+      console.warn('[Orchestrator] Publishing failed:', err);
+      if (activeWorkflowToken === token) setError('Failed to publish.');
+    }
+  }
+
+  /**
+   * Sends one of our own listings or missions. It is published once a relay said
+   * OK; then it is asked back and taken in like anything else a relay delivers.
+   * False: not published, or the workflow is not this one any more.
+   */
+  async function publishOwn(
+    input: ReplaceableEventInput & { kind: number },
+    token: symbol,
+    notConfirmed: string,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const sent = await client!.publishReplaceableConfirmed(input);
+
+    if (activeWorkflowToken !== token) return false;
+
+    if (!sent.delivered) {
+      setError(notConfirmed);
+      return false;
+    }
+
+    // It is published. What the echo meets is a matter of receiving, not of publishing.
+    try {
+      const echo = await client!.query({ kinds: [input.kind], ids: [sent.event.id] }, { timeoutMs, retries: 1 });
+      await ingestRaw(fromQuery(echo, 'echo'));
+    } catch (err) {
+      console.warn('[Orchestrator] The published event could not be read back:', err);
+    }
+
+    return activeWorkflowToken === token;
   }
 
   function tagValue(tags: string[][], key: string): string | undefined {
@@ -877,15 +895,7 @@
     const own = client.pubkey;
     const fingerprint = canonicalize(content);
 
-    let persisted: ListingRecord[] = [];
-
-    try {
-      persisted = await loadAllListings();
-    } catch {
-      // Persistence unreadable — fall back to what's in the store rather than blocking the offer.
-    }
-
-    const candidates = [...Object.values(get(appStore).listings), ...persisted];
+    const candidates = [...Object.values(get(appStore).listings), ...(await loadAllListings())];
 
     return (
       candidates.find(
@@ -969,7 +979,9 @@
 
     const expiresAt = expiration.expiresAt;
 
-    if (!(await checkPublishLimit('listing', createdAt))) return;
+    const dTag = `listing-${crypto.randomUUID()}`;
+
+    if (!(await checkPublishLimit('listing', createdAt, dTag))) return;
 
     if (activeWorkflowToken !== token) return;
 
@@ -1030,53 +1042,9 @@
       );
     }
 
-    const dTag =
-      `listing-${crypto.randomUUID()}`;
+    const input = { dTag, kind: LISTING_KIND, tags, content: JSON.stringify(publishedContent), createdAt };
 
-    const result =
-      await client.publishReplaceableWithVerify({
-        dTag,
-        kind: LISTING_KIND,
-        tags,
-        content: JSON.stringify(publishedContent),
-        createdAt,
-        verifyFilter: {
-          kinds: [LISTING_KIND],
-          authors: [client.pubkey],
-          '#d': [dTag],
-        },
-        query: {
-          timeoutMs: LISTING_QUERY_TIMEOUT_MS,
-          retries: 1,
-        },
-      });
-
-    if (activeWorkflowToken !== token) return;
-
-    if (result.status === 'failed') {
-      setError(
-        'Failed to publish — no relay confirmed it.',
-      );
-      return;
-    }
-
-    const own = await client.query(
-      {
-        kinds: [LISTING_KIND],
-        authors: [client.pubkey],
-        '#d': [dTag],
-      },
-      {
-        timeoutMs: LISTING_QUERY_TIMEOUT_MS,
-        retries: 1,
-      },
-    );
-
-    if (activeWorkflowToken !== token) return;
-
-    await ingestRaw(fromQuery(own, 'echo'));
-
-    if (activeWorkflowToken !== token) return;
+    if (!(await publishOwn(input, token, 'Failed to publish — no relay confirmed it.', LISTING_QUERY_TIMEOUT_MS))) return;
 
     endWorkflow();
 
@@ -1397,28 +1365,6 @@
     for (const id of await fetchTombstonesFor(pending, token, now)) s.checked.add(id);
   }
 
-  /** On every relay connect: which of the caller's own listings have been deleted (e.g. from another device)? */
-  async function checkOwnTombstonesOnRelay(url: string) {
-    if (!client) return;
-    const now = await getNow();
-    if (now === null) return;
-
-    await runRelayPages(
-      relayPage(url, LISTING_QUERY_TIMEOUT_MS),
-      buildFilter({
-        kinds: [LISTING_KIND],
-        authors: [client.pubkey],
-        tags: { t: [DELETION_TAG_VALUE] },
-      }),
-      {
-        since: horizonSecs(now),
-        limit: LISTING_PAGE_LIMIT,
-        maxPages: Infinity,
-        shouldStop: () => destroyed || live.isBusy(),
-      },
-    );
-  }
-
   async function searchListings(
     model: string,
     content: Record<string, any>,
@@ -1730,7 +1676,7 @@
   // ═══════════════════════════════════════════════════════════════════
 
   async function publishMission(payload: {
-    dTag?: string;
+    dTag: string;
     title: string;
     description: string;
     location: MissionLocation;
@@ -1746,11 +1692,14 @@
       return;
     }
 
-    const token = beginWorkflow();
+    const token = beginWorkflow(true);
+    await orFailed(token, () => sendMission(payload, token));
+  }
 
-    const dTag =
-      payload.dTag ??
-      `mission-${crypto.randomUUID()}`;
+  async function sendMission(payload: NonNullable<typeof missionSubmit>, token: symbol) {
+    if (!client) return;
+
+    const { dTag } = payload;
 
     const createdAt = await stampFor(`${client.pubkey}:${dTag}`);
 
@@ -1761,8 +1710,8 @@
       return;
     }
 
-    // Editing a mission replaces it; only a new one counts against the limit.
-    if (!payload.dTag && !(await checkPublishLimit('mission', createdAt))) return;
+    // Also for an edit: the mission may have run out or been deleted meanwhile, and then it adds one.
+    if (!(await checkPublishLimit('mission', createdAt, dTag))) return;
 
     if (activeWorkflowToken !== token) return;
 
@@ -1791,48 +1740,9 @@
       location: payload.location,
     });
 
-    const result =
-      await client.publishReplaceableWithVerify({
-        dTag,
-        kind: MISSION_KIND,
-        tags,
-        content,
-        createdAt,
-        verifyFilter: {
-          kinds: [MISSION_KIND],
-          authors: [client.pubkey],
-          '#d': [dTag],
-        },
-        query: {
-          timeoutMs: MISSION_QUERY_TIMEOUT_MS,
-          retries: 1,
-        },
-      });
+    const input = { dTag, kind: MISSION_KIND, tags, content, createdAt };
 
-    if (activeWorkflowToken !== token) return;
-
-    if (result.status === 'failed') {
-      setError(
-        'Failed to publish mission — no relay confirmed it.',
-      );
-      return;
-    }
-
-    const own = await client.query(
-      {
-        kinds: [MISSION_KIND],
-        authors: [client.pubkey],
-        '#d': [dTag],
-      },
-      {
-        timeoutMs: MISSION_QUERY_TIMEOUT_MS,
-        retries: 1,
-      },
-    );
-
-    if (activeWorkflowToken !== token) return;
-
-    await ingestRaw(fromQuery(own, 'echo'));
+    if (!(await publishOwn(input, token, 'Failed to publish mission — no relay confirmed it.', MISSION_QUERY_TIMEOUT_MS))) return;
 
     endWorkflow();
 
@@ -2072,10 +1982,42 @@
     missionSyncRetryTimers.clear();
   }
 
-  /** What every relay gets as soon as it is connected (first connect and reconnect): the mission catch-up, and the question which of the caller's own listings were deleted meanwhile. */
+  /** What every relay gets as soon as it is connected (first connect and reconnect): the mission catch-up, and the caller's own entries. */
   function handleRelayConnect(url: string) {
     runMissionSyncForRelay(url);
-    checkOwnTombstonesOnRelay(url);
+    fetchOwnEntries(url);
+  }
+
+  /** The caller's own listings and missions, and what was deleted of them: whatever this device missed. */
+  async function fetchOwnEntries(url: string) {
+    const now = await getNow();
+    if (now === null || !client) return;
+
+    await fetchAuthorEvents(client.pubkey, now, [url]);
+  }
+
+  // ─── Connections after a break ──────────────────────────────────────
+
+  /** Set once the relays are being connected (the blocked ones are known by then). */
+  let relaysStarted = false;
+
+  /** Back online, or the app back on screen: an open connection may be dead without saying so, so all are built anew. */
+  function rebuildConnections() {
+    if (relaysStarted) client?.reconnectAll();
+  }
+
+  function onOffline() {
+    diagLine('Offline'); // DIAG
+  }
+
+  function onOnline() {
+    diagLine('Wieder online'); // DIAG
+    rebuildConnections();
+  }
+
+  function onVisibilityChange() {
+    diagLine(document.hidden ? 'App im Hintergrund' : 'App wieder im Vordergrund'); // DIAG
+    if (!document.hidden) rebuildConnections();
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -2118,6 +2060,7 @@
     }
 
     client.connect();
+    relaysStarted = true;
 
     // A LIVE session that was running comes first.
     await live.restore();
@@ -2282,6 +2225,9 @@
     (connectedRelays === 0 || $appStore.inFlight || !!$appStore.lastError);
 </script>
 
+<svelte:window on:online={onOnline} on:offline={onOffline} />
+<svelte:document on:visibilitychange={onVisibilityChange} />
+
 {#if statusVisible}
   <div class="orchestrator-status">
     {#if connectedRelays === 0}
@@ -2301,12 +2247,14 @@
         Synchronizing…
       </span>
 
-      <button
-        class="abort"
-        on:click={abortActiveWorkflow}
-      >
-        Abort
-      </button>
+      {#if !publishing}
+        <button
+          class="abort"
+          on:click={abortActiveWorkflow}
+        >
+          Abort
+        </button>
+      {/if}
     {/if}
 
     {#if $appStore.lastError}
@@ -2344,7 +2292,6 @@
     start={$appStore.liveStart}
     offline={connectedRelays === 0}
     now={$appStore.liveNow}
-    here={$devicePosition.fix}
     on:pill={(e) => live.tap('pill', e.detail)}
     on:accept={() => live.tap('accept')}
     on:reject={() => live.tap('reject')}

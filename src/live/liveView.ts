@@ -1,6 +1,6 @@
 // What the LIVE overlay shows, decided in one pure function.
 //
-// liveView(record, now, start, offline, fix) → the texts, details and buttons of the current screen.
+// liveView(record, start) → the texts, details and buttons of the current screen.
 //
 // LiveOverlay.svelte only draws what this returns; it decides nothing. So
 // every screen can be tested without an interface, and a new state of the
@@ -12,7 +12,6 @@
 import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
 import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
 import { LIVE_PARTNER_STALE_SECS } from './liveTimings';
-import { distanceMeters, formatDistance } from '../shared/distance';
 import { LIVE_PILLS } from '../orchestrator/SharedValidationRules';
 
 export type LiveButtonId = 'accept' | 'reject' | 'cancel' | 'done' | 'abort' | 'finish' | 'again' | 'block';
@@ -150,19 +149,6 @@ function seen(record: LiveRecord, now: number): string | null {
   return age ? `seen ${age}` : null;
 }
 
-type Fix = { lat: number; lon: number } | null | undefined;
-
-const asPoint = (p: Fix) => (p ? { latitude: p.lat, longitude: p.lon } : null);
-
-/** "Pickup 800 m · Ride 5 km": to the other side and from PICKUP to DROP, both in a straight line; what is unknown is left out. */
-function distances(from: Point | null, pickup: Point | null, route: { from: Point; to: Point } | null): string | null {
-  const parts = [
-    from && pickup ? `Pickup ${formatDistance(distanceMeters(from, pickup))}` : null,
-    route ? `Ride ${formatDistance(distanceMeters(route.from, route.to))}` : null,
-  ];
-  return parts.filter(Boolean).join(' · ') || null;
-}
-
 /**
  * A pin at exactly this point in Google Maps; the route is one tap there.
  * Asking for directions right away lets Maps put a nearby place instead.
@@ -186,18 +172,12 @@ function matchedControls(record: LiveRecord): Pick<LiveView, 'buttons' | 'confir
 }
 
 /** The match as a screen: used while it stands and, frozen, after it is over. */
-function matchView(record: LiveRecord, now: number, fix?: Fix): LiveView {
+function matchView(record: LiveRecord, now: number): LiveView {
   if (record.role === 'requester') {
     return {
       ...EMPTY,
       title: 'Driver Accepted!',
-      info:
-        [
-          distances(asPoint(fix ?? record.share?.own), asPoint(record.share?.partner), asRoute(record.content?.location)),
-          seen(record, now),
-        ]
-          .filter(Boolean)
-          .join(' · ') || null,
+      info: seen(record, now),
       share: shareView(record, now),
       safety: SAFETY,
     };
@@ -280,16 +260,10 @@ function startView(start: LiveStart): LiveView {
  * The screen for this record and the new ride that is asked for (`start`), or null if there is nothing to show.
  * `offline`: no relay is connected.
  */
-export function liveView(
-  record: LiveRecord | null,
-  now = 0,
-  start: LiveStart | null = null,
-  offline = false,
-  fix: Fix = null,
-): LiveView | null {
+export function liveView(record: LiveRecord | null, now = 0, start: LiveStart | null = null, offline = false): LiveView | null {
   if (!record) return start ? startView(start) : null;
 
-  const view = viewOf(record, now, fix);
+  const view = viewOf(record, now);
   if (!view) return view;
   // "Offer Again" / "Search Again": the ride that is over stays on screen, with one line more.
   if (start) return { ...view, indicator: startLine(start) };
@@ -309,7 +283,7 @@ export function liveView(
   return { ...view, reminder, indicator: offline ? { tone: 'busy', text: 'Connecting…' } : view.indicator };
 }
 
-function viewOf(record: LiveRecord, now: number, fix: Fix): LiveView | null {
+function viewOf(record: LiveRecord, now: number): LiveView | null {
   if (record.role === 'requester') {
     const own = asRoute(record.content?.location);
     const route = own ? { pickup: fmt(own.from), drop: fmt(own.to) } : null;
@@ -321,7 +295,6 @@ function viewOf(record: LiveRecord, now: number, fix: Fix): LiveView | null {
           title: 'Waiting for Driver',
           indicator: { tone: 'rider', text: 'Looking for a driver nearby…' },
           hint: route ? `${route.pickup} → ${route.drop}` : null,
-          info: distances(null, null, own),
           notice: noticeOf(record),
           buttons: [CANCEL('Cancel Request')],
         };
@@ -330,11 +303,10 @@ function viewOf(record: LiveRecord, now: number, fix: Fix): LiveView | null {
           ...EMPTY,
           title: 'Waiting for Driver',
           indicator: { tone: 'busy', text: 'Confirming the match…' },
-          info: distances(null, null, own),
           buttons: [CANCEL('Cancel Request')],
         };
       case 'matched':
-        return { ...matchView(record, now, fix), ...matchedControls(record) };
+        return { ...matchView(record, now), ...matchedControls(record) };
       case 'ended':
         return endedView(record);
       case 'expired':
@@ -371,7 +343,6 @@ function viewOf(record: LiveRecord, now: number, fix: Fix): LiveView | null {
       return {
         ...EMPTY,
         card: { title: 'New Ride Request' },
-        info: distances(asPoint(fix), offered?.from ?? null, offered),
         notice: noticeOf(record),
         details,
         buttons: [
@@ -396,16 +367,6 @@ function viewOf(record: LiveRecord, now: number, fix: Fix): LiveView | null {
     default:
       return null;
   }
-}
-
-// ─── the signal ───────────────────────────────────────────────────────
-
-/** Whether the change from `before` to `after` is one to feel: a new ride request for a driver, or the match. */
-export function liveSignal(before: LiveRecord | null, after: LiveRecord): boolean {
-  // Another ride, or one read back after a restart, is no news.
-  if (!before || before.id !== after.id) return false;
-  if (after.status === 'matched') return before.status !== 'matched';
-  return after.status === 'searching' && !!after.offer && after.offer.requestId !== before.offer?.requestId;
 }
 
 // ─── the map ──────────────────────────────────────────────────────────
