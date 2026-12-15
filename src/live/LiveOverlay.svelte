@@ -18,7 +18,7 @@
   // The Orchestrator passes each one on to liveRuntime.ts (tap).
 
   import { slide } from 'svelte/transition';
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
   import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
   import { liveView } from './liveView';
 
@@ -81,12 +81,36 @@
     setTimeout(() => (guideFor = null));
   }
 
-  // The share menu of the phone (WhatsApp, SMS …); where the browser has none, there is no button.
-  const canShare = typeof navigator.share === 'function';
+  // "Share Ride" opens the share menu of the phone (WhatsApp, SMS …). Where there is none, or once it has failed on
+  // this device, the same button copies the message instead ("Copy Ride") and the person pastes it themselves.
+  let shareFailed = false;
+  $: canShare = typeof navigator.share === 'function' && !shareFailed;
 
-  function shareRide(text: string) {
-    // A person who closes the menu without sending is no error.
-    navigator.share({ text }).catch(() => {});
+  /** "Copied" shows for a moment after the message went to the clipboard. */
+  let copied = false;
+  let copiedTimer: ReturnType<typeof setTimeout>;
+  onDestroy(() => clearTimeout(copiedTimer));
+
+  async function shareOrCopy(text: string) {
+    if (canShare) {
+      try {
+        await navigator.share({ text });
+        return;
+      } catch (error) {
+        // A person who closes the menu without sending is no error.
+        if ((error as DOMException).name === 'AbortError') return;
+        shareFailed = true;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Not copied (no permission, no secure page): nothing is shown as copied.
+      return;
+    }
+    copied = true;
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (copied = false), 2000);
   }
 
   function press(id: string) {
@@ -162,8 +186,17 @@
       {/if}
       {#if view.safety && safetyOpen}
         <div class="safety" transition:slide={{ duration: 150 }}>
+          {#if view.shareRide}
+            <button class="btn back" on:click={() => shareOrCopy(view.shareRide.text)}>
+              {copied ? 'Copied' : canShare ? 'Share Ride' : 'Copy Ride'}
+            </button>
+            <p class="warning">{canShare ? view.shareRide.shareNote : view.shareRide.copyNote}</p>
+          {/if}
           <p class="warning">
-            ⚠️ For your safety, keep a Dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
+            ⚠️ If something feels unsafe, trust your instincts. Cancel the ride, then block the other person so you are not matched again, and look for a new match. No ride is worth a risk.
+          </p>
+          <p class="warning">
+            ⚠️ If you decide to go ahead anyway, for example because you cannot wait for another match, take precautions: keep a dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
           </p>
           <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
         </div>
@@ -199,9 +232,6 @@
         {#if view.reminder}
           <p class="hint">{view.reminder}</p>
         {/if}
-      {/if}
-      {#if view.shareRide && canShare}
-        <button class="btn back" on:click={() => shareRide(view.shareRide)}>Share Ride</button>
       {/if}
       {#if record?.status === 'matched'}
         <div class="match-actions">
@@ -529,6 +559,11 @@
   .matched .notice,
   .matched .safety {
     margin: 0;
+  }
+
+  .safety .btn {
+    width: 100%;
+    margin-bottom: 0.6em;
   }
 
   /* Directly under the title. */

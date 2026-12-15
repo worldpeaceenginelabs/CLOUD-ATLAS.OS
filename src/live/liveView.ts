@@ -48,8 +48,8 @@ export interface LiveView {
   } | null;
   /** One line with the straight-line distances, like "Pickup 800 m · Ride 5 km". */
   distances: string | null;
-  /** Rider, while a match stands: the message "Share Ride" hands to the phone's share menu. */
-  shareRide: string | null;
+  /** While a match stands: the message for "Share Ride" / "Copy Ride" and the sentence that says what it holds. */
+  shareRide: { text: string; shareNote: string; copyNote: string } | null;
   /** The safety notes shown while a match stands. */
   safety: boolean;
   buttons: LiveButton[];
@@ -189,9 +189,14 @@ function mapsUrl(lat: number, lon: number): string {
 }
 
 /** What a friend gets from "Share Ride": the state at the moment of sharing, no live position. */
-function shareRideText(route: { from: Point; to: Point }, vehicle: { plate: string; color: string; model: string }, now: number): string {
+function shareRideOf(
+  role: LiveRecord['role'],
+  route: { from: Point; to: Point },
+  vehicle: { plate: string; color: string; model: string },
+  now: number,
+): NonNullable<LiveView['shareRide']> {
   const car = [vehicle.color, vehicle.model].filter(Boolean).join(' ');
-  return [
+  const text = [
     'My ride',
     ...(car ? [`Vehicle: ${car}`] : []),
     `Plate: ${vehicle.plate}`,
@@ -199,6 +204,16 @@ function shareRideText(route: { from: Point; to: Point }, vehicle: { plate: stri
     `PICKUP: ${mapsUrl(route.from.latitude, route.from.longitude)}`,
     `DROP: ${mapsUrl(route.to.latitude, route.to.longitude)}`,
   ].join('\n');
+
+  const rider = role === 'requester';
+  const what = rider
+    ? "your driver's vehicle and plate, the time, and your pickup and drop-off points"
+    : 'your vehicle and plate, the time, and the pickup and drop-off points';
+  return {
+    text,
+    shareNote: `Use "Share Ride" to send ${what} to someone you trust. Your live position is not shared.`,
+    copyNote: `Use "Copy Ride" to copy ${what}, then paste them into a message to someone you trust. Your live position is not included.`,
+  };
 }
 
 /** What a person can do while a match stands. Neither button does anything to the other side before it is confirmed. */
@@ -229,7 +244,7 @@ function matchView(record: LiveRecord, now: number): LiveView {
       // Plate, color and model in one line right under the title.
       message: vehicle ? [vehicle.plate, [vehicle.color, vehicle.model].filter(Boolean).join(' ')].filter(Boolean).join(' · ') : null,
       distances: distancesLine(pickup, own ? airDistance(own.from, own.to) : null),
-      shareRide: own && vehicle ? shareRideText(own, vehicle, now) : null,
+      shareRide: own && vehicle ? shareRideOf('requester', own, vehicle, now) : null,
       share: shareView(record, now),
       safety: SAFETY,
     };
@@ -253,6 +268,7 @@ function matchView(record: LiveRecord, now: number): LiveView {
           { label: 'Drop', url: mapsUrl(offered.to.latitude, offered.to.longitude) },
         ]
       : [],
+    shareRide: offered && record.vehicle ? shareRideOf('provider', offered, record.vehicle, now) : null,
     share: shareView(record, now),
     safety: SAFETY,
   };

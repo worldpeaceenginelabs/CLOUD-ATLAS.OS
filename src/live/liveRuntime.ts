@@ -535,6 +535,7 @@ export function createLiveRuntime(host: LiveHost) {
     if (!liveState) return;
     diagState(); // DIAG
     const record = toLiveRecord(liveState);
+    if (liveState.role === 'provider') record.vehicle = readVehicleDetails(vehiclesOf(liveState.content)[0]);
     appStore.update((s) => ({ ...s, live: record }));
     void refreshLiveNow();
   }
