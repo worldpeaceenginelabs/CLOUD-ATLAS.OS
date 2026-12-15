@@ -364,7 +364,7 @@ test('the rider sees plate and vehicle after the match and can share the ride', 
   assert.deepEqual(v.details, []);
   const lines = v.shareRide!.text.split('\n');
   assert.deepEqual([lines[0], lines[1], lines[2]], ['My ride', 'Vehicle: red Honda Click', 'Plate: ABC 123']);
-  assert.match(lines[3], /^Time: \d{1,2}[:.]\d{2}/);
+  assert.equal(lines[3], 'Time: 2027-01-15 08:00 UTC', 'the validated time in UTC, not in the time zone of the device');
   assert.match(lines[4], /^PICKUP: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=10\.3157%2C123\.8854$/);
   assert.match(lines[5], /^DROP: .*query=10\.33%2C123\.9$/);
   assert.equal(

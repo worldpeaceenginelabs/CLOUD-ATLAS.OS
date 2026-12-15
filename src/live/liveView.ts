@@ -200,7 +200,8 @@ function shareRideOf(
     'My ride',
     ...(car ? [`Vehicle: ${car}`] : []),
     `Plate: ${vehicle.plate}`,
-    ...(now > 0 ? [`Time: ${new Date(now * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`] : []),
+    // The validated time, in UTC: the same on every device, whatever its settings.
+    ...(now > 0 ? [`Time: ${new Date(now * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`] : []),
     `PICKUP: ${mapsUrl(route.from.latitude, route.from.longitude)}`,
     `DROP: ${mapsUrl(route.to.latitude, route.to.longitude)}`,
   ].join('\n');
