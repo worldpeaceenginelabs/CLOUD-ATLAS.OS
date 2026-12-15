@@ -81,31 +81,25 @@
     setTimeout(() => (guideFor = null));
   }
 
-  // "Share Ride" opens the share menu of the phone (WhatsApp, SMS …). Where there is none, or once it has failed on
-  // this device, the same button copies the message instead ("Copy Ride") and the person pastes it themselves.
-  let shareFailed = false;
-  $: canShare = typeof navigator.share === 'function' && !shareFailed;
+  // "Share Ride" opens the share menu of the phone (WhatsApp, SMS …); the copy button puts the same message on the
+  // clipboard. Without a share menu on the device only the copy button is shown.
+  const canShare = typeof navigator.share === 'function';
 
-  /** "Copied" shows for a moment after the message went to the clipboard. */
+  function share(text: string) {
+    // Closing the menu is no error; if sharing does not work, the copy button sits right beside it.
+    navigator.share({ text }).catch(() => {});
+  }
+
+  /** The copy symbol is a check mark for a moment after the message went to the clipboard. */
   let copied = false;
   let copiedTimer: ReturnType<typeof setTimeout>;
   onDestroy(() => clearTimeout(copiedTimer));
 
-  async function shareOrCopy(text: string) {
-    if (canShare) {
-      try {
-        await navigator.share({ text });
-        return;
-      } catch (error) {
-        // A person who closes the menu without sending is no error.
-        if ((error as DOMException).name === 'AbortError') return;
-        shareFailed = true;
-      }
-    }
+  async function copy(text: string) {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      // Not copied (no permission, no secure page): nothing is shown as copied.
+      // Not copied (no permission, no secure page): the check mark does not show.
       return;
     }
     copied = true;
@@ -185,20 +179,35 @@
         <p class="message">{view.info}</p>
       {/if}
       {#if view.safety && safetyOpen}
-        <div class="safety" transition:slide={{ duration: 150 }}>
+        <div transition:slide={{ duration: 150 }}>
           {#if view.shareRide}
-            <button class="btn back" on:click={() => shareOrCopy(view.shareRide.text)}>
-              {copied ? 'Copied' : canShare ? 'Share Ride' : 'Copy Ride'}
-            </button>
-            <p class="warning">{canShare ? view.shareRide.shareNote : view.shareRide.copyNote}</p>
+            <div class="share-row">
+              {#if canShare}
+                <button class="btn back" on:click={() => share(view.shareRide.text)}>Share Ride</button>
+              {/if}
+              <button class="btn back copy" class:alone={!canShare} aria-label="Copy Ride" on:click={() => copy(view.shareRide.text)}>
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  {#if copied}
+                    <path d="M5 13l4 4L19 7" />
+                  {:else}
+                    <rect x="9" y="9" width="11" height="11" rx="2" />
+                    <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+                  {/if}
+                </svg>
+                {#if !canShare}Copy Ride{/if}
+              </button>
+            </div>
+            <p class="warning">{view.shareRide.note}</p>
           {/if}
-          <p class="warning">
-            ⚠️ If something feels unsafe, trust your instincts. Cancel the ride, then block the other person so you are not matched again, and look for a new match. No ride is worth a risk.
-          </p>
-          <p class="warning">
-            ⚠️ If you decide to go ahead anyway, for example because you cannot wait for another match, take precautions: keep a dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
-          </p>
-          <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
+          <div class="safety">
+            <p class="warning">
+              ⚠️ If something feels unsafe, trust your instincts. Cancel the ride, then block the other person so you are not matched again, and look for a new match. No ride is worth a risk.
+            </p>
+            <p class="warning">
+              ⚠️ If you decide to go ahead anyway, for example because you cannot wait for another match, take precautions: keep a dashcam-style recording app running for the whole ride and confirm each other's ID before you start.
+            </p>
+            <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
+          </div>
         </div>
       {/if}
       {#if view.share}
@@ -561,9 +570,22 @@
     margin: 0;
   }
 
-  .safety .btn {
-    width: 100%;
+  .share-row {
+    display: flex;
+    gap: 0.5em;
     margin-bottom: 0.6em;
+  }
+
+  .share-row .copy {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5em;
+  }
+
+  /* Next to "Share Ride" the copy button is only its symbol. */
+  .share-row .copy:not(.alone) {
+    flex: 0 0 auto;
   }
 
   /* Directly under the title. */

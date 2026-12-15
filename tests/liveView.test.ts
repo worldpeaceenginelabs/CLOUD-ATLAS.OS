@@ -368,12 +368,8 @@ test('the rider sees plate and vehicle after the match and can share the ride', 
   assert.match(lines[4], /^PICKUP: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=10\.3157%2C123\.8854$/);
   assert.match(lines[5], /^DROP: .*query=10\.33%2C123\.9$/);
   assert.equal(
-    v.shareRide!.shareNote,
-    'Use "Share Ride" to send your driver\'s vehicle and plate, the time, and your pickup and drop-off points to someone you trust. Your live position is not shared.',
-  );
-  assert.equal(
-    v.shareRide!.copyNote,
-    'Use "Copy Ride" to copy your driver\'s vehicle and plate, the time, and your pickup and drop-off points, then paste them into a message to someone you trust. Your live position is not included.',
+    v.shareRide!.note,
+    "Share or copy your driver's vehicle and plate, the time, and your pickup and drop-off points with someone you trust. Your live position is not shared.",
   );
 });
 
@@ -388,8 +384,10 @@ test('the driver can share the ride with his own vehicle and the route of the re
   assert.deepEqual([lines[0], lines[1], lines[2]], ['My ride', 'Vehicle: Vios', 'Plate: XYZ 789']);
   assert.match(lines[4], /^PICKUP: .*query=10\.3157%2C123\.8854$/, 'the pickup of the request');
   assert.match(lines[5], /^DROP: .*query=10\.33%2C123\.9$/);
-  assert.match(v.shareRide!.shareNote, /^Use "Share Ride" to send your vehicle and plate, the time, and the pickup and drop-off points to someone you trust\./);
-  assert.match(v.shareRide!.copyNote, /^Use "Copy Ride" to copy your vehicle and plate, the time, and the pickup and drop-off points, then paste them/);
+  assert.equal(
+    v.shareRide!.note,
+    'Share or copy your vehicle and plate, the time, and the pickup and drop-off points with someone you trust. Your live position is not shared.',
+  );
 
   assert.equal(matched({}).shareRide, null, 'no vehicle on this device, nothing to share');
   assert.equal(matched({ vehicle: null }).shareRide, null);

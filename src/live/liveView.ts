@@ -48,8 +48,8 @@ export interface LiveView {
   } | null;
   /** One line with the straight-line distances, like "Pickup 800 m · Ride 5 km". */
   distances: string | null;
-  /** While a match stands: the message for "Share Ride" / "Copy Ride" and the sentence that says what it holds. */
-  shareRide: { text: string; shareNote: string; copyNote: string } | null;
+  /** While a match stands: the message for "Share Ride" and copy, and the sentence that says what it holds. */
+  shareRide: { text: string; note: string } | null;
   /** The safety notes shown while a match stands. */
   safety: boolean;
   buttons: LiveButton[];
@@ -209,11 +209,7 @@ function shareRideOf(
   const what = rider
     ? "your driver's vehicle and plate, the time, and your pickup and drop-off points"
     : 'your vehicle and plate, the time, and the pickup and drop-off points';
-  return {
-    text,
-    shareNote: `Use "Share Ride" to send ${what} to someone you trust. Your live position is not shared.`,
-    copyNote: `Use "Copy Ride" to copy ${what}, then paste them into a message to someone you trust. Your live position is not included.`,
-  };
+  return { text, note: `Share or copy ${what} with someone you trust. Your live position is not shared.` };
 }
 
 /** What a person can do while a match stands. Neither button does anything to the other side before it is confirmed. */
