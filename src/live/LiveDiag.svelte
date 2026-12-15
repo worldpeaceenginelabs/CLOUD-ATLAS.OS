@@ -43,13 +43,16 @@
 {/if}
 
 <style>
+  /* Always on the side the ride's own card (LiveOverlay) is not on:
+     desktop: the card is at the bottom, this window at the top;
+     mobile (up to 700 px, like the card): the card is at the top, this window at the bottom. */
   .diag {
     position: fixed;
     z-index: 35;
+    top: 5px;
     right: 8px;
-    top: 4.5em;
-    bottom: 5.5em;
     width: min(26em, 40vw);
+    height: 32vh;
     display: flex;
     flex-direction: column;
     background: rgba(10, 12, 18, 0.94);
@@ -60,32 +63,21 @@
   }
 
   .diag.closed {
-    top: auto;
     width: auto;
+    height: auto;
   }
 
-  /* Phones and tablets (touch) get it at the bottom, whatever their width. */
-  @media (max-width: 900px), (pointer: coarse) {
+  @media (max-width: 700px) {
     .diag {
+      top: auto;
       left: 5px;
       right: 5px;
       bottom: 5px;
-      top: auto;
       width: auto;
-      height: 32vh;
     }
 
     .diag.closed {
       left: auto;
-      height: auto;
-    }
-  }
-
-  /* On a wide touch screen the ride's own card would sit under this window: it moves up. */
-  @media (min-width: 701px) and (max-width: 900px), (min-width: 701px) and (pointer: coarse) {
-    :global(body .live-overlay.live-overlay.live-overlay) {
-      top: 5px;
-      bottom: auto;
     }
   }
 
