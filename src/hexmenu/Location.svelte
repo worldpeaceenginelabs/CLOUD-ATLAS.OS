@@ -191,7 +191,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 18px 24px 24px;
+    padding: 12px 16px 16px;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -336,14 +336,7 @@
     display: grid;
     grid-template-columns: 10px minmax(0, 1fr);
     column-gap: 12px;
-    margin: 0 0 14px;
-    padding: 12px 14px;
-    border-radius: 12px;
-    background: var(--glass-bg-inset);
-    border: var(--glass-border);
-    -webkit-backdrop-filter: var(--glass-blur);
-    backdrop-filter: var(--glass-blur);
-    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    margin: 0 0 12px;
   }
 
   .rail {
@@ -382,7 +375,7 @@
 
   .ride {
     display: inline-block;
-    margin: 8px 0;
+    margin: 4px 0;
     padding: 3px 10px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.12);
