@@ -17,8 +17,9 @@ export interface Coordinates {
 
 /** Colors for the route preview's start marker, end marker, and connecting line. */
 const ROUTE_COLORS = {
-  pickup: Cesium.Color.CYAN,
-  dropoff: Cesium.Color.ORANGE,
+  // The same two colors as the From/To box of the location dialog.
+  pickup: Cesium.Color.fromCssColorString('#2ae9c9'),
+  dropoff: Cesium.Color.fromCssColorString('#5b7cff'),
   line: Cesium.Color.CYAN
 };
 
