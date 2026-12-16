@@ -97,7 +97,6 @@ export type ButtonId = 'usePickup' | 'useDrop' | 'movePickup' | 'moveDrop' | 'co
 
 export interface CardView {
   label: string;
-  coords: string;
   loading: boolean;
   address: string;
 }
@@ -227,17 +226,17 @@ export function createLocation(options: LocationOptions) {
           }
         : null;
 
-    const card = (label: string, coords: LocalCoords, address: string, loading: boolean): CardView => ({
+    const card = (label: string, address: string, loading: boolean): CardView => ({
       label,
-      coords: `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`,
       loading,
-      address
+      // A point without an address (open sea, no answer) still needs a line.
+      address: address || 'Point on the map'
     });
     const cards: CardView[] = [];
     let distance: string | null = null;
     if (status === 'previewing' && geometry !== 'area') {
-      if (fromCoords) cards.push(card(route ? 'From' : 'Selected', fromCoords, fromAddress, fromLoading));
-      if (route && toCoords) cards.push(card('To', toCoords, toAddress, toLoading));
+      if (fromCoords) cards.push(card(route ? 'From' : 'Selected', fromAddress, fromLoading));
+      if (route && toCoords) cards.push(card('To', toAddress, toLoading));
       if (route && fromCoords && toCoords) distance = `Ride ${distanceLabel(airDistance(fromCoords, toCoords))}`;
     }
 

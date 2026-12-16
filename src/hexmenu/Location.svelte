@@ -121,21 +121,29 @@
       </div>
     {/if}
 
-    {#each $view.cards as card}
+    {#if $view.cards.length}
+      <!-- One box: the points one below the other, joined by a line that carries the distance. -->
       <div class="selectcard">
-        <div class="selected-header">
-          <span class="selected-label">{card.label}</span>
-        </div>
-        <p class="coords-display">{card.coords}</p>
-        {#if card.loading}
-          <span class="address-loading">Looking up address...</span>
-        {:else if card.address}
-          <p class="address-display">{card.address}</p>
-        {/if}
+        {#each $view.cards as card, i}
+          {#if i > 0}
+            <span class="rail"><span class="line" /></span>
+            <div><span class="ride">{$view.distance}</span></div>
+          {/if}
+          <span class="rail">
+            {#if i > 0}<span class="stub" />{/if}
+            <span class="dot" class:drop={i > 0} />
+            {#if i < $view.cards.length - 1}<span class="line" />{/if}
+          </span>
+          <div>
+            <span class="selected-label">{card.label}</span>
+            {#if card.loading}
+              <p class="address-loading">Looking up address...</p>
+            {:else}
+              <p class="address-display">{card.address}</p>
+            {/if}
+          </div>
+        {/each}
       </div>
-    {/each}
-    {#if $view.distance}
-      <p class="address-display">{$view.distance}</p>
     {/if}
 
     <div class="actions">
@@ -321,14 +329,14 @@
     border-radius: 8px;
   }
 
-  /* Selected location card(s) — ported from LocationPicker.svelte */
+  /* The chosen points */
   .selectcard {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    margin: 0 0 10px;
-    padding: 8px 10px;
-    border-radius: 10px;
+    display: grid;
+    grid-template-columns: 10px minmax(0, 1fr);
+    column-gap: 12px;
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border-radius: 12px;
     background: var(--glass-bg-inset);
     border: var(--glass-border);
     -webkit-backdrop-filter: var(--glass-blur);
@@ -336,10 +344,49 @@
     box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
   }
 
-  .selected-header {
+  .rail {
     display: flex;
-    justify-content: space-between;
+    flex-direction: column;
     align-items: center;
+  }
+
+  .line,
+  .stub {
+    width: 2px;
+    background: rgba(255, 255, 255, 0.25);
+  }
+
+  .line {
+    flex: 1;
+  }
+
+  .stub {
+    height: 3px;
+  }
+
+  .dot {
+    flex: 0 0 10px;
+    width: 10px;
+    margin: 3px 0;
+    border-radius: 50%;
+    background: #2ae9c9;
+  }
+
+  .dot.drop {
+    margin-top: 0;
+    border-radius: 2px;
+    background: #5b7cff;
+  }
+
+  .ride {
+    display: inline-block;
+    margin: 8px 0;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+    font-size: 0.8rem;
+    font-weight: 600;
   }
 
   .selected-label {
@@ -350,30 +397,33 @@
     letter-spacing: 0.04em;
   }
 
-  .coords-display {
-    margin: 0;
-    font-size: 0.82rem;
-    color: rgba(74, 222, 128, 1);
-    font-family: monospace;
-  }
-
   .address-display {
-    margin: 0;
-    font-size: 0.76rem;
-    color: rgba(255, 255, 255, 0.55);
-    line-height: 1.35;
+    margin: 2px 0 0;
+    font-size: 0.85rem;
+    color: #fff;
+    line-height: 1.4;
   }
 
   .address-loading {
-    font-size: 0.72rem;
+    margin: 2px 0 0;
+    font-size: 0.8rem;
     color: rgba(255, 255, 255, 0.3);
     font-style: italic;
   }
 
+  /* The main button has a row of its own, the others share the next one. */
   .actions {
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
     gap: 10px;
+  }
+
+  .actions button {
+    flex: 1 1 40%;
+  }
+
+  .actions .primary {
+    flex-basis: 100%;
   }
 
   button {
