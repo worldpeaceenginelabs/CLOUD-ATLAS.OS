@@ -144,7 +144,7 @@
     width: calc(var(--size) / 4);
   }
 
-  .close:focus {
+  .close:focus-visible {
     outline: 2px solid rgba(255, 255, 255, 0.5);
     outline-offset: 2px;
   }

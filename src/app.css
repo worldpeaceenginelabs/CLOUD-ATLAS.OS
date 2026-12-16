@@ -58,10 +58,16 @@ button {
   transition: border-color 0.25s;
   -webkit-tap-highlight-color: transparent;
 }
-button:hover {
-  border-color: #646cff;
+/* Only with a mouse: after a tap a phone keeps "hover" on the button. */
+@media (hover: hover) {
+  button:hover {
+    border-color: #646cff;
+  }
 }
-button:focus,
+/* The ring is for the keyboard, not for clicks and taps. */
+button:focus:not(:focus-visible) {
+  outline: none;
+}
 button:focus-visible {
   outline: 4px auto -webkit-focus-ring-color;
 }
