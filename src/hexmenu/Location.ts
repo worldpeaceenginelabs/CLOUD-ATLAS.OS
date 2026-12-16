@@ -210,7 +210,8 @@ export function createLocation(options: LocationOptions) {
               ? 'Drag to select an area on the globe.'
               : 'Select the destination point on the globe or search for an address.';
     } else if (status === 'previewing') {
-      text = geometry === 'point' ? 'Location selected.' : geometry === 'area' ? 'Area selected.' : 'Route selected.';
+      // A route shows itself: without a line of text its main button fits on a small phone.
+      text = geometry === 'point' ? 'Location selected.' : geometry === 'area' ? 'Area selected.' : '';
     }
 
     const open = showDropdown && suggestions.length > 0;

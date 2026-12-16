@@ -74,7 +74,9 @@
   <ModalHeader title={$view.title} onClose={() => location.press('back')} />
 
   <div class="scroll">
-    <p class={$view.error ? 'error' : 'hint'}>{$view.text}</p>
+    {#if $view.text}
+      <p class={$view.error ? 'error' : 'hint'}>{$view.text}</p>
+    {/if}
 
     {#if $view.search}
       {@const search = $view.search}
