@@ -144,14 +144,14 @@ export function stranger(port) {
 
   return {
     pubkey,
-    /** `accept`: { to, requestId, code? } makes this a driver's claim that accepts the rider `to`. */
+    /** `accept`: { to, requestId } makes this a driver's claim that accepts the rider `to`. */
     claim: ({ d, t, g, body, accept }) => {
       const created_at = now();
       const full = { categoryId: 'person', anypay: ['money'], vehicleIds: ['motorbike'], ...body };
       const tags = [['d', d], ['t', t], ['g', g], ['m', 'person:money:motorbike'], ['expiration', String(created_at + LIVE_TTL)]];
       if (accept) {
-        const { to, requestId, code = '0000' } = accept;
-        full.accept = nip44.encrypt(JSON.stringify({ requestId, code, since: created_at }), nip44.getConversationKey(sk, to));
+        const { to, requestId } = accept;
+        full.accept = nip44.encrypt(JSON.stringify({ requestId, since: created_at }), nip44.getConversationKey(sk, to));
         tags.push(['p', to]);
       }
       return publish({ kind: 30079, created_at, content: JSON.stringify(full), tags });

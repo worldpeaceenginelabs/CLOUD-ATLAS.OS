@@ -168,12 +168,15 @@ test('KNOWN RISK: somebody who accepts, confirms and then never shows up is a ma
 
 // ─── Step 1: a message counts as delivered when a relay answered OK ───
 
-test('a claim that no relay confirms is not reliably out: the search ends', async () => {
+test('a first claim that no relay confirms is sent again until one does', async () => {
   const { relay, peers: [rider], close } = await setup(['rider']);
   try {
     relay.faults.handle = () => 'silent';
     rider.submit('search', RIDER_CONTENT);
-    await rider.waitFor((p) => p.live?.status === 'expired', 'search ended', 15000);
+    await rider.waitFor((p) => p.live?.unsent, 'the failed claim is shown', 15000);
+    assert.equal(rider.live.status, 'searching');
+    relay.faults.handle = () => 'ok';
+    await rider.waitFor((p) => p.live?.status === 'searching' && !p.live.unsent, 'the claim is out', 20000);
   } finally { close(); }
 });
 
@@ -476,16 +479,24 @@ test('a driver blocks the rider of a cancelled ride: asked first, and a new sear
   } finally { close(); }
 });
 
-test('both see the same match code; confirming it ends the ride on both sides', async () => {
+test('the rider confirms the plate: the ride ends on both sides; the driver keeps it across a reload until "Close"', async () => {
   const { peers: [rider, driver], close } = await matchedPeers();
   try {
-    assert.match(rider.live.matchCode, /^\d{4}$/);
-    assert.equal(rider.live.matchCode, driver.live.matchCode);
-    driver.click('Match Code');
+    await rider.waitFor((p) => p.live?.share?.partnerVehicle, 'the plate is there');
+    rider.click('Confirm Plate');
     await sleep(300);
-    driver.click('Sure');
-    await driver.waitFor((p) => p.live?.endReason === 'self_done', 'driver done');
-    await rider.waitFor((p) => p.live?.endReason === 'partner_done', 'rider told');
+    rider.click('Sure');
+    await rider.waitFor((p) => p.live?.endReason === 'self_done', 'rider done');
+    await driver.waitFor((p) => p.live?.endReason === 'partner_done', 'driver told');
+    await sleep(500);
+    await driver.reload();
+    await driver.waitFor((p) => p.live?.endReason === 'partner_done', 'still there after the reload', 5000);
+    driver.click('Close');
+    await driver.waitFor((p) => p.live === null, 'closed');
+    await sleep(500);
+    await driver.reload();
+    await sleep(1500);
+    assert.equal(driver.live, null, 'a closed ride does not come back');
   } finally { close(); }
 });
 
@@ -739,18 +750,21 @@ test('no time: Cancel Request and Stop Offering close at once', async () => {
   } finally { close(); }
 });
 
-for (const [label, endReason] of [['Cancel', 'partner_aborted'], ['Match Code', 'partner_done']]) {
+for (const [label, endReason] of [['Cancel', 'partner_aborted'], ['Confirm Plate', 'partner_done']]) {
   test(`no time: "${label}" ends the ride here at once; the rider hears it when the time is back`, async () => {
     const { rider, driver, close } = await matchedPair();
     try {
-      driver.time(true);
+      // Only the rider can confirm the plate.
+      const [by, other] = label === 'Cancel' ? [driver, rider] : [rider, driver];
+      await rider.waitFor((p) => p.live?.share?.partnerVehicle, 'the plate is there');
+      by.time(true);
       await sleep(300);
-      await sure(driver, label);
-      await driver.waitFor((p) => p.live?.status === 'ended', 'ended', 2000);
+      await sure(by, label);
+      await by.waitFor((p) => p.live?.status === 'ended', 'ended', 2000);
       await sleep(1500);
-      assert.equal(rider.live.status, 'matched');
-      driver.time(false);
-      await rider.waitFor((p) => p.live?.endReason === endReason, 'rider hears it', 20000);
+      assert.equal(other.live.status, 'matched');
+      by.time(false);
+      await other.waitFor((p) => p.live?.endReason === endReason, 'the other side hears it', 20000);
     } finally { close(); }
   });
 }
@@ -762,12 +776,12 @@ test('restart without time: the matched ride is there at once and can be ended; 
     await sleep(300);
     await driver.reload();
     await driver.waitFor((p) => p.live?.status === 'matched', 'shown again without time', 3000);
-    await sure(driver, 'Match Code');
+    await sure(driver, 'Cancel');
     await driver.waitFor((p) => p.live?.status === 'ended', 'ended', 2000);
     await driver.reload();
     await sleep(500);
     driver.time(false);
-    await rider.waitFor((p) => p.live?.endReason === 'partner_done', 'rider hears it', 20000);
+    await rider.waitFor((p) => p.live?.endReason === 'partner_aborted', 'rider hears it', 20000);
     await sleep(2500);
     assert.equal(driver.live, null, 'the ride that was ended does not come back');
   } finally { close(); }
@@ -941,7 +955,7 @@ test('a tap that finds no relay reconnects at once and goes on: no second tap', 
   } finally { close(); back?.close(); }
 });
 
-test('all relays lost during a ride: "Connecting…" in the LiveView, no pill', async () => {
+test('all relays lost during a ride: "Connection lost. Trying again…" in the LiveView, no pill', async () => {
   const { relay, peers: [rider], close } = await setup(['rider']);
   try {
     rider.submit('search', RIDER_CONTENT);
@@ -950,7 +964,7 @@ test('all relays lost during a ride: "Connecting…" in the LiveView, no pill', 
     await sleep(800);
     const screen = await rider.screen();
     assert.equal(screen.pill, null);
-    assert.match(screen.view, /Waiting for Driver.*Connecting…/);
+    assert.match(screen.view, /Waiting for Driver.*Connection lost. Trying again…/);
   } finally { close(); }
 });
 

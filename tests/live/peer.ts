@@ -117,6 +117,9 @@ async function loadDatabases(dbs: Awaited<ReturnType<typeof dumpDatabases>>) {
   }
 }
 
+// The driver's vehicle as the device remembers it: without a plate there is nothing to confirm.
+localStorage.setItem('live.vehicle.details.motorbike', JSON.stringify({ plate: 'ABC 123', color: 'red', model: 'Honda' }));
+
 let timings: Record<string, number> = {};
 const before = process.env.STATE_FILE ? deserialize(readFileSync(process.env.STATE_FILE)) : null;
 if (before) {

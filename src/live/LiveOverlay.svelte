@@ -12,7 +12,7 @@
   // All state changes are dispatched as events, never called directly:
   // 'accept' / 'reject' (driver decision on the current offer), 'cancel'
   // (stop a still-running session), 'done' (the "Close" of a session that is
-  // over), 'again', 'pill', 'abort' / 'finish' (end a match) and 'block' (the
+  // over), 'again', 'pill', 'abort' / 'finish' (cancel a match; the rider confirms the plate) and 'block' (the
   // partner of a cancelled ride). The last three are only dispatched after the
   // person confirmed here, "Back" changes nothing.
   // The Orchestrator passes each one on to liveRuntime.ts (tap).
@@ -67,7 +67,8 @@
   }
 
   function openMaps(event: MouseEvent, url: string) {
-    if (!isAndroid || guideSeen()) return;
+    // Only while the match stands is there a position to keep shared.
+    if (!isAndroid || record?.status !== 'matched' || guideSeen()) return;
     event.preventDefault();
     guideFor = url;
   }
@@ -122,22 +123,18 @@
 
 {#if view}
   <div class="live-overlay modal-panel" class:matched={matchScreen} transition:slide={{ duration: 250 }}>
-    <ModalHeader title="Live" />
+    <ModalHeader title={view.title} hint={view.keepOpen}>
+      {#if view.safety}
+        <button class="shield" aria-label="Safety information" aria-expanded={safetyOpen} on:click={() => (safetyOpen = !safetyOpen)}>
+          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z" />
+            <path d="M12 8v4M12 16h.01" />
+          </svg>
+        </button>
+      {/if}
+    </ModalHeader>
 
     <div class="live-body">
-    {#if view.title}
-      <div class="title-row">
-        <h3 class="title">{view.title}</h3>
-        {#if view.safety}
-          <button class="shield" aria-label="Safety information" aria-expanded={safetyOpen} on:click={() => (safetyOpen = !safetyOpen)}>
-            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z" />
-              <path d="M12 8v4M12 16h.01" />
-            </svg>
-          </button>
-        {/if}
-      </div>
-    {/if}
     {#if view.message}
       <p class="message">{view.message}</p>
     {/if}
@@ -147,21 +144,14 @@
         <span>{view.indicator.text}</span>
       </div>
     {/if}
-    {#if view.hint}
-      <p class="hint">{view.hint}</p>
-    {/if}
     {#if view.notice}
       <p class="notice">{view.notice}</p>
-    {/if}
-    {#if view.reminder && !view.share}
-      <p class="hint">{view.reminder}</p>
     {/if}
 
     {#if view.card}
       <div class="match-card">
-        <h4>{view.card.title}</h4>
-        {#if view.distances}
-          <p class="detail">{view.distances}</p>
+        {#if view.summary}
+          <p class="detail">{view.summary}</p>
         {/if}
         {#each view.details as detail}
           <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
@@ -173,14 +163,8 @@
         </div>
       </div>
     {:else}
-      {#if view.distances}
-        <p class="detail">{view.distances}</p>
-      {/if}
-      {#each view.details as detail}
-        <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
-      {/each}
-      {#if view.info}
-        <p class="message">{view.info}</p>
+      {#if view.summary}
+        <p class="detail">{view.summary}</p>
       {/if}
       {#if view.safety && safetyOpen}
         <div transition:slide={{ duration: 150 }}>
@@ -205,7 +189,7 @@
           {/if}
           <div class="safety">
             <p class="warning check">
-              ⚠️ Before you start, compare the plate on the vehicle with the plate shown in the app, and compare the Match Code with each other. Both must match.
+              ⚠️ Before you start, compare the plate on the vehicle with the plate shown in the app. They must match.
             </p>
             <p class="warning">
               ⚠️ If something feels unsafe, trust your instincts. Cancel the ride, then block the other person so you are not matched again, and look for a new match. No ride is worth a risk.
@@ -244,9 +228,6 @@
               </button>
             {/each}
           </div>
-        {/if}
-        {#if view.reminder}
-          <p class="hint">{view.reminder}</p>
         {/if}
       {/if}
       {#if record?.status === 'matched'}
@@ -288,8 +269,8 @@
     <div class="backdrop">
       <div class="dialog" role="dialog" aria-modal="true" aria-label={view.confirm[asking]?.title}>
         <h3>{view.confirm[asking]?.title}</h3>
-        {#if view.confirm[asking]?.code}
-          <p class="code">{view.confirm[asking]?.code}</p>
+        {#if view.confirm[asking]?.plate}
+          <p class="plate">{view.confirm[asking]?.plate}</p>
         {/if}
         <div class="actions">
           <button class="btn back" on:click={() => (asking = null)}>Back</button>
@@ -330,11 +311,6 @@
       width: var(--modal-max-width);
       max-height: calc(50dvh - var(--modal-gap) - env(safe-area-inset-top, 0px));
     }
-  }
-
-  .title {
-    margin: 0 0 0.6em;
-    font-size: 1.1em;
   }
 
   .message,
@@ -397,20 +373,13 @@
     50% { opacity: 0.4; transform: scale(0.7); }
   }
 
-  .title-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.3em;
-  }
-
   .shield {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 44px;
+    width: 32px;
     height: 44px;
-    margin: -10px 0;
+    margin: -11px -6px -11px 0;
     padding: 0;
     border: none;
     background: transparent;
@@ -422,10 +391,6 @@
     background: rgba(255, 255, 255, 0.04);
     border-radius: 0.8em;
     padding: 0.9em 1em;
-  }
-
-  .match-card h4 {
-    margin: 0 0 0.6em;
   }
 
   .detail {
@@ -508,12 +473,13 @@
     font-size: 1.15em;
   }
 
-  .code {
+  .plate {
     margin: 0.4em 0 0.2em;
-    font-size: 4.5em;
+    font-size: 2.6em;
     font-weight: 700;
-    letter-spacing: 0.15em;
+    letter-spacing: 0.08em;
     font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
   }
 
   .steps {
@@ -575,12 +541,6 @@
     flex-shrink: 0;
   }
 
-  .matched .title-row .title {
-    margin: 0;
-    font-size: 22px;
-    letter-spacing: -0.02em;
-  }
-
   .matched .message,
   .matched .status-indicator,
   .matched .notice,
@@ -606,16 +566,8 @@
     flex: 0 0 auto;
   }
 
-  /* Directly under the title. */
   .matched .message {
-    margin-top: -8px;
     font-size: 14px;
-    color: rgba(255, 255, 255, 0.75);
-  }
-
-  .matched .hint {
-    margin: 0;
-    font-size: 12px;
     color: rgba(255, 255, 255, 0.75);
   }
 

@@ -44,8 +44,8 @@ export interface LiveRecord {
   endReason: string | null;
   /** After a ride: the person has blocked the other side. */
   partnerBlocked?: boolean;
-  /** While a match stands: the four digits both sides compare. */
-  matchCode: string | null;
+  /** Searching, but the first claim has not got through yet. */
+  unsent?: boolean;
   /** Driver only: his own vehicle as this device remembers it (for "Share Ride"). */
   vehicle?: VehicleDetails | null;
   /** The match: both positions and quick replies. After the end it stays as it was. */

@@ -66,7 +66,7 @@ function onOffer(state: RiderState, input: ClaimInput, body: any, now: number): 
     ...s,
     status: 'confirming',
     peerPubkey: input.pubkey,
-    attempt: { driver: input.pubkey, offerId: input.requestId, code: accept.code, until: accept.since + liveTimings.handshakeSecs },
+    attempt: { driver: input.pubkey, offerId: input.requestId, until: accept.since + liveTimings.handshakeSecs },
     notice: null,
     handshakeUntil: waitUntil,
     deadlines: { windowAt: waitUntil },

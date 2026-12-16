@@ -971,8 +971,6 @@ export function validatePositionPlaintext(plaintext: string): Verdict<LivePositi
 export interface LiveAccept {
   /** The d tag of the rider's claim the driver accepts. */
   requestId: string;
-  /** The four digits both sides compare when they meet. */
-  code: string;
   /** When the driver accepted: the handshake window counts from here, not from the renewed claim. */
   since: number;
 }
@@ -981,10 +979,9 @@ export function validateAcceptPlaintext(plaintext: string): Verdict<LiveAccept> 
   const body = parseJsonObject(plaintext);
 
   if (!body || typeof body.requestId !== 'string') return violation('accept does not name the request');
-  if (typeof body.code !== 'string' || !/^\d{4}$/.test(body.code)) return violation('accept has no match code');
   if (!Number.isInteger(body.since)) return violation('accept has no time');
 
-  return pass({ requestId: body.requestId, code: body.code, since: body.since as number });
+  return pass({ requestId: body.requestId, since: body.since as number });
 }
 
 // ═══════════════════════════════════════════════════════════════════════

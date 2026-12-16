@@ -39,6 +39,7 @@ import {
   type LiveStep,
   type ClaimPurpose,
   type DriverState,
+  isDriversRide,
 } from './liveMatch';
 import {
   LIVE_TTL_SECS,
@@ -211,7 +212,6 @@ export function createLiveRuntime(host: LiveHost) {
       content,
       ownPubkey: client.pubkey,
       dTag: `live-${role}-${crypto.randomUUID()}`,
-      matchCode: String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, '0'),
     });
 
     if ('error' in started) {
@@ -387,6 +387,14 @@ export function createLiveRuntime(host: LiveHost) {
       return;
     }
 
+    // A ride the rider has completed only waits to be closed: shown as it is, nothing to judge, nothing to send.
+    if (isDriversRide(stored)) {
+      liveState = stored;
+      reportBusy();
+      syncLiveStore();
+      return;
+    }
+
     const shown = stored.status === 'matched';
     if (shown) {
       // A ride that was matched is on screen (and can be ended) without waiting for anything.
@@ -443,9 +451,10 @@ export function createLiveRuntime(host: LiveHost) {
     lookAtWaiters();
   }
 
-  /** A session that is over is not stored; neither is the stored one touched before it has been judged. */
+  /** A session that is over is not stored (except the driver's completed ride); nor is the stored one touched before it has been judged. */
   function persist() {
-    void saveLive(liveState ? (liveBusy() ? liveState : null) : judged ? null : undefined, liveOrders);
+    const keep = !!liveState && (liveBusy() || isDriversRide(liveState));
+    void saveLive(liveState ? (keep ? liveState : null) : judged ? null : undefined, liveOrders);
   }
 
   /** No validated time at hand (the hour is over, or the device slept): what came in waits for one. */
@@ -573,6 +582,8 @@ export function createLiveRuntime(host: LiveHost) {
       case 'discard':
         stopLiveRuntime();
         liveState = null;
+        // A kept ride leaves the disk with its "Close" or "Offer Again".
+        persist();
         syncPositionHold();
         appStore.update((s) => ({ ...s, live: null }));
         return;

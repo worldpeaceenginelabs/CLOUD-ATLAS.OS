@@ -55,7 +55,6 @@ test('happy path: accept in the claim, rider matched-with-you, driver confirms, 
   assert.ok(statuses(driver).includes('confirming'));
   assert.deepEqual(timers(rider.state!), ['positionAt']);
   assert.deepEqual(timers(driver.state!), ['positionAt']);
-  assert.equal(r(rider).attempt!.code, '1234');
 
   const mine = bodyOf(claimOf(world, 'rider'));
   assert.deepEqual([mine.status, mine.winnerPubkey, mine.winnerOfferId], ['matched', 'driver', 'live-provider-driver']);
@@ -218,15 +217,6 @@ test('a driver who searches wider than the rider accepts from outside the rider\
   assert.equal(driver.status, 'matched');
 });
 
-test('the match code is the same for every accept of a driver session', () => {
-  const { world, rider, driver } = pair();
-  rider.deaf = true;
-  driver.feed({ type: 'userAccept' });
-  world.advance(31);
-  driver.feed({ type: 'cancel' });
-  assert.ok(world.claimLog.filter(isAccept).every((c) => JSON.parse(bodyOf(c).accept).body.code === '1234'));
-});
-
 test('a lost accept claim is published again after a moment', () => {
   const { world, rider, driver } = pair();
   let lost = 1;
@@ -371,7 +361,7 @@ test('every claim, the withdrawn one included, names category and way to pay', (
 
 test('a session without category, AnyPay or vehicle does not start', () => {
   for (const content of [{ location: route, anypay: ['money'], vehicleIds: ['car'] }, { location: route, categoryId: 'person', vehicleIds: ['car'] }, { location: route, categoryId: 'person', anypay: ['money'] }]) {
-    const out = initLive({ role: 'requester', model: 'ridehailing', content, ownPubkey: 'x', dTag: 'x', matchCode: '1111' });
+    const out = initLive({ role: 'requester', model: 'ridehailing', content, ownPubkey: 'x', dTag: 'x' });
     assert.ok('error' in out);
   }
 });
@@ -481,9 +471,9 @@ test('a cancel in the same second as a position is newer than the position', () 
 
 test('nothing is sent from a session that is over', () => {
   const { world, rider, driver } = matched();
-  driver.feed({ type: 'userEnd', kind: 'done' });
+  rider.feed({ type: 'userEnd', kind: 'done' });
   world.advance(1);
-  assert.equal(rider.status, 'ended');
+  assert.equal(driver.status, 'ended');
   const claims = driver.claimsPublished + rider.claimsPublished;
   const positions = world.positionLog.length;
   for (const p of [driver, rider]) {
@@ -634,7 +624,7 @@ const acceptClaim = (now: number, since: number, requestId = 'live-requester-rid
   content: JSON.stringify({ ...DRIVER, status: 'searching' }),
   createdAt: now,
   expiresAt: now + 30,
-  accept: { requestId, code: '0001', since },
+  accept: { requestId, since },
 });
 
 test('the rider waits at most 60 s from now, whatever time the driver names', () => {
@@ -807,14 +797,16 @@ test('given up without a validated time: no deadline is set from a time of 0; th
 test('cancel and done both go through the outbox', () => {
   for (const kind of ['abort', 'done'] as const) {
     const { world, rider, driver } = matched();
-    driver.offline = true;
-    driver.feed({ type: 'userEnd', kind });
-    assert.equal(driver.status, 'ended');
-    assert.equal(driver.orders.length, 1);
-    driver.offline = false;
-    driver.flushOrders();
+    // Only the rider completes a ride.
+    const [by, other] = kind === 'done' ? [rider, driver] : [driver, rider];
+    by.offline = true;
+    by.feed({ type: 'userEnd', kind });
+    assert.equal(by.status, 'ended');
+    assert.equal(by.orders.length, 1);
+    by.offline = false;
+    by.flushOrders();
     world.advance(1);
-    assert.equal(rider.status, 'ended');
+    assert.equal(other.status, 'ended');
   }
 });
 

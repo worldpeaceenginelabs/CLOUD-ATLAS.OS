@@ -48,8 +48,6 @@ export function initLive(args: {
   content: Record<string, any>;
   ownPubkey: string;
   dTag: string;
-  /** Four random digits (the driver's are used). */
-  matchCode: string;
 }): { error: string } | LiveStep {
   const raw = args.content.location as LocationValue | undefined;
 
@@ -90,7 +88,7 @@ export function initLive(args: {
   const state: LiveState =
     args.role === 'requester'
       ? ({ ...base, role: 'requester', attempt: null } satisfies RiderState)
-      : ({ ...base, role: 'provider', matchCode: args.matchCode, candidateQueue: [], currentOffer: null } satisfies DriverState);
+      : ({ ...base, role: 'provider', candidateQueue: [], currentOffer: null } satisfies DriverState);
 
   return { state, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'start' }] };
 }
