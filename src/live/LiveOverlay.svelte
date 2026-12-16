@@ -166,6 +166,9 @@
       {#if view.summary}
         <p class="detail">{view.summary}</p>
       {/if}
+      {#if view.vehicle}
+        <p class="detail">{view.vehicle}</p>
+      {/if}
       {#if view.safety && safetyOpen}
         <div transition:slide={{ duration: 150 }}>
           {#if view.shareRide}

@@ -46,6 +46,8 @@ export interface LiveView {
   } | null;
   /** One line: the straight-line distances ("Pickup 800 m · Ride 5 km"); in a match also the vehicle or what is carried, and the age of the other side's position. */
   summary: string | null;
+  /** The rider's second line in a match: plate and color of the driver's vehicle. */
+  vehicle: string | null;
   /** While a match stands: the message for "Share Ride" and copy, and the sentence that says what it holds. */
   shareRide: { text: string; note: string } | null;
   /** The safety notes shown while a match stands. */
@@ -108,7 +110,7 @@ const NOTICES: Record<string, string> = {
   not_selected: 'The rider did not take your offer.',
 };
 
-const EMPTY: LiveView = { title: '', keepOpen: null, message: null, indicator: null, navigate: [], details: [], summary: null, shareRide: null, card: false, notice: null, share: null, safety: false, buttons: [], confirm: null };
+const EMPTY: LiveView = { title: '', keepOpen: null, message: null, indicator: null, navigate: [], details: [], summary: null, vehicle: null, shareRide: null, card: false, notice: null, share: null, safety: false, buttons: [], confirm: null };
 
 const SAFETY = true;
 
@@ -170,13 +172,12 @@ function mapsUrl(lat: number, lon: number): string {
 function shareRideOf(
   role: LiveRecord['role'],
   route: { from: Point; to: Point },
-  vehicle: { plate: string; color: string; model: string },
+  vehicle: { plate: string; color: string },
   now: number,
 ): NonNullable<LiveView['shareRide']> {
-  const car = [vehicle.color, vehicle.model].filter(Boolean).join(' ');
   const text = [
     'My ride',
-    ...(car ? [`Vehicle: ${car}`] : []),
+    ...(vehicle.color ? [`Color: ${vehicle.color}`] : []),
     `Plate: ${vehicle.plate}`,
     // The validated time, in UTC: the same on every device, whatever its settings.
     ...(now > 0 ? [`Time: ${new Date(now * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`] : []),
@@ -219,11 +220,8 @@ function matchView(record: LiveRecord, now: number): LiveView {
     return {
       ...EMPTY,
       title: 'Driver on the way',
-      summary: joined(
-        distancesLine(pickup, own ? airDistance(own.from, own.to) : null),
-        vehicle ? joined(vehicle.plate, [vehicle.color, vehicle.model].filter(Boolean).join(' ')) : null,
-        seen(record, now),
-      ),
+      summary: joined(distancesLine(pickup, own ? airDistance(own.from, own.to) : null), seen(record, now)),
+      vehicle: vehicle ? joined(vehicle.plate, vehicle.color) : null,
       shareRide: own && vehicle ? shareRideOf('requester', own, vehicle, now) : null,
       share: shareView(record, now),
       safety: SAFETY,
@@ -280,6 +278,7 @@ function endedView(record: LiveRecord): LiveView {
     title: cancelled ? 'Ride cancelled' : 'Ride Matching Ended',
     message,
     summary: null,
+    vehicle: null,
     navigate: cancelled ? [] : match.navigate,
     safety: false,
     notice: record.partnerBlocked ? `This ${other} is blocked for 90 days.` : null,

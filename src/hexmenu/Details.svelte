@@ -158,15 +158,6 @@
               value={values.color || ''}
               on:input={(e) => set('color', e.currentTarget.value)}
             />
-            <label class="field-label" for="details-model">Model</label>
-            <input
-              id="details-model"
-              class="text-input"
-              type="text"
-              maxlength={VEHICLE_DETAIL_MAX.model}
-              value={values.model || ''}
-              on:input={(e) => set('model', e.currentTarget.value)}
-            />
             <p class="subtle">Your rider sees this after the match, nobody else.</p>
           {/if}
         {/if}

@@ -340,7 +340,6 @@
     // Recognition marks never go into the public content: they stay on this device and reach the matched rider only.
     delete values.plate;
     delete values.color;
-    delete values.model;
 
     return {
       tags: [
@@ -483,11 +482,11 @@
     detailsValues = { ...detailsValues, [e.detail.key]: e.detail.value };
     if (e.detail.key === 'vehicle' && detailsSchema?.vehicle?.remember) saveVehicle(e.detail.value);
     if (detailsSchema?.vehicle?.identify) {
-      // Plate, color and model belong to the vehicle: choosing one shows its own, typing keeps them for it.
+      // Plate and color belong to the vehicle: choosing one shows its own, typing keeps them for it.
       if (e.detail.key === 'vehicle') detailsValues = { ...detailsValues, ...vehicleDetailsOf(e.detail.value) };
-      else if (['plate', 'color', 'model'].includes(e.detail.key) && detailsValues.vehicle) {
-        const { plate = '', color = '', model = '' } = detailsValues as Record<string, string>;
-        saveVehicleDetails(detailsValues.vehicle as string, { plate: plate.trim(), color: color.trim(), model: model.trim() });
+      else if (['plate', 'color'].includes(e.detail.key) && detailsValues.vehicle) {
+        const { plate = '', color = '' } = detailsValues as Record<string, string>;
+        saveVehicleDetails(detailsValues.vehicle as string, { plate: plate.trim(), color: color.trim() });
       }
     }
     // modal stays open — same as Anypay, the user closes it themselves
@@ -713,7 +712,7 @@
   /** What this device remembers for the vehicle, as form values (empty if nothing). */
   function vehicleDetailsOf(vehicleId: string | undefined) {
     const kept = vehicleId ? readVehicleDetails(vehicleId) : null;
-    return { plate: kept?.plate ?? '', color: kept?.color ?? '', model: kept?.model ?? '' };
+    return { plate: kept?.plate ?? '', color: kept?.color ?? '' };
   }
 
   // The driver's vehicle stays on this device.

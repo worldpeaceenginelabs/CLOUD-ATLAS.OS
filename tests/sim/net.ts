@@ -159,7 +159,7 @@ export class SimPeer {
   /** Actions that were carried out, in order. */
   actions: LiveAction[] = [];
   /** What the driver's runtime reads from the device: sent with every position. */
-  vehicle: { plate: string; color: string; model: string } | null = null;
+  vehicle: { plate: string; color: string } | null = null;
 
   /** The device position the peer reports; null = none (no permission, no signal). */
   devicePos: { lat: number; lon: number } | null = { lat: 10.31, lon: 123.88 };

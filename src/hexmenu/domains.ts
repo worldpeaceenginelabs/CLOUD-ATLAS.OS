@@ -95,7 +95,7 @@ export interface DetailsConfig {
   /**
    * Which vehicle: one choice that has to be made. `remember`: it is kept on this device and set again next time.
    * The choice "both" stands for every real vehicle.
-   * `identify`: the driver also says plate (required), color and model of this vehicle; they are kept per vehicle.
+   * `identify`: the driver also says plate (required) and color of this vehicle; they are kept per vehicle.
    */
   vehicle?: { options: CategoryOption[]; remember: boolean; identify?: true };
   date?: { label?: string; required: boolean };
@@ -468,9 +468,8 @@ export const RIDE_VEHICLE_BOTH: CategoryOption = { id: 'both', name: 'Both' };
 export interface VehicleDetails {
   plate: string;
   color: string;
-  model: string;
 }
-export const VEHICLE_DETAIL_MAX: Record<keyof VehicleDetails, number> = { plate: 16, color: 24, model: 40 };
+export const VEHICLE_DETAIL_MAX: Record<keyof VehicleDetails, number> = { plate: 16, color: 24 };
 
 const vehicleDetailsKey = (vehicleId: string) => `live.vehicle.details.${vehicleId}`;
 
@@ -480,7 +479,7 @@ export function readVehicleDetails(vehicleId: string): VehicleDetails | null {
     const raw = localStorage.getItem(vehicleDetailsKey(vehicleId));
     if (!raw) return null;
     const v = JSON.parse(raw);
-    return { plate: String(v.plate ?? ''), color: String(v.color ?? ''), model: String(v.model ?? '') };
+    return { plate: String(v.plate ?? ''), color: String(v.color ?? '') };
   } catch {
     return null;
   }

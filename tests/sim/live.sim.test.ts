@@ -854,7 +854,7 @@ test('a request that waited in the line vibrates when it comes onto the screen',
 
 test('the matched rider gets the driver\'s vehicle with his position, the driver gets none of the rider', () => {
   const { world, rider, driver } = pair();
-  driver.vehicle = { plate: 'ABC 123', color: 'red', model: 'Honda Click' };
+  driver.vehicle = { plate: 'ABC 123', color: 'red' };
   rider.devicePos = { lat: 10.3157, lon: 123.8854 };
   driver.devicePos = { lat: 10.3158, lon: 123.8855 };
   assert.equal(r(rider).share, null, 'nothing before the match');
@@ -862,7 +862,7 @@ test('the matched rider gets the driver\'s vehicle with his position, the driver
   driver.feed({ type: 'userAccept' });
   world.advance(3);
   assert.equal(r(rider).status, 'matched');
-  assert.deepEqual(r(rider).share!.partnerVehicle, { plate: 'ABC 123', color: 'red', model: 'Honda Click' });
+  assert.deepEqual(r(rider).share!.partnerVehicle, { plate: 'ABC 123', color: 'red' });
   assert.equal(d(driver).share!.partnerVehicle, null);
   assert.equal(world.claimLog.some((c) => c.content.includes('ABC 123')), false, 'no claim carries it');
 });

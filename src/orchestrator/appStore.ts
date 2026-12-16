@@ -52,7 +52,7 @@ export interface LiveRecord {
   share: {
     own: { lat: number; lon: number } | null;
     partner: { lat: number; lon: number; at: number } | null;
-    /** Rider only: plate, color and model of the matched driver's vehicle. */
+    /** Rider only: plate and color of the matched driver's vehicle. */
     partnerVehicle: VehicleDetails | null;
     pill: { id: string; status: 'sending' | 'sent' | 'arrived' } | null;
     partnerPill: { id: string; at: number } | null;

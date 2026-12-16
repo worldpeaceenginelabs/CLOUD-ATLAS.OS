@@ -960,8 +960,8 @@ export function validatePositionPlaintext(plaintext: string): Verdict<LivePositi
   if (body.vehicle !== undefined) {
     const v = body.vehicle as any;
     const fits = (field: keyof VehicleDetails) => typeof v?.[field] === 'string' && v[field].length <= VEHICLE_DETAIL_MAX[field];
-    if (!fits('plate') || !v.plate.trim() || !fits('color') || !fits('model')) return violation('vehicle is not plate, color and model');
-    out.vehicle = { plate: v.plate, color: v.color, model: v.model };
+    if (!fits('plate') || !v.plate.trim() || !fits('color')) return violation('vehicle is not plate and color');
+    out.vehicle = { plate: v.plate, color: v.color };
   }
 
   return pass(out);

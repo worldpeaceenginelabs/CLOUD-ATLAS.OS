@@ -85,7 +85,7 @@ test('driver matched keeps the ride in view; no riders found', () => {
 });
 
 test('only the rider confirms the plate, and it is shown with its question', () => {
-  const share = { partnerVehicle: { plate: 'ABC 123', color: '', model: '' }, own: null, partner: null, pill: null, partnerPill: null };
+  const share = { partnerVehicle: { plate: 'ABC 123', color: '' }, own: null, partner: null, pill: null, partnerPill: null };
   const v = liveView(record({ status: 'matched', share }))!;
   assert.deepEqual(labels(v), ['abort:Cancel', 'finish:Confirm Plate']);
   assert.deepEqual(v.confirm!.finish, { title: 'Does the plate match?', plate: 'ABC 123' });
@@ -307,7 +307,7 @@ test('a pickup is valid up to 50 m from the live position, not further', () => {
   assert.equal(pickupAllowed(live, at(500)), false, 'the rider walked on');
 });
 
-test('the driver must give a plate to offer rides; color and model are optional', () => {
+test('the driver must give a plate to offer rides; color is optional', () => {
   const model = DOMAINS.flatMap((d) => d.models).find((m) => m.id === 'ridehailing')!;
   const offer = detailsFor(model, 'offer');
   const values = { categoryIds: ['person'], vehicle: 'car' };
@@ -317,13 +317,13 @@ test('the driver must give a plate to offer rides; color and model are optional'
   assert.equal(isDetailsComplete(detailsFor(model, 'search'), { categoryId: 'person', vehicle: 'car' }), true, 'the rider gives none');
 });
 
-test('the vehicle in a position: plate, color and model, within their limits', () => {
+test('the vehicle in a position: plate and color, within their limits', () => {
   const ok = (v: unknown) => validatePositionPlaintext(JSON.stringify({ pos: null, vehicle: v }));
-  const good = ok({ plate: 'ABC 123', color: 'red', model: 'Honda Click' });
+  const good = ok({ plate: 'ABC 123', color: 'red' });
   assert.equal(good.ok, true);
-  assert.deepEqual((good as any).value.vehicle, { plate: 'ABC 123', color: 'red', model: 'Honda Click' });
-  assert.equal(ok({ plate: 'ABC 123', color: '', model: '' }).ok, true);
-  for (const bad of [{ plate: '', color: 'red', model: 'x' }, { plate: 'A'.repeat(17), color: '', model: '' }, { plate: 'A', color: 5, model: '' }, { plate: 'A', color: '', model: 'm'.repeat(41) }, 'ABC']) {
+  assert.deepEqual((good as any).value.vehicle, { plate: 'ABC 123', color: 'red' });
+  assert.equal(ok({ plate: 'ABC 123', color: '' }).ok, true);
+  for (const bad of [{ plate: '', color: 'red' }, { plate: 'A'.repeat(17), color: '' }, { plate: 'A', color: 5 }, { plate: 'A', color: 'c'.repeat(25) }, 'ABC']) {
     assert.equal(ok(bad).ok, false, JSON.stringify(bad));
   }
 });
@@ -368,18 +368,19 @@ test('after the match the Pickup follows the live positions of both sides', () =
 });
 
 test('the rider sees plate and vehicle after the match and can share the ride', () => {
-  const vehicle = { plate: 'ABC 123', color: 'red', model: 'Honda Click' };
+  const vehicle = { plate: 'ABC 123', color: 'red' };
   const share = { partnerVehicle: null, own: null, partner: null, pill: null, partnerPill: null };
 
   const before = liveView(record({ status: 'matched', share }), 1_800_000_000)!;
-  assert.doesNotMatch(before.summary!, /ABC/);
+  assert.equal(before.vehicle, null);
   assert.equal(before.shareRide, null, 'nothing to share before the vehicle is known');
 
   const v = liveView(record({ status: 'matched', share: { ...share, partnerVehicle: vehicle } }), 1_800_000_000)!;
-  assert.match(v.summary!, /ABC 123 · red Honda Click · no position yet$/);
+  assert.match(v.summary!, /no position yet$/);
+  assert.equal(v.vehicle, 'ABC 123 · red');
   assert.deepEqual(v.details, []);
   const lines = v.shareRide!.text.split('\n');
-  assert.deepEqual([lines[0], lines[1], lines[2]], ['My ride', 'Vehicle: red Honda Click', 'Plate: ABC 123']);
+  assert.deepEqual([lines[0], lines[1], lines[2]], ['My ride', 'Color: red', 'Plate: ABC 123']);
   assert.equal(lines[3], 'Time: 2027-01-15 08:00 UTC', 'the validated time in UTC, not in the time zone of the device');
   assert.match(lines[4], /^PICKUP: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=10\.3157%2C123\.8854$/);
   assert.match(lines[5], /^DROP: .*query=10\.33%2C123\.9$/);
@@ -390,16 +391,16 @@ test('the rider sees plate and vehicle after the match and can share the ride', 
 });
 
 test('the driver can share the ride with his own vehicle and the route of the request', () => {
-  const vehicle = { plate: 'XYZ 789', color: '', model: 'Vios' };
+  const vehicle = { plate: 'XYZ 789', color: '' };
   const share = { partnerVehicle: null, own: null, partner: null, pill: null, partnerPill: null };
   const offer = { requestId: 'live-requester-1', content: { location: route, categoryId: 'person' } };
   const matched = (over: Partial<LiveRecord>) => liveView(record({ role: 'provider', status: 'matched', offer, share, ...over }), 1_800_000_000)!;
 
   const v = matched({ vehicle });
   const lines = v.shareRide!.text.split('\n');
-  assert.deepEqual([lines[0], lines[1], lines[2]], ['My ride', 'Vehicle: Vios', 'Plate: XYZ 789']);
-  assert.match(lines[4], /^PICKUP: .*query=10\.3157%2C123\.8854$/, 'the pickup of the request');
-  assert.match(lines[5], /^DROP: .*query=10\.33%2C123\.9$/);
+  assert.deepEqual([lines[0], lines[1]], ['My ride', 'Plate: XYZ 789'], 'no color, no line');
+  assert.match(lines[3], /^PICKUP: .*query=10\.3157%2C123\.8854$/, 'the pickup of the request');
+  assert.match(lines[4], /^DROP: .*query=10\.33%2C123\.9$/);
   assert.equal(
     v.shareRide!.note,
     'Share or copy your vehicle and plate, the time, and the pickup and drop-off points with someone you trust. Your live position is not shared.',
