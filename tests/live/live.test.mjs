@@ -691,7 +691,7 @@ async function sleepUntil(check, what, ms = 8000) {
   throw new Error('timed out waiting for ' + what);
 }
 
-test('after a cancel, the next search keeps the destination and takes the pickup from where the rider is now', async () => {
+test('after a cancel, the old pickup is refused from further than 50 m; a pickup confirmed again starts the search', async () => {
   const { peers: [rider], close } = await setup(['rider']);
   try {
     rider.submit('search', RIDER_CONTENT);
@@ -700,10 +700,20 @@ test('after a cancel, the next search keeps the destination and takes the pickup
     rider.click(null);
     await rider.waitFor((p) => p.live === null, 'rider session gone');
 
+    // About 80 m further on.
     rider.position(10.3161, 123.886);
     rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.starting?.busy === false, 'refused');
+    assert.equal(rider.starting.text, 'Pickup must be within 50 m of you.');
+    assert.equal(rider.live, null);
+
+    // As on the screen: "Search Again", then the route dialog with the pickup confirmed again.
+    rider.click('Search Again');
+    await rider.waitFor((p) => p.starting === null, 'the message is gone');
+    const from = { latitude: 10.3161, longitude: 123.886 };
+    rider.submit('search', { ...RIDER_CONTENT, location: { ...RIDER_CONTENT.location, from } });
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching again');
-    assert.deepEqual(rider.live.content.location.from, { latitude: 10.3161, longitude: 123.886 });
+    assert.deepEqual(rider.live.content.location.from, from);
     assert.deepEqual(rider.live.content.location.to, RIDER_CONTENT.location.to);
   } finally { close(); }
 });
@@ -907,9 +917,13 @@ test('a new ride without a relay: "Connecting…" for 5 s, then the reason, all 
     back = await startRelay(relay.port);
     await sleep(500);
     assert.equal(rider.live, null, 'nothing starts by itself');
+    // "Search Again" opens the route dialog; the search starts when the rider submits it.
     rider.click('Search Again');
+    await sleep(500);
+    assert.equal(rider.starting, null, 'the message is gone');
+    assert.equal(rider.live, null);
+    rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching', 8000);
-    assert.equal(rider.starting, null);
   } finally { close(); back?.close(); }
 });
 
