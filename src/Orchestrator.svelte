@@ -125,6 +125,7 @@
   import { isInteractionMode, type LocationValue } from './hexmenu/domains';
   import { createLiveRuntime, type IngestHooks } from './live/liveRuntime';
   import LiveOverlay from './live/LiveOverlay.svelte';
+  import { LIVE_OFFLINE_NOTICE_SECS } from './live/liveTimings';
   import { diagLine } from './live/liveDiag'; // DIAG
   import ListingResultList from './listing/ListingResultList.svelte';
 
@@ -320,6 +321,21 @@
 
   let client: NostrClient | null = null;
   let connectedRelays = 0;
+  // For the ride's card: without a relay for a while, not just while the connections are built anew.
+  let relaysLost = false;
+  let lostTimer: ReturnType<typeof setTimeout> | undefined;
+  $: if (connectedRelays > 0) stopLostTimer();
+  else startLostTimer();
+
+  function startLostTimer() {
+    lostTimer ??= setTimeout(() => (relaysLost = true), LIVE_OFFLINE_NOTICE_SECS * 1000);
+  }
+
+  function stopLostTimer() {
+    clearTimeout(lostTimer);
+    lostTimer = undefined;
+    relaysLost = false;
+  }
   /** Runs the cleanup of expired records (dbSweep.ts) every SWEEP_INTERVAL_MS. */
   /** Stops the regular sync of the clock with the time services (TimeSync.ts). */
 
@@ -2017,7 +2033,11 @@
 
   function onVisibilityChange() {
     diagLine(document.hidden ? 'App im Hintergrund' : 'App wieder im Vordergrund'); // DIAG
-    if (!document.hidden) rebuildConnections();
+    if (document.hidden) return;
+    rebuildConnections();
+    // Back on screen: what was lost in the background does not count.
+    stopLostTimer();
+    if (connectedRelays === 0) startLostTimer();
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -2194,6 +2214,7 @@
   }
 
   onDestroy(() => {
+    stopLostTimer();
     // A running LIVE session is not ended by the page going away: it is stored and picked up again.
     live.destroy();
 
@@ -2290,7 +2311,7 @@
   <LiveOverlay
     record={$appStore.live}
     start={$appStore.liveStart}
-    offline={connectedRelays === 0}
+    offline={relaysLost}
     now={$appStore.liveNow}
     on:pill={(e) => live.tap('pill', e.detail)}
     on:accept={() => live.tap('accept')}

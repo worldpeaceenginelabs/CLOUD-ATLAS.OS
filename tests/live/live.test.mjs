@@ -975,7 +975,8 @@ test('all relays lost during a ride: "Connection lost. Trying again…" in the L
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
     relay.unreachable();
-    await sleep(800);
+    // The card says so only after 5 s without any relay.
+    await sleep(6000);
     const screen = await rider.screen();
     assert.equal(screen.pill, null);
     assert.match(screen.view, /Waiting for Driver.*Connection lost. Trying again…/);

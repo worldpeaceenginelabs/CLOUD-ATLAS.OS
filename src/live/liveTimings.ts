@@ -23,6 +23,8 @@ export const LIVE_LOOKBACK_SECS = 60;
 export const LIVE_HEARTBEAT_LEAD_SECS = 10;
 /** A failed renewal (and a missing time check) is tried again after this pause. */
 export const LIVE_HEARTBEAT_RETRY_SECS = 2;
+/** The ride's card says that the connection is lost once no relay has been connected for this long. */
+export const LIVE_OFFLINE_NOTICE_SECS = 5;
 /** Nobody seen at all: the search area grows after this long. */
 export const LIVE_EXPAND_EMPTY_INTERVAL_SECS = 15;
 /** Somebody seen, but no match: the search area grows after this long. */
