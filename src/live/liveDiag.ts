@@ -24,6 +24,26 @@ export interface DiagState {
   lines: string[];
 }
 
+// The window is off until the code is typed, and the code turns it off again. Only the last
+// keys are held, in memory: nothing of what is typed is stored or sent.
+const CODE = '1234';
+export const diagShown = writable(false);
+let keys = '';
+
+/** A key pressed outside of an input field. */
+export function diagKey(key: string): void {
+  if (key.length !== 1) return;
+  keys = (keys + key).slice(-CODE.length);
+  if (keys !== CODE) return;
+  keys = '';
+  diagShown.update((shown) => !shown);
+}
+
+/** What an input field holds after typing: phone keyboards do not report their keys. */
+export function diagTyped(value: string): void {
+  if (value.endsWith(CODE)) diagShown.update((shown) => !shown);
+}
+
 const empty = (): DiagState => ({ info: {}, relays: {}, lines: [] });
 export const liveDiag = writable<DiagState>(empty());
 

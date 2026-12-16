@@ -1,17 +1,21 @@
 <script lang="ts">
   // DIAG: temporary status window for LIVE (see liveDiag.ts). Mobile: at the bottom, desktop: on the right.
-  import { liveDiag, diagText, DIAG_VERSION } from './liveDiag';
+  import { liveDiag, diagShown, diagKey, diagTyped, diagText, DIAG_VERSION } from './liveDiag';
 
   let open = true;
   let copied = '';
   let text: HTMLPreElement;
 
-  $: role = $liveDiag.info.Rolle;
-  // A new session shows the window again.
-  let seen = '';
-  $: if (($liveDiag.info.Session ?? '') !== seen) {
-    seen = $liveDiag.info.Session ?? '';
-    open = true;
+  const isField = (t: EventTarget | null): t is HTMLInputElement | HTMLTextAreaElement =>
+    t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement;
+
+  // A field reports what it holds; counting its keys too would count them twice.
+  function onKey(e: KeyboardEvent) {
+    if (!isField(e.target)) diagKey(e.key);
+  }
+
+  function onInput(e: Event) {
+    if (isField(e.target)) diagTyped(e.target.value);
   }
 
   async function copy() {
@@ -27,7 +31,9 @@
   }
 </script>
 
-{#if role}
+<svelte:window on:keydown|capture={onKey} on:input|capture={onInput} />
+
+{#if $diagShown}
   <div class="diag" class:closed={!open}>
     <div class="head">
       <strong>{DIAG_VERSION}</strong>
