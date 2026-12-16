@@ -483,7 +483,7 @@ test('the rider confirms the plate: the ride ends on both sides; the driver keep
   const { peers: [rider, driver], close } = await matchedPeers();
   try {
     await rider.waitFor((p) => p.live?.share?.partnerVehicle, 'the plate is there');
-    rider.click('Confirm Plate');
+    rider.click('Check Vehicle');
     await sleep(300);
     rider.click('Sure');
     await rider.waitFor((p) => p.live?.endReason === 'self_done', 'rider done');
@@ -760,7 +760,7 @@ test('no time: Cancel Request and Stop Offering close at once', async () => {
   } finally { close(); }
 });
 
-for (const [label, endReason] of [['Cancel', 'partner_aborted'], ['Confirm Plate', 'partner_done']]) {
+for (const [label, endReason] of [['Cancel', 'partner_aborted'], ['Check Vehicle', 'partner_done']]) {
   test(`no time: "${label}" ends the ride here at once; the rider hears it when the time is back`, async () => {
     const { rider, driver, close } = await matchedPair();
     try {

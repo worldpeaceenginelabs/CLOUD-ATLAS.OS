@@ -123,7 +123,7 @@
 
 {#if view}
   <div class="live-overlay modal-panel" class:matched={matchScreen} transition:slide={{ duration: 250 }}>
-    <ModalHeader title={view.title} hint={view.keepOpen}>
+    <ModalHeader title={view.title}>
       {#if view.safety}
         <button class="shield" aria-label="Safety information" aria-expanded={safetyOpen} on:click={() => (safetyOpen = !safetyOpen)}>
           <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -135,6 +135,9 @@
     </ModalHeader>
 
     <div class="live-body">
+    {#if view.keepOpen}
+      <p class="keep-open">{view.keepOpen}</p>
+    {/if}
     {#if view.message}
       <p class="message">{view.message}</p>
     {/if}
@@ -148,29 +151,17 @@
       <p class="notice">{view.notice}</p>
     {/if}
 
-    {#if view.card}
-      <div class="match-card">
-        {#if view.summary}
-          <p class="detail">{view.summary}</p>
-        {/if}
-        {#each view.details as detail}
-          <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
-        {/each}
-        <div class="actions">
-          {#each view.buttons as button}
-            <button class="btn {button.style}" on:click={() => dispatch(button.id)}>{button.label}</button>
-          {/each}
-        </div>
-      </div>
-    {:else}
-      {#if view.summary}
-        <p class="detail">{view.summary}</p>
-      {/if}
-      {#if view.vehicle}
-        <p class="detail">{view.vehicle}</p>
-      {/if}
+    {#if view.summary}
+      <p class="detail">{view.summary}</p>
+    {/if}
+    {#each view.details as detail}
+      <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
+    {/each}
       {#if view.safety && safetyOpen}
         <div transition:slide={{ duration: 150 }}>
+          {#if view.checkNote}
+            <p class="check-note">⚠️ {view.checkNote}</p>
+          {/if}
           {#if view.shareRide}
             <div class="share-row">
               {#if canShare}
@@ -191,8 +182,8 @@
             <p class="share-note">{view.shareRide.note}</p>
           {/if}
           <div class="safety">
-            <p class="warning check">
-              ⚠️ Before you start, compare the plate on the vehicle with the plate shown in the app. They must match.
+            <p class="warning">
+              ⚠️ You may kindly ask the other person if you can take a photo of them and send it to your trusted contact along with Share Ride.
             </p>
             <p class="warning">
               ⚠️ If something feels unsafe, trust your instincts. Cancel the ride, then block the other person so you are not matched again, and look for a new match. No ride is worth a risk.
@@ -246,7 +237,6 @@
           {/each}
         </div>
       {/if}
-    {/if}
     </div>
   </div>
 
@@ -274,6 +264,9 @@
         <h3>{view.confirm[asking]?.title}</h3>
         {#if view.confirm[asking]?.plate}
           <p class="plate">{view.confirm[asking]?.plate}</p>
+        {/if}
+        {#if view.confirm[asking]?.color}
+          <p class="color">{view.confirm[asking]?.color}</p>
         {/if}
         <div class="actions">
           <button class="btn back" on:click={() => (asking = null)}>Back</button>
@@ -390,12 +383,6 @@
     cursor: pointer;
   }
 
-  .match-card {
-    background: rgba(255, 255, 255, 0.04);
-    border-radius: 0.8em;
-    padding: 0.9em 1em;
-  }
-
   .detail {
     margin: 0 0 0.4em;
   }
@@ -419,8 +406,19 @@
     color: #ffb3b3;
   }
 
-  .warning.check {
-    color: #fff;
+  .check-note {
+    margin: 0 0 0.7em;
+    font-size: 0.9em;
+  }
+
+  .keep-open {
+    margin: 0 0 0.8em;
+    font-size: 11px;
+  }
+
+  .color {
+    margin: 0;
+    font-size: 1.3em;
   }
 
   .share-note {
@@ -544,6 +542,7 @@
     flex-shrink: 0;
   }
 
+  .matched .keep-open,
   .matched .message,
   .matched .status-indicator,
   .matched .notice,
@@ -651,8 +650,14 @@
     font-size: 16px;
   }
 
+  /* One below the other: Cancel is only its word. */
   .match-actions {
+    grid-template-columns: minmax(0, 1fr);
     margin-top: 4px;
+  }
+
+  .match-actions .btn.abort {
+    border: none;
   }
 
   .match-actions .btn.finish {

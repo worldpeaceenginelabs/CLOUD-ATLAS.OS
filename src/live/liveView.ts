@@ -26,7 +26,7 @@ export interface LiveButton {
 export interface LiveView {
   /** Shown in the header. */
   title: string;
-  /** Shown behind the title, on the same line. */
+  /** The first line under the header. */
   keepOpen: string | null;
   message: string | null;
   /** A dot with a line of text: what is going on. The dot pulses, except with 'error' (why nothing started). */
@@ -35,8 +35,6 @@ export interface LiveView {
   navigate: { label: string; url: string }[];
   /** Labelled lines ("Carrying: …"). */
   details: { label: string; value: string }[];
-  /** The ride request a driver decides on; its buttons sit inside the card. */
-  card: boolean;
   /** Why the session is where it is, when that is worth telling. */
   notice: string | null;
   /** While a match stands: what the other side said, and the quick replies. `mark`: how far the own reply has got. */
@@ -44,17 +42,17 @@ export interface LiveView {
     partnerPill: string | null;
     pills: { id: string; label: string; mark: string | null }[];
   } | null;
-  /** One line: the straight-line distances ("Pickup 800 m · Ride 5 km"); in a match also the vehicle or what is carried, and the age of the other side's position. */
+  /** One line: the straight-line distances ("Pickup 800 m · Ride 5 km"); in a match also the age of the other side's position. */
   summary: string | null;
-  /** The rider's second line in a match: plate and color of the driver's vehicle. */
-  vehicle: string | null;
   /** While a match stands: the message for "Share Ride" and copy, and the sentence that says what it holds. */
   shareRide: { text: string; note: string } | null;
   /** The safety notes shown while a match stands. */
   safety: boolean;
+  /** The rider's note to check the vehicle, above "Share Ride". */
+  checkNote: string | null;
   buttons: LiveButton[];
-  /** What is asked before `abort`, `finish` or `block` is carried out. `plate`: shown large. */
-  confirm: Partial<Record<'abort' | 'finish' | 'block', { title: string; plate: string | null }>> | null;
+  /** What is asked before `abort`, `finish` or `block` is carried out. `plate`: shown large, `color` under it. */
+  confirm: Partial<Record<'abort' | 'finish' | 'block', { title: string; plate: string | null; color?: string }>> | null;
 }
 
 const CANCEL = (label: string): LiveButton => ({ id: 'cancel', label, style: 'danger' });
@@ -110,9 +108,10 @@ const NOTICES: Record<string, string> = {
   not_selected: 'The rider did not take your offer.',
 };
 
-const EMPTY: LiveView = { title: '', keepOpen: null, message: null, indicator: null, navigate: [], details: [], summary: null, vehicle: null, shareRide: null, card: false, notice: null, share: null, safety: false, buttons: [], confirm: null };
+const EMPTY: LiveView = { title: '', keepOpen: null, message: null, indicator: null, navigate: [], details: [], summary: null, shareRide: null, notice: null, share: null, safety: false, checkNote: null, buttons: [], confirm: null };
 
 const SAFETY = true;
+const CHECK_NOTE = 'Before you start, tap Check Vehicle and compare plate and color with the vehicle. They must match.';
 
 const PILL_LABELS: Record<string, string> = {
   on_my_way: 'On my way',
@@ -187,23 +186,23 @@ function shareRideOf(
 
   const rider = role === 'requester';
   const what = rider
-    ? "your driver's vehicle and plate, the time, and your pickup and drop-off points"
-    : 'your vehicle and plate, the time, and the pickup and drop-off points';
+    ? "your driver's plate and color, the time, and your pickup and drop-off points"
+    : 'your plate and color, the time, and the pickup and drop-off points';
   return { text, note: `Share or copy ${what} with someone you trust. Your live position is not shared.` };
 }
 
 /** What a person can do while a match stands. Neither button does anything to the other side before it is confirmed. */
 function matchedControls(record: LiveRecord): Pick<LiveView, 'buttons' | 'confirm'> {
   // Only the rider completes the ride, and only once there is a plate to compare.
-  const plate = record.role === 'requester' ? (record.share?.partnerVehicle?.plate ?? null) : null;
+  const vehicle = record.role === 'requester' ? record.share?.partnerVehicle : undefined;
   return {
     buttons: [
+      ...(vehicle ? [{ id: 'finish', label: 'Check Vehicle', style: 'primary' } as const] : []),
       { id: 'abort', label: 'Cancel', style: 'danger' },
-      ...(plate ? [{ id: 'finish', label: 'Confirm Plate', style: 'primary' } as const] : []),
     ],
     confirm: {
       abort: { title: 'Cancel the ride?', plate: null },
-      ...(plate ? { finish: { title: 'Does the plate match?', plate } } : {}),
+      ...(vehicle ? { finish: { title: 'Does the vehicle match?', plate: vehicle.plate, color: vehicle.color } } : {}),
     },
   };
 }
@@ -221,15 +220,14 @@ function matchView(record: LiveRecord, now: number): LiveView {
       ...EMPTY,
       title: 'Driver on the way',
       summary: joined(distancesLine(pickup, own ? airDistance(own.from, own.to) : null), seen(record, now)),
-      vehicle: vehicle ? joined(vehicle.plate, vehicle.color) : null,
       shareRide: own && vehicle ? shareRideOf('requester', own, vehicle, now) : null,
       share: shareView(record, now),
       safety: SAFETY,
+      checkNote: CHECK_NOTE,
     };
   }
 
   const offered = asRoute(record.offer?.content?.location);
-  const carrying = categoryLabel(record, record.offer?.content?.categoryId);
   // The pickup is the point the rider confirmed, wherever he is standing now.
   // The driver's last sent position; before the first one, where the ride started.
   const driverAt = record.share?.own ? pointOf(record.share.own) : record.location;
@@ -238,7 +236,6 @@ function matchView(record: LiveRecord, now: number): LiveView {
     title: 'Rider waiting',
     summary: joined(
       offered ? distancesLine(driverAt ? airDistance(driverAt, offered.from) : null, airDistance(offered.from, offered.to)) : null,
-      carrying,
       seen(record, now),
     ),
     navigate: offered
@@ -278,9 +275,9 @@ function endedView(record: LiveRecord): LiveView {
     title: cancelled ? 'Ride cancelled' : 'Ride Matching Ended',
     message,
     summary: null,
-    vehicle: null,
     navigate: cancelled ? [] : match.navigate,
     safety: false,
+    checkNote: null,
     notice: record.partnerBlocked ? `This ${other} is blocked for 90 days.` : null,
     buttons: [...(canBlock ? [BLOCK] : []), ...(rider ? [DONE] : [AGAIN('Offer Again'), DONE])],
     confirm: canBlock ? { block: { title: `Block this ${other} for 90 days?`, plate: null } } : null,
@@ -388,7 +385,6 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
       return {
         ...EMPTY,
         title: 'New Ride Request',
-        card: true,
         notice: noticeOf(record),
         summary: offered
           ? distancesLine(record.location ? airDistance(record.location, offered.from) : null, airDistance(offered.from, offered.to))
