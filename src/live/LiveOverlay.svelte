@@ -135,6 +135,52 @@
     </ModalHeader>
 
     <div class="live-body">
+    {#if view.safety && safetyOpen}
+      <!-- The safety card takes the place of the ride until the shield is tapped again. -->
+      <div class="safety">
+        {#if view.safety.check}
+          <span class="icon"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H3v-5l2-5h14l2 5v5h-2M3 12h18M9 17h6" /><circle cx="7" cy="17" r="2" /><circle cx="17" cy="17" r="2" /></svg></span>
+          <div>
+            <h4>Check the vehicle</h4>
+            <p>{view.safety.check}</p>
+          </div>
+        {/if}
+        <span class="icon"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3" /><path d="M3 20a6 6 0 0 1 12 0M16 5a3 3 0 0 1 0 6M17 14a6 6 0 0 1 4 6" /></svg></span>
+        <div>
+          <h4>Tell someone you trust</h4>
+          <p>{view.safety.photo}</p>
+          {#if view.shareRide}
+            <div class="share-row">
+              {#if canShare}
+                <button class="btn back" on:click={() => share(view.shareRide)}>Share Ride</button>
+              {/if}
+              <button class="btn back copy" class:alone={!canShare} aria-label="Copy Ride" on:click={() => copy(view.shareRide)}>
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  {#if copied}
+                    <path d="M5 13l4 4L19 7" />
+                  {:else}
+                    <rect x="9" y="9" width="11" height="11" rx="2" />
+                    <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+                  {/if}
+                </svg>
+                {#if !canShare}Copy Ride{/if}
+              </button>
+            </div>
+          {/if}
+        </div>
+        <span class="icon caution"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l10 18H2L12 3zM12 10v5M12 18h.01" /></svg></span>
+        <div>
+          <h4>Feels unsafe?</h4>
+          <p>Cancel, block and find a new match. No ride is worth a risk.</p>
+        </div>
+        <span class="icon caution"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2" /><path d="M15 10l6-3v10l-6-3" /></svg></span>
+        <div>
+          <h4>Going anyway?</h4>
+          <p>Record the ride, check each other's ID and meet exactly at the pickup point.</p>
+        </div>
+        <p class="police">Threatened? Call the police immediately.</p>
+      </div>
+    {:else}
     {#if view.keepOpen}
       <p class="keep-open">{view.keepOpen}</p>
     {/if}
@@ -157,44 +203,6 @@
     {#each view.details as detail}
       <p class="detail"><span class="label">{detail.label}</span> {detail.value}</p>
     {/each}
-      {#if view.safety && safetyOpen}
-        <div transition:slide={{ duration: 150 }}>
-          {#if view.checkNote}
-            <p class="check-note">⚠️ {view.checkNote}</p>
-          {/if}
-          {#if view.shareRide}
-            <div class="share-row">
-              {#if canShare}
-                <button class="btn back" on:click={() => share(view.shareRide.text)}>Share Ride</button>
-              {/if}
-              <button class="btn back copy" class:alone={!canShare} aria-label="Copy Ride" on:click={() => copy(view.shareRide.text)}>
-                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  {#if copied}
-                    <path d="M5 13l4 4L19 7" />
-                  {:else}
-                    <rect x="9" y="9" width="11" height="11" rx="2" />
-                    <path d="M5 15V6a2 2 0 0 1 2-2h9" />
-                  {/if}
-                </svg>
-                {#if !canShare}Copy Ride{/if}
-              </button>
-            </div>
-            <p class="share-note">{view.shareRide.note}</p>
-          {/if}
-          <div class="safety">
-            <p class="warning">
-              ⚠️ You may kindly ask the other person if you can take a photo of them and send it to your trusted contact along with Share Ride.
-            </p>
-            <p class="warning">
-              ⚠️ If something feels unsafe, trust your instincts. Cancel the ride, then block the other person so you are not matched again, and look for a new match. No ride is worth a risk.
-            </p>
-            <p class="warning">
-              ⚠️ If you decide to go ahead anyway, for example because you cannot wait for another match, take precautions: keep a dashcam-style recording app running for the whole ride and confirm each other's ID before you start. Meet exactly at the pickup point shown in the app, so your shared route matches the real meeting place.
-            </p>
-            <p class="warning">⚠️ If you feel threatened at any point, call the police immediately.</p>
-          </div>
-        </div>
-      {/if}
       {#if view.share}
         {#if view.share.partnerPill}
           <p class="bubble">{view.share.partnerPill}</p>
@@ -237,6 +245,7 @@
           {/each}
         </div>
       {/if}
+    {/if}
     </div>
   </div>
 
@@ -392,25 +401,6 @@
     margin-right: 0.4em;
   }
 
-  .safety {
-    background: rgba(255, 107, 107, 0.08);
-    border: 1px solid rgba(255, 107, 107, 0.25);
-    border-radius: 0.7em;
-    padding: 0.7em 0.9em;
-    margin-bottom: 1em;
-  }
-
-  .warning {
-    margin: 0 0 0.4em;
-    font-size: 0.9em;
-    color: #ffb3b3;
-  }
-
-  .check-note {
-    margin: 0 0 0.7em;
-    font-size: 0.9em;
-  }
-
   .keep-open {
     margin: 0 0 0.8em;
     font-size: 11px;
@@ -421,14 +411,40 @@
     font-size: 1.3em;
   }
 
-  .share-note {
-    margin: 0 0 1em;
-    font-size: 0.9em;
+  .safety {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+    gap: 14px 12px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: rgba(255, 255, 255, 0.7);
+  }
+
+  .safety h4 {
+    margin: 0;
+    font-size: 14px;
     color: #fff;
   }
 
-  .warning:last-child {
-    margin-bottom: 0;
+  .safety p {
+    margin: 0;
+  }
+
+  .icon {
+    color: #2ae9c9;
+  }
+
+  .icon.caution {
+    color: #ffc46b;
+  }
+
+  .safety .police {
+    grid-column: 1 / -1;
+    padding: 11px 12px;
+    border-radius: 10px;
+    background: rgba(255, 107, 107, 0.16);
+    color: #ffb3b3;
+    font-weight: 600;
   }
 
   .actions {
@@ -545,15 +561,14 @@
   .matched .keep-open,
   .matched .message,
   .matched .status-indicator,
-  .matched .notice,
-  .matched .safety {
+  .matched .notice {
     margin: 0;
   }
 
   .share-row {
     display: flex;
     gap: 0.5em;
-    margin-bottom: 0.6em;
+    margin-top: 8px;
   }
 
   .share-row .copy {

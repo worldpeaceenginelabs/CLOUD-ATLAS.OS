@@ -45,11 +45,12 @@ export interface LiveView {
   /** One line: the straight-line distances ("Pickup 800 m · Ride 5 km"); in a match also the age of the other side's position. */
   summary: string | null;
   /** While a match stands: the message for "Share Ride" and copy, and the sentence that says what it holds. */
-  shareRide: { text: string; note: string } | null;
-  /** The safety notes shown while a match stands. */
-  safety: boolean;
-  /** The rider's note to check the vehicle, above "Share Ride". */
-  checkNote: string | null;
+  shareRide: string | null;
+  /**
+   * The safety card behind the shield while a match stands. `check`: the rider's look at the
+   * vehicle; `photo`: the line above "Share Ride".
+   */
+  safety: { check: string | null; photo: string } | null;
   buttons: LiveButton[];
   /** What is asked before `abort`, `finish` or `block` is carried out. `plate`: shown large, `color` under it. */
   confirm: Partial<Record<'abort' | 'finish' | 'block', { title: string; plate: string | null; color?: string }>> | null;
@@ -108,10 +109,15 @@ const NOTICES: Record<string, string> = {
   not_selected: 'The rider did not take your offer.',
 };
 
-const EMPTY: LiveView = { title: '', keepOpen: null, message: null, indicator: null, navigate: [], details: [], summary: null, shareRide: null, notice: null, share: null, safety: false, checkNote: null, buttons: [], confirm: null };
+const EMPTY: LiveView = { title: '', keepOpen: null, message: null, indicator: null, navigate: [], details: [], summary: null, shareRide: null, notice: null, share: null, safety: null, buttons: [], confirm: null };
 
-const SAFETY = true;
-const CHECK_NOTE = 'Before you start, tap Check Vehicle and compare plate and color with the vehicle. They must match.';
+const safetyCard = (role: LiveRecord['role']): NonNullable<LiveView['safety']> => {
+  const rider = role === 'requester';
+  return {
+    check: rider ? 'Tap Check Vehicle. Plate and color must match.' : null,
+    photo: `You may kindly ask to take a photo of your ${rider ? 'driver' : 'rider'} and send it along. Your live position is not shared.`,
+  };
+};
 
 const PILL_LABELS: Record<string, string> = {
   on_my_way: 'On my way',
@@ -167,14 +173,13 @@ function mapsUrl(lat: number, lon: number): string {
   return `https://www.google.com/maps/search/?api=1&query=${lat}%2C${lon}`;
 }
 
-/** What a friend gets from "Share Ride": the state at the moment of sharing, no live position. */
+/** The message of "Share Ride": the state at the moment of sharing, no live position. */
 function shareRideOf(
-  role: LiveRecord['role'],
   route: { from: Point; to: Point },
   vehicle: { plate: string; color: string },
   now: number,
-): NonNullable<LiveView['shareRide']> {
-  const text = [
+): string {
+  return [
     'My ride',
     ...(vehicle.color ? [`Color: ${vehicle.color}`] : []),
     `Plate: ${vehicle.plate}`,
@@ -183,12 +188,6 @@ function shareRideOf(
     `PICKUP: ${mapsUrl(route.from.latitude, route.from.longitude)}`,
     `DROP: ${mapsUrl(route.to.latitude, route.to.longitude)}`,
   ].join('\n');
-
-  const rider = role === 'requester';
-  const what = rider
-    ? "your driver's plate and color, the time, and your pickup and drop-off points"
-    : 'your plate and color, the time, and the pickup and drop-off points';
-  return { text, note: `Share or copy ${what} with someone you trust. Your live position is not shared.` };
 }
 
 /** What a person can do while a match stands. Neither button does anything to the other side before it is confirmed. */
@@ -220,10 +219,9 @@ function matchView(record: LiveRecord, now: number): LiveView {
       ...EMPTY,
       title: 'Driver on the way',
       summary: joined(distancesLine(pickup, own ? airDistance(own.from, own.to) : null), seen(record, now)),
-      shareRide: own && vehicle ? shareRideOf('requester', own, vehicle, now) : null,
+      shareRide: own && vehicle ? shareRideOf(own, vehicle, now) : null,
       share: shareView(record, now),
-      safety: SAFETY,
-      checkNote: CHECK_NOTE,
+      safety: safetyCard(record.role),
     };
   }
 
@@ -244,9 +242,9 @@ function matchView(record: LiveRecord, now: number): LiveView {
           { label: 'Drop', url: mapsUrl(offered.to.latitude, offered.to.longitude) },
         ]
       : [],
-    shareRide: offered && record.vehicle ? shareRideOf('provider', offered, record.vehicle, now) : null,
+    shareRide: offered && record.vehicle ? shareRideOf(offered, record.vehicle, now) : null,
     share: shareView(record, now),
-    safety: SAFETY,
+    safety: safetyCard(record.role),
   };
 }
 
@@ -276,8 +274,7 @@ function endedView(record: LiveRecord): LiveView {
     message,
     summary: null,
     navigate: cancelled ? [] : match.navigate,
-    safety: false,
-    checkNote: null,
+    safety: null,
     notice: record.partnerBlocked ? `This ${other} is blocked for 90 days.` : null,
     buttons: [...(canBlock ? [BLOCK] : []), ...(rider ? [DONE] : [AGAIN('Offer Again'), DONE])],
     confirm: canBlock ? { block: { title: `Block this ${other} for 90 days?`, plate: null } } : null,

@@ -39,7 +39,7 @@ test('rider searching: title, no coordinates, one cancel button', () => {
 test('rider matched, expired; a cancelled session shows nothing', () => {
   const matched = liveView(record({ status: 'matched' }))!;
   assert.equal(matched.title, 'Driver on the way');
-  assert.equal(matched.safety, true);
+  assert.ok(matched.safety);
   assert.deepEqual(matched.navigate, [], 'the rider does not navigate');
   assert.deepEqual(labels(matched), ['abort:Cancel'], 'nothing to confirm before the plate is there');
 
@@ -78,7 +78,7 @@ test('driver matched keeps the ride in view; no riders found', () => {
   assert.equal(matched.title, 'Rider waiting');
   assert.deepEqual(matched.navigate.map((n) => n.label), ['Pickup', 'Drop']);
   assert.match(matched.navigate[1].url, /search\/\?api=1&query=10\.33%2C123\.9$/);
-  assert.equal(matched.safety, true);
+  assert.ok(matched.safety);
 
   assert.equal(liveView(record({ role: 'provider', status: 'expired' }))!.title, 'No Riders Found');
 });
@@ -378,15 +378,13 @@ test('the rider sees plate and vehicle after the match and can share the ride', 
   assert.match(v.summary!, /no position yet$/);
   assert.equal(v.confirm!.finish!.color, 'red');
   assert.deepEqual(v.details, []);
-  const lines = v.shareRide!.text.split('\n');
+  const lines = v.shareRide!.split('\n');
   assert.deepEqual([lines[0], lines[1], lines[2]], ['My ride', 'Color: red', 'Plate: ABC 123']);
   assert.equal(lines[3], 'Time: 2027-01-15 08:00 UTC', 'the validated time in UTC, not in the time zone of the device');
   assert.match(lines[4], /^PICKUP: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=10\.3157%2C123\.8854$/);
   assert.match(lines[5], /^DROP: .*query=10\.33%2C123\.9$/);
-  assert.equal(
-    v.shareRide!.note,
-    "Share or copy your driver's plate and color, the time, and your pickup and drop-off points with someone you trust. Your live position is not shared.",
-  );
+  assert.equal(v.safety!.check, 'Tap Check Vehicle. Plate and color must match.');
+  assert.match(v.safety!.photo, /photo of your driver .* Your live position is not shared\.$/);
 });
 
 test('the driver can share the ride with his own vehicle and the route of the request', () => {
@@ -396,14 +394,12 @@ test('the driver can share the ride with his own vehicle and the route of the re
   const matched = (over: Partial<LiveRecord>) => liveView(record({ role: 'provider', status: 'matched', offer, share, ...over }), 1_800_000_000)!;
 
   const v = matched({ vehicle });
-  const lines = v.shareRide!.text.split('\n');
+  const lines = v.shareRide!.split('\n');
   assert.deepEqual([lines[0], lines[1]], ['My ride', 'Plate: XYZ 789'], 'no color, no line');
   assert.match(lines[3], /^PICKUP: .*query=10\.3157%2C123\.8854$/, 'the pickup of the request');
   assert.match(lines[4], /^DROP: .*query=10\.33%2C123\.9$/);
-  assert.equal(
-    v.shareRide!.note,
-    'Share or copy your plate and color, the time, and the pickup and drop-off points with someone you trust. Your live position is not shared.',
-  );
+  assert.equal(v.safety!.check, null, 'only the rider checks the vehicle');
+  assert.match(v.safety!.photo, /photo of your rider /);
 
   assert.equal(matched({}).shareRide, null, 'no vehicle on this device, nothing to share');
   assert.equal(matched({ vehicle: null }).shareRide, null);
