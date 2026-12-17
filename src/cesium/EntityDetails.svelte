@@ -64,6 +64,7 @@
   import Location from '../hexmenu/Location.svelte';
   import LocationSelected from '../hexmenu/LocationSelected.svelte';
   import { selectedCard } from '../hexmenu/Location';
+  import MissionForm, { LANES, type LaneId } from '../missions/MissionForm.svelte';
   import Marketing from '../shared/Marketing.svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import { formatExpiry } from '../shared/formatExpiry';
@@ -171,15 +172,6 @@
 
   // ─── Mission edit form — the only record kind with an edit capability ───
 
-  type LaneId = 'brainstorming' | 'meetanddo' | 'petition' | 'crowdfunding';
-
-  const LANES: { id: LaneId; label: string; placeholder: string; required?: true }[] = [
-    { id: 'brainstorming', label: 'Brainstorm', placeholder: 'https://… (required)', required: true },
-    { id: 'meetanddo', label: 'Meet & do', placeholder: 'https://…' },
-    { id: 'petition', label: 'Petition', placeholder: 'https://…' },
-    { id: 'crowdfunding', label: 'Fund', placeholder: 'https://…' },
-  ];
-
   let editing = false;
   let title = '';
   let description = '';
@@ -190,7 +182,6 @@
     crowdfunding: '',
   };
   let pickedLocation: MissionLocation | null = null;
-  $: pickedCard = pickedLocation ? selectedCard(pickedLocation) : null;
   // A listing stores a point without a kind, and may have none; a mission's location carries its kind.
   $: shownCard = !record?.location
     ? null
@@ -410,97 +401,33 @@
   <div class="modal-panel" class:picker-open={locationPickerOpen} role="dialog" aria-modal="true">
     <ModalHeader title={record.kind === 'mission' ? 'Mission' : 'Listing'} onClose={close} />
 
-    <div class="scroll">
-      {#if record.kind === 'mission' && editing}
-        <!-- ─── Mission edit form ─────────────────────────────────────── -->
-        <form on:submit|preventDefault={handleMissionSubmit}>
-          <!-- A disabled fieldset disables every input/button inside it at once. -->
-          <fieldset class="mf-lock" disabled={locked}>
-            <div class="mf">
-              <label class="mf-label" for="mf-title">Title</label>
-              <input
-                id="mf-title"
-                class="mf-input"
-                type="text"
-                bind:value={title}
-                placeholder="Mission title"
-              />
+    {#if record.kind === 'mission' && editing}
+      <!-- ─── Mission edit form ─────────────────────────────────────── -->
+      <MissionForm
+        bind:title
+        bind:description
+        bind:links
+        location={pickedLocation}
+        pickerOpen={locationPickerOpen}
+        submitLabel={saving ? 'Saving…' : 'Save'}
+        submitDisabled={!formValid}
+        cancelable
+        {locked}
+        on:submit={handleMissionSubmit}
+        on:cancel={cancelEdit}
+        on:pick={(e) => openPicker(e.detail)}
+        on:change={changeLocation}
+      />
 
-              <label class="mf-label" for="mf-description">Description</label>
-              <textarea
-                id="mf-description"
-                class="mf-textarea"
-                rows="3"
-                bind:value={description}
-                placeholder="What is this mission about?"
-              />
-
-              <div class="mf-lanes">
-                {#each LANES as lane}
-                  <div class="mf-lane">
-                    <label class="mf-label" for="mf-lane-{lane.id}">
-                      {lane.label}{lane.required ? ' *' : ''}
-                    </label>
-                    <input
-                      id="mf-lane-{lane.id}"
-                      class="mf-input"
-                      type="text"
-                      bind:value={links[lane.id]}
-                      placeholder={lane.placeholder}
-                    />
-                  </div>
-                {/each}
-              </div>
-
-              <span class="mf-label">Location *</span>
-
-              {#if pickedLocation}
-                <div class="mf-location-preview">
-                  {#if $pickedCard}<LocationSelected cards={[$pickedCard]} />{/if}
-                  <button type="button" class="mf-location-change" on:click={changeLocation}>
-                    Change
-                  </button>
-                </div>
-              {:else if !locationPickerOpen}
-                <div class="mf-location-buttons">
-                  <button
-                    type="button"
-                    class="mf-location-btn"
-                    on:click={() => openPicker('point')}
-                  >
-                    Pick Point
-                  </button>
-
-                  <button
-                    type="button"
-                    class="mf-location-btn"
-                    on:click={() => openPicker('area')}
-                  >
-                    Pick Area
-                  </button>
-                </div>
-              {/if}
-
-              <div class="mf-actions">
-                <button type="button" class="mf-cancel" on:click={cancelEdit}>
-                  Cancel
-                </button>
-                <button type="submit" class="mf-submit" disabled={!formValid}>
-                  {saving ? 'Saving…' : 'Save'}
-                </button>
-              </div>
-            </div>
-          </fieldset>
-        </form>
-
-        {#if locationPickerOpen}
-          <Location
-            geometry={pickerGeometry}
-            on:confirm={onLocationConfirm}
-            on:cancel={onLocationCancel}
-          />
-        {/if}
-      {:else}
+      {#if locationPickerOpen}
+        <Location
+          geometry={pickerGeometry}
+          on:confirm={onLocationConfirm}
+          on:cancel={onLocationCancel}
+        />
+      {/if}
+    {:else}
+      <div class="scroll">
         <!-- ─── Read-only record view ─────────────────────────────────── -->
         <h2 class="title">{titleOf(record)}</h2>
 
@@ -589,8 +516,8 @@
             <button class="owner-btn marketing" data-onboarding="entity-share" on:click={() => (showMarketing = true)}>{marketingLabel}</button>
           </div>
         {/if}
-      {/if}
-    </div>
+      </div>
+    {/if}
   </div>
 
   {#if tourSteps}
@@ -764,79 +691,7 @@
     background: rgba(255, 107, 107, 0.12);
   }
 
-  /* ─── Mission fields (edit form + lane pills) — kept visually distinct
-     with the same mission-purple accent SwarmGovernance's create form
-     uses, so a Mission still "reads" as a Mission even though EntityDetails
-     now owns its display. ─────────────────────────────────────────────── */
-
-  .mf {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    color: #eee;
-    font-family: inherit;
-  }
-
-  /* Wrapper only: the fieldset exists to disable its whole subtree at once. */
-  .mf-lock {
-    border: 0;
-    margin: 0;
-    padding: 0;
-    min-width: 0;
-  }
-
-  /* pointer-events: none also suppresses the hover highlights of the buttons inside. */
-  .mf-lock:disabled {
-    opacity: 0.55;
-    pointer-events: none;
-  }
-
-  .mf-label {
-    margin-top: 0.75rem;
-    font-size: 0.7em;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-    color: rgba(255, 255, 255, 0.6);
-  }
-
-  .mf-input,
-  .mf-textarea {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 0.5rem 0.65rem;
-    margin-top: 0.25rem;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
-    color: #fff;
-    font-family: inherit;
-  }
-
-  .mf-textarea {
-    resize: vertical;
-  }
-
-  .mf-input:focus,
-  .mf-textarea:focus {
-    outline: none;
-    border-color: #7e57c2;
-  }
-
-  /* Two columns, same lane grid SwarmGovernance's create form uses.
-     minmax(0, 1fr) lets the inputs shrink instead of overflowing the
-     panel; min-width: 0 on .mf-lane does the same for the flex child. */
-  .mf-lanes {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 0.75rem;
-    row-gap: 0.35rem;
-  }
-
-  .mf-lane {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
+  /* The links of a mission in the read-only view. The edit form is missions/MissionForm.svelte. */
 
   .mf-lanes-display {
     margin-top: 0.75rem;
@@ -858,93 +713,6 @@
   .mf-lane-link:hover,
   .mf-lane-link:focus-visible {
     background: rgba(126, 87, 194, 0.3);
-  }
-
-  .mf-location-preview {
-    margin-top: 0.25rem;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.5rem 0.65rem;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
-    font-size: 0.78rem;
-  }
-
-  .mf-location-change {
-    flex-shrink: 0;
-    background: none;
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    color: #eee;
-    padding: 0.25rem 0.6rem;
-    border-radius: 999px;
-    font-size: 0.75rem;
-    cursor: pointer;
-  }
-  .mf-location-change:hover,
-  .mf-location-change:focus-visible {
-    background: rgba(255, 255, 255, 0.1);
-  }
-
-  .mf-location-buttons {
-    margin-top: 0.25rem;
-    display: flex;
-    gap: 0.5rem;
-  }
-
-  .mf-location-btn {
-    flex: 1;
-    padding: 0.5rem;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
-    color: #eee;
-    font-size: 0.78rem;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .mf-location-btn:hover,
-  .mf-location-btn:focus-visible {
-    background: rgba(255, 255, 255, 0.1);
-  }
-
-  .mf-actions {
-    margin-top: 1.25rem;
-    display: flex;
-    gap: 0.6rem;
-  }
-
-  .mf-cancel {
-    padding: 0.55rem 0.9rem;
-    background: none;
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    border-radius: 8px;
-    color: #eee;
-    font-size: 0.85rem;
-    cursor: pointer;
-  }
-  .mf-cancel:hover,
-  .mf-cancel:focus-visible {
-    background: rgba(255, 255, 255, 0.08);
-  }
-
-  .mf-submit {
-    flex: 1;
-    padding: 0.55rem 0.9rem;
-    background: #7e57c2;
-    border: none;
-    border-radius: 8px;
-    color: #fff;
-    font-size: 0.88rem;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .mf-submit:disabled {
-    background: rgba(255, 255, 255, 0.12);
-    color: rgba(255, 255, 255, 0.4);
-    cursor: not-allowed;
   }
 
   @media (prefers-reduced-motion: no-preference) {

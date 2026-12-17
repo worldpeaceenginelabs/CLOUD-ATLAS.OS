@@ -33,8 +33,7 @@
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import { pick } from '../cesium/api';
   import Location from '../hexmenu/Location.svelte';
-  import LocationSelected from '../hexmenu/LocationSelected.svelte';
-  import { selectedCard } from '../hexmenu/Location';
+  import MissionForm, { type LaneId } from './MissionForm.svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION2_STEPS } from '../onboarding/missionSteps';
@@ -62,15 +61,6 @@
     }
   }
 
-  type LaneId = 'brainstorming' | 'meetanddo' | 'petition' | 'crowdfunding';
-
-  const LANES: { id: LaneId; label: string; placeholder: string; required?: true }[] = [
-    { id: 'brainstorming', label: 'Brainstorm', placeholder: 'https://… (required)', required: true },
-    { id: 'meetanddo', label: 'Meet & do', placeholder: 'https://…' },
-    { id: 'petition', label: 'Petition', placeholder: 'https://…' },
-    { id: 'crowdfunding', label: 'Fund', placeholder: 'https://…' },
-  ];
-
   let title = '';
   let description = '';
   let links: Record<LaneId, string> = {
@@ -80,7 +70,6 @@
     crowdfunding: '',
   };
   let pickedLocation: MissionLocation | null = null;
-  $: pickedCard = pickedLocation ? selectedCard(pickedLocation) : null;
 
   $: formValid =
     title.trim().length > 0 &&
@@ -203,92 +192,20 @@
 <div class="modal-panel" class:picker-open={locationPickerOpen}>
   <ModalHeader title="Swarm Governance" onClose={close} />
 
-  <div class="scroll">
-    <form class="mf" on:submit|preventDefault={handleSubmit}>
-
-      <label class="mf-label" for="mf-title">Title</label>
-      <input
-        id="mf-title"
-        data-onboarding="m2-title"
-        class="mf-input"
-        type="text"
-        bind:value={title}
-        placeholder="Mission title"
-      />
-
-      <label class="mf-label" for="mf-description">Description</label>
-      <textarea
-        id="mf-description"
-        class="mf-textarea"
-        rows="3"
-        bind:value={description}
-        placeholder="What is this mission about?"
-      />
-
-      <div class="mf-lanes" data-onboarding="m2-lanes">
-        {#each LANES as lane}
-          <div class="mf-lane">
-            <label class="mf-label" for="mf-lane-{lane.id}">
-              {lane.label}{lane.required ? ' *' : ''}
-            </label>
-            <input
-              id="mf-lane-{lane.id}"
-              class="mf-input"
-              type="text"
-              bind:value={links[lane.id]}
-              placeholder={lane.placeholder}
-            />
-          </div>
-        {/each}
-      </div>
-
-      <span class="mf-label">Location *</span>
-
-      {#if pickedLocation}
-        <div class="mf-location-preview">
-          {#if $pickedCard}<LocationSelected cards={[$pickedCard]} />{/if}
-
-          <button
-            type="button"
-            class="mf-location-change"
-            on:click={changeLocation}
-          >
-            Change
-          </button>
-        </div>
-      {:else if !locationPickerOpen}
-        <div class="mf-location-buttons" data-onboarding="m2-location">
-          <button
-            type="button"
-            class="mf-location-btn"
-            on:click={() => openPicker('point')}
-          >
-            Pick Point
-          </button>
-
-          <button
-            type="button"
-            class="mf-location-btn"
-            on:click={() => openPicker('area')}
-          >
-            Pick Area
-          </button>
-        </div>
-      {/if}
-
-      {#if sent && busy}
-        <span class="mf-status">Synchronizing…</span>
-      {:else if sent && error}
-        <span class="mf-status mf-error">{error}</span>
-      {/if}
-
-      <div class="mf-actions">
-        <button type="submit" class="mf-submit" data-onboarding="m2-submit" disabled={!formValid || busy}>
-          Submit
-        </button>
-      </div>
-    </form>
-  </div>
+  <MissionForm
+    bind:title
+    bind:description
+    bind:links
+    location={pickedLocation}
+    pickerOpen={locationPickerOpen}
+    submitLabel="Submit"
+    submitDisabled={!formValid || busy}
+    status={sent && busy ? 'Synchronizing…' : null}
+    error={sent && !busy ? error : null}
+    on:submit={handleSubmit}
+    on:pick={(e) => openPicker(e.detail)}
+    on:change={changeLocation}
+  />
 
   {#if locationPickerOpen}
     <Location
@@ -318,173 +235,5 @@
    */
   .modal-panel.picker-open {
     visibility: hidden;
-  }
-
-
-  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
-  .scroll {
-    flex: 1 1 auto;
-    min-height: 0; /* required, otherwise a flex child cannot scroll */
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
-    padding: 1.25rem 1.5rem 1.5rem;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
-  }
-
-  .scroll::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .scroll::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.28);
-    border-radius: 3px;
-  }
-
-  .mf {
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    color: #eee;
-    font-family: inherit;
-  }
-
-
-  .mf-label {
-    margin-top: 0.75rem;
-    font-size: 0.75rem;
-    letter-spacing: 0.03em;
-    text-transform: uppercase;
-    color: rgba(255, 255, 255, 0.6);
-  }
-
-  .mf-input,
-  .mf-textarea {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 0.5rem 0.65rem;
-    margin-top: 0.25rem;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
-    color: #fff;
-    font-family: inherit;
-  }
-
-  .mf-textarea {
-    resize: vertical;
-  }
-
-  .mf-input:focus,
-  .mf-textarea:focus {
-    outline: none;
-    border-color: #7e57c2;
-  }
-
-  .mf-lanes {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0 0.75rem;
-  }
-
-  .mf-lane {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .mf-location-preview {
-    margin-top: 0.25rem;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.5rem 0.65rem;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
-    font-size: 0.82rem;
-  }
-
-  .mf-location-change {
-    flex-shrink: 0;
-    background: none;
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    color: #eee;
-    padding: 0.25rem 0.6rem;
-    border-radius: 999px;
-    font-size: 0.78rem;
-    cursor: pointer;
-  }
-
-  .mf-location-change:hover,
-  .mf-location-change:focus-visible {
-    background: rgba(255, 255, 255, 0.1);
-  }
-
-  .mf-location-buttons {
-    margin-top: 0.25rem;
-    display: flex;
-    gap: 0.5rem;
-  }
-
-  .mf-location-btn {
-    flex: 1;
-    padding: 0.5rem;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
-    color: #eee;
-    font-size: 0.82rem;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .mf-location-btn:hover,
-  .mf-location-btn:focus-visible {
-    background: rgba(255, 255, 255, 0.1);
-  }
-
-  .mf-actions {
-    margin-top: 1.5rem;
-    display: flex;
-    gap: 0.6rem;
-  }
-
-  .mf-submit {
-    flex: 1;
-    padding: 0.65rem 1rem;
-    background: #7e57c2;
-    border: none;
-    border-radius: 8px;
-    color: #fff;
-    font-size: 0.95rem;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .mf-status {
-    color: #2ae9c9;
-    font-size: 0.85rem;
-  }
-
-  .mf-status.mf-error {
-    color: #ff6b6b;
-  }
-
-  .mf-submit:disabled {
-    background: rgba(255, 255, 255, 0.12);
-    color: rgba(255, 255, 255, 0.4);
-    cursor: not-allowed;
-  }
-
-  @media (max-width: 480px) {
-    .mf-lanes {
-      grid-template-columns: 1fr;
-    }
-
-    .mf-location-buttons {
-      flex-direction: column;
-    }
   }
 </style>
