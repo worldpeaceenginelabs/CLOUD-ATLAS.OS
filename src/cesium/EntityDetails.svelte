@@ -191,7 +191,10 @@
   };
   let pickedLocation: MissionLocation | null = null;
   $: pickedCard = pickedLocation ? selectedCard(pickedLocation) : null;
-  $: shownCard = record?.kind === 'mission' ? selectedCard(record.location) : null;
+  // A listing stores a point without a kind, and may have none; a mission's location carries its kind.
+  $: shownCard = !record?.location
+    ? null
+    : selectedCard(record.kind === 'mission' ? record.location : { kind: 'point', ...record.location });
   let locationPickerOpen = false;
   let pickerGeometry: 'point' | 'area' = 'point';
 
@@ -401,11 +404,6 @@
     return typeof value === 'string' && value ? value : null;
   }
 
-  function formatCoords(loc: { latitude: number; longitude: number } | null): string | null {
-    if (!loc) return null;
-    return `${loc.latitude.toFixed(4)}, ${loc.longitude.toFixed(4)}`;
-  }
-
 </script>
 
 <svelte:window on:keydown={onKeydown} />
@@ -555,10 +553,10 @@
             <span class="value">{interactionModeLabel}</span>
           </div>
 
-          {#if formatCoords(record.location)}
+          {#if $shownCard}
             <div class="field">
               <span class="label">Location</span>
-              <span class="value mono">{formatCoords(record.location)}</span>
+              <LocationSelected cards={[$shownCard]} />
             </div>
           {/if}
         {:else}
@@ -709,11 +707,6 @@
   .value {
     text-align: right;
     text-transform: capitalize;
-  }
-
-  .value.mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    text-transform: none;
   }
 
   .description {
