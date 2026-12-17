@@ -7,8 +7,9 @@
 // rider stands), the drop, the preview. What differs from one use of the dialog to another (LIVE has a limit for the
 // pickup; without a rule the pickup may be anywhere) comes in as `pickup`.
 
-import { writable, type Readable } from 'svelte/store';
+import { readable, writable, type Readable } from 'svelte/store';
 import { globe, location as deviceLocation } from '../cesium/api';
+import type { MissionLocation } from '../orchestrator/appStore';
 import { autocomplete, reverse, formatShortAddress, type NominatimResult } from '../services/nominatimService';
 
 type Point = { latitude: number; longitude: number };
@@ -99,6 +100,33 @@ export interface CardView {
   label: string;
   loading: boolean;
   address: string;
+  /** An area is marked with a dashed square instead of a point. */
+  area?: boolean;
+}
+
+// A point without an address (open sea, no answer) still needs a line.
+const pointCard = (label: string, address: string, loading: boolean): CardView => ({
+  label,
+  loading,
+  address: address || 'Point on the map'
+});
+
+/** An area shows its measurements: width × height. */
+function areaCard({ west, south, east, north }: LocalBox): CardView {
+  const middle = (south + north) / 2;
+  const width = airDistance({ latitude: middle, longitude: west }, { latitude: middle, longitude: east });
+  const height = airDistance({ latitude: south, longitude: west }, { latitude: north, longitude: west });
+  return { label: 'Area', loading: false, address: `${distanceLabel(width)} × ${distanceLabel(height)}`, area: true };
+}
+
+/** The card of a stored location; the address of a point follows once it is looked up. */
+export function selectedCard(location: MissionLocation): Readable<CardView> {
+  if (location.kind === 'area') return readable(areaCard(location));
+  return readable(pointCard('Point', '', true), (set) => {
+    reverse(location.latitude, location.longitude)
+      .then((result) => set(pointCard('Point', result ? formatShortAddress(result) : '', false)))
+      .catch(() => set(pointCard('Point', '', false)));
+  });
 }
 
 export interface SearchView {
@@ -224,17 +252,13 @@ export function createLocation(options: LocationOptions) {
           }
         : null;
 
-    const card = (label: string, address: string, loading: boolean): CardView => ({
-      label,
-      loading,
-      // A point without an address (open sea, no answer) still needs a line.
-      address: address || 'Point on the map'
-    });
     const cards: CardView[] = [];
     let distance: string | null = null;
-    if (status === 'previewing' && geometry !== 'area') {
-      if (fromCoords) cards.push(card(route ? 'From' : 'Selected', fromAddress, fromLoading));
-      if (route && toCoords) cards.push(card('To', toAddress, toLoading));
+    if (status === 'previewing' && geometry === 'area') {
+      if (areaBox) cards.push(areaCard(areaBox));
+    } else if (status === 'previewing') {
+      if (fromCoords) cards.push(pointCard(route ? 'From' : 'Point', fromAddress, fromLoading));
+      if (route && toCoords) cards.push(pointCard('To', toAddress, toLoading));
       if (route && fromCoords && toCoords) distance = `Ride ${distanceLabel(airDistance(fromCoords, toCoords))}`;
     }
 

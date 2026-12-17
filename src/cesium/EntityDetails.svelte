@@ -62,6 +62,8 @@
   import type { ListingRecord, MissionRecord, MissionLocation } from '../orchestrator/appStore';
   import { pick } from './api';
   import Location from '../hexmenu/Location.svelte';
+  import LocationSelected from '../hexmenu/LocationSelected.svelte';
+  import { selectedCard } from '../hexmenu/Location';
   import Marketing from '../shared/Marketing.svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import { formatExpiry } from '../shared/formatExpiry';
@@ -188,6 +190,8 @@
     crowdfunding: '',
   };
   let pickedLocation: MissionLocation | null = null;
+  $: pickedCard = pickedLocation ? selectedCard(pickedLocation) : null;
+  $: shownCard = record?.kind === 'mission' ? selectedCard(record.location) : null;
   let locationPickerOpen = false;
   let pickerGeometry: 'point' | 'area' = 'point';
 
@@ -402,13 +406,6 @@
     return `${loc.latitude.toFixed(4)}, ${loc.longitude.toFixed(4)}`;
   }
 
-  function formatMissionLocation(loc: MissionLocation): string {
-    if (loc.kind === 'point') {
-      return `Point · ${loc.latitude.toFixed(4)}, ${loc.longitude.toFixed(4)}`;
-    }
-    return `Area · ${loc.west.toFixed(2)}, ${loc.south.toFixed(2)} → ${loc.east.toFixed(2)}, ${loc.north.toFixed(2)}`;
-  }
-
 </script>
 
 <svelte:window on:keydown={onKeydown} />
@@ -467,7 +464,7 @@
 
               {#if pickedLocation}
                 <div class="mf-location-preview">
-                  <span>{formatMissionLocation(pickedLocation)}</span>
+                  {#if $pickedCard}<LocationSelected cards={[$pickedCard]} />{/if}
                   <button type="button" class="mf-location-change" on:click={changeLocation}>
                     Change
                   </button>
@@ -567,7 +564,7 @@
         {:else}
           <div class="field">
             <span class="label">Location</span>
-            <span class="value mono">{formatMissionLocation(record.location)}</span>
+            {#if $shownCard}<LocationSelected cards={[$shownCard]} />{/if}
           </div>
 
           <div class="mf-lanes-display">
@@ -888,7 +885,6 @@
     border: 1px solid rgba(255, 255, 255, 0.15);
     border-radius: 8px;
     font-size: 0.78rem;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   .mf-location-change {

@@ -33,6 +33,8 @@
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import { pick } from '../cesium/api';
   import Location from '../hexmenu/Location.svelte';
+  import LocationSelected from '../hexmenu/LocationSelected.svelte';
+  import { selectedCard } from '../hexmenu/Location';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION2_STEPS } from '../onboarding/missionSteps';
@@ -78,6 +80,7 @@
     crowdfunding: '',
   };
   let pickedLocation: MissionLocation | null = null;
+  $: pickedCard = pickedLocation ? selectedCard(pickedLocation) : null;
 
   $: formValid =
     title.trim().length > 0 &&
@@ -249,16 +252,7 @@
 
       {#if pickedLocation}
         <div class="mf-location-preview">
-          {#if pickedLocation.kind === 'point'}
-            <span>
-              Point · {pickedLocation.latitude.toFixed(4)}, {pickedLocation.longitude.toFixed(4)}
-            </span>
-          {:else}
-            <span>
-              Area · {pickedLocation.west.toFixed(2)}, {pickedLocation.south.toFixed(2)} →
-              {pickedLocation.east.toFixed(2)}, {pickedLocation.north.toFixed(2)}
-            </span>
-          {/if}
+          {#if $pickedCard}<LocationSelected cards={[$pickedCard]} />{/if}
 
           <button
             type="button"
@@ -417,7 +411,6 @@
     border: 1px solid rgba(255, 255, 255, 0.15);
     border-radius: 8px;
     font-size: 0.82rem;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   .mf-location-change {
