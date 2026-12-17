@@ -252,7 +252,7 @@
   {#if guideFor}
     <!-- A tap beside the dialog closes it. -->
     <div class="backdrop" role="presentation" on:click|self={() => (guideFor = null)}>
-      <div class="dialog" role="dialog" aria-modal="true" aria-label="Keep your position shared">
+      <div class="dialog glass-window" role="dialog" aria-modal="true" aria-label="Keep your position shared">
         <h3>Keep your position shared</h3>
         <ol class="steps">
           <li>In Maps tap <b>Directions</b>, then <b>Start</b></li>
@@ -269,7 +269,7 @@
 
   {#if asking && view.confirm?.[asking]}
     <div class="backdrop">
-      <div class="dialog" role="dialog" aria-modal="true" aria-label={view.confirm[asking]?.title}>
+      <div class="dialog glass-window" role="dialog" aria-modal="true" aria-label={view.confirm[asking]?.title}>
         <h3>{view.confirm[asking]?.title}</h3>
         {#if view.confirm[asking]?.plate}
           <p class="plate">{view.confirm[asking]?.plate}</p>
@@ -477,9 +477,6 @@
   .dialog {
     width: min(24em, 100%);
     padding: 1.4em;
-    border-radius: 1.2em;
-    background: #14181f;
-    border: 1px solid rgba(255, 255, 255, 0.15);
     color: #fff;
     text-align: center;
     font: 1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -541,12 +538,6 @@
 
   /* The match screen: big targets, one column of blocks with equal gaps. It
      has to fit the half of a phone that is not the map. */
-  .live-overlay.matched {
-    /* Dark glass: the blur of the rest of the app, but dark enough to read in sunlight. */
-    background: rgba(14, 18, 25, 0.85);
-    border-radius: 22px;
-  }
-
   .matched .live-body {
     display: flex;
     flex-direction: column;

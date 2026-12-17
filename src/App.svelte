@@ -425,7 +425,7 @@
 
 {#if offeredLink}
   <div class="link-backdrop">
-    <div class="link-dialog" role="dialog" aria-modal="true" aria-label="Open link">
+    <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Open link">
       <p>Open <b>{shortLink(offeredLink)}</b> here? Unsaved changes will be lost.</p>
       <div class="link-actions">
         <button on:click={() => (offeredLink = null)}>No</button>
@@ -552,9 +552,6 @@
   .link-dialog {
     width: min(24em, 100%);
     padding: 1.4em;
-    border-radius: 1.2em;
-    background: #14181f;
-    border: 1px solid rgba(255, 255, 255, 0.15);
     color: #fff;
     text-align: center;
     font: 1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -597,8 +594,10 @@
     max-width: calc(100vw - 2em);
     padding: 0.7em 1.2em;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    background: #14181f;
+    border: var(--glass-border);
+    background: var(--glass-bg);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
     color: #fff;
     font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     cursor: pointer;

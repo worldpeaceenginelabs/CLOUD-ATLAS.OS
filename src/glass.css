@@ -5,10 +5,13 @@
  */
 :root {
   /* Basis-Fläche: Panels, Modals, Overlays, Tooltips, Status-Pille */
-  --glass-bg: rgba(255, 255, 255, 0.2);
+  --glass-bg: rgba(14, 18, 25, 0.85);
   --glass-blur: blur(10px);
   --glass-border: 1px solid rgba(255, 255, 255, 0.3);
   --glass-radius: 16px;
+
+  /* Eckenradius der Fenster */
+  --modal-radius: 22px;
 
   /* Inset-Fläche: hellere Ebene AUF einem Glas-Panel
      (Mission-Card mit Sternen/Share-Buttons, Suchfeld und Ort-Karte in Location) */
@@ -16,6 +19,20 @@
 
   /* Farbiger Streifen am linken Rand der großen Panels */
   --accent-stripe: linear-gradient(180deg, #335bf4, #2ae9c9) left center / 3px 100% no-repeat;
+}
+
+/*
+ * Aussehen aller Fenster: nur hier. .modal-panel bringt zusätzlich die
+ * Position mit, .glass-window ist für Fenster, die selbst positionieren.
+ */
+.modal-panel,
+.glass-window {
+  background: var(--accent-stripe), var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: var(--glass-border);
+  border-radius: var(--modal-radius);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
 }
 
 /*
@@ -47,14 +64,6 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-
-  background: var(--accent-stripe), var(--glass-bg);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: var(--glass-border);
-  border-radius: var(--glass-radius);
-
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
 
   z-index: 9999;
 }

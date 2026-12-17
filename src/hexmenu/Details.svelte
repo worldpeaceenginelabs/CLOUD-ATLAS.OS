@@ -70,7 +70,7 @@
 </script>
 
 <div class="backdrop" on:click={onBackdrop}>
-  <div class="modal" role="dialog" aria-modal="true" aria-label="Details">
+  <div class="modal glass-window" role="dialog" aria-modal="true" aria-label="Details">
     <ModalHeader title="Details" onClose={() => dispatch('close')} />
 
     <div class="scroll">
@@ -233,11 +233,6 @@
 
   .modal {
     position: relative;
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
     width: min(360px, var(--modal-max-width));
     max-height: var(--modal-max-height);
 
@@ -245,7 +240,6 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 

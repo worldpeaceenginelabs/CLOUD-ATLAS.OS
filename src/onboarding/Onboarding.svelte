@@ -379,7 +379,7 @@
 
   {#if ready && step}
     <div
-      class="card"
+      class="card glass-window"
       class:welcome={isWelcome}
       class:fullscreen={isFullscreen}
       bind:this={cardEl}
@@ -505,12 +505,6 @@
     display: flex;
     flex-direction: column;
     padding: 20px 22px 18px;
-    border-radius: 18px;
-    background: rgba(17, 20, 32, 0.84);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
     transition:
       left 0.38s cubic-bezier(0.22, 1, 0.36, 1),
       top 0.38s cubic-bezier(0.22, 1, 0.36, 1);
