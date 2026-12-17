@@ -798,7 +798,6 @@ export interface ModeConfig {
   id: string;
   label: string;
   noop?: true; // inert placeholder hex (today: BBQ) — renders, does nothing on click
-  comingSoon?: true; // the hex carries the "coming soon" badge
   // Exactly one MODES entry should set this: the mode that drives the
   // generic ACTION → DOMAIN → MODEL flow below (today: 'listings').
   // HexMenu checks this flag rather than any mode's id, so renaming or
@@ -810,7 +809,7 @@ export interface ModeConfig {
   // For a mode that's neither genericFlow nor a SHORTCUT_MODES entry —
   // a reserved placeholder with no flow wired up yet (today: 'next').
   // Its hexagons render at row 1 and go nowhere.
-  placeholderNodes?: { id: string; label: string; comingSoon?: true }[];
+  placeholderNodes?: { id: string; label: string }[];
 }
 
 // Row 0 (header). 'listings' is the one mode that drives the generic
@@ -829,11 +828,11 @@ export const MODES: ModeConfig[] = [
       // HexMenu's MISSION_MODALS keys on, not something shown.
       { id: 'm1', label: 'FREE YOUR\nWORK' },
       { id: 'm2', label: 'FREE YOUR\nCITY' },
-      { id: 'm3', label: 'UNDERSTAND\nYOUR WORLD', comingSoon: true },
-      { id: 'm4', label: 'INHABIT IT\nDIFFERENTLY', comingSoon: true },
+      { id: 'm3', label: 'UNDERSTAND\nYOUR WORLD' },
+      { id: 'm4', label: 'INHABIT IT\nDIFFERENTLY' },
     ],
   },
-  { id: 'bbq', label: 'BBQ', noop: true, comingSoon: true },
+  { id: 'bbq', label: 'BBQ', noop: true },
 ];
 
 export interface ShortcutActionConfig {

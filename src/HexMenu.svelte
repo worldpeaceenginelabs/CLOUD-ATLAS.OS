@@ -7,7 +7,6 @@
   import OperatorAgreement from './hexmenu/OperatorAgreement.svelte';
   import Mission1 from './missions/Mission1.svelte';
   import SwarmGovernance from './missions/SwarmGovernance.svelte';
-  import { strings } from './strings';
   import Omnipedia from './missions/Omnipedia.svelte';
   import {
     DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, readVehicleDetails, saveVehicleDetails, detailsFor, locationFor, isDetailsComplete, isLocationComplete, isLocationRequired,
@@ -520,7 +519,7 @@
 
   // ─── DERIVED NODE ROWS ───
   $: headerNodes = MODES.map((m, i) => ({
-    id: m.id, label: m.label, col: i, lrow: 0, noop: m.noop, comingSoon: m.comingSoon,
+    id: m.id, label: m.label, col: i, lrow: 0, noop: m.noop,
     dimmed: selMode !== null && m.id !== selMode, selected: m.id === selMode,
   }));
 
@@ -544,8 +543,8 @@
   // Mission hexes (m1/m2/m3/m4) additionally carry a `locked` flag and,
   // while locked, a lock symbol prepended to their label. Their labels
   // are two lines (see domains.ts), so a locked hex is three lines —
-  // "coming soon" is therefore a badge on the hex's edge, not a label
-  // line. Every other placeholder hex is unaffected
+  // that's why there is no extra "Coming Soon" line anymore; the lock
+  // already says it. Every other placeholder hex is unaffected
   // (m.id === 'm1' ? false : ... only ever matches m1–m4's own ids).
   $: placeholderNodes = activeMode?.placeholderNodes ? activeMode.placeholderNodes.map((m, i) => {
     const locked = m.id === 'm1' ? false : m.id === 'm2' ? !missionsUnlocked : true;
@@ -559,7 +558,7 @@
     // an actual unlocked mission. m4 has no teaser, so it stays fully
     // inert like before.
     const blockClicks = locked && m.id !== 'm3';
-    return { id: m.id, label, col: i, lrow: 1, locked, blockClicks, comingSoon: m.comingSoon };
+    return { id: m.id, label, col: i, lrow: 1, locked, blockClicks };
   }) : [];
 
   // Hex-grid wrap width for the domain row — a generic layout choice
@@ -1056,24 +1055,6 @@
             style="pointer-events:none; user-select:none;"
           >{line}</text>
         {/each}
-      </g>
-    {/each}
-
-    <!-- Coming-soon badges, drawn over the hexes so they are not greyed with them. -->
-    {#each nodePositions.filter((n) => 'comingSoon' in n && n.comingSoon) as node}
-      <g class:menu-locked={locked} style="pointer-events:none;">
-        <rect
-          x={node.px - FONT * 3.6} y={node.py + R * 0.78 - FONT * 0.65}
-          width={FONT * 7.2} height={FONT * 1.3} rx={FONT * 0.65}
-          fill="#111" stroke="rgba(42,233,201,0.6)"
-        />
-        <text
-          x={node.px} y={node.py + R * 0.78}
-          text-anchor="middle" dominant-baseline="central"
-          fill="#2ae9c9" font-size={FONT * 0.72} font-weight="600" letter-spacing="0.4"
-          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-          style="user-select:none;"
-        >{strings.comingSoon.toUpperCase()}</text>
       </g>
     {/each}
   </svg>

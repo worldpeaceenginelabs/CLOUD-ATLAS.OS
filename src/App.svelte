@@ -13,7 +13,6 @@
   import { DOMAINS } from "./hexmenu/domains";
   import type { DeepLink } from "./orchestrator/appStore";
   import MissionTV from "./missions/MissionTV.svelte";
-  import { strings } from "./strings";
   import About from "./shared/About.svelte";
   import ProgressBar from "./shared/ProgressBar.svelte";
   import Onboarding from "./onboarding/Onboarding.svelte";
@@ -381,7 +380,6 @@
         <rect x="2" y="7" width="20" height="15" rx="2" ry="2"/>
         <polyline points="17 2 12 7 7 2"/>
       </svg>
-      <span class="soon-badge">{strings.comingSoon}</span>
     </button>
 
     {#if missionTVOpen}
@@ -638,16 +636,6 @@
     z-index: 25; /* behind the LIVE panel (30), above the globe window (20) */
     top: calc(var(--edge-gap) + env(safe-area-inset-top, 0px));
     right: var(--edge-gap);
-  }
-
-  /* Hangs under the button, flush right so it stays on the screen. */
-  .mission-tv-btn .soon-badge {
-    position: absolute;
-    top: calc(100% - 7px);
-    right: -2px;
-    padding: 0 5px;
-    font-size: 8px;
-    background: #111;
   }
 
   /* On a phone, or in portrait, a window reaches this corner, so the button
