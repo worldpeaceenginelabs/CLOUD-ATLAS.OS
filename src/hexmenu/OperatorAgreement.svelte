@@ -78,7 +78,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 1.25rem 1.5rem 1.5rem;
+    padding: 14px;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -147,42 +147,49 @@
   }
 
   .bottom {
-    border-top: 1px solid rgba(255, 215, 0, 0.15);
-    padding-top: 20px;
     margin-top: 8px;
   }
 
   .checkbox-label {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 10px;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 8px 14px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.1);
     cursor: pointer;
-    margin-bottom: 16px;
+    margin-bottom: 8px;
     color: rgba(255, 255, 255, 0.9);
     font-size: 14px;
   }
 
   .checkbox-label input {
-    margin-top: 3px;
+    width: 20px;
+    height: 20px;
+    margin: 0;
     flex-shrink: 0;
+    accent-color: #2ae9c9;
   }
 
   .accept-btn {
     display: block;
     width: 100%;
-    padding: 14px 20px;
-    font-size: 15px;
-    font-weight: 700;
-    color: #17181b;
-    background: #ffd700;
+    min-height: 48px;
+    padding: 10px 14px;
+    font-size: 16px;
+    font-weight: 600;
+    color: #06080c;
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
     border: none;
-    border-radius: 10px;
+    border-radius: 16px;
     cursor: pointer;
-    transition: opacity 0.2s, background 0.2s;
+    transition: opacity 0.2s;
   }
 
   .accept-btn:hover:not(:disabled) {
-    background: #ffe44d;
+    filter: brightness(1.08);
   }
 
   .accept-btn:disabled {

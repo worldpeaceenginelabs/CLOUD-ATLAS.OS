@@ -398,7 +398,7 @@
     <div class="backdrop" on:click={() => canCloseOnBackdrop && close()} />
   {/if}
 
-  <div class="modal-panel" class:picker-open={locationPickerOpen} role="dialog" aria-modal="true">
+  <div class="modal-panel" class:editing={record.kind === 'mission' && editing} class:picker-open={locationPickerOpen} role="dialog" aria-modal="true">
     <ModalHeader title={record.kind === 'mission' ? 'Mission' : 'Listing'} onClose={close} />
 
     {#if record.kind === 'mission' && editing}
@@ -782,6 +782,14 @@
       transform: translateX(-50%);
       width: var(--modal-max-width);
       max-height: calc(50dvh - var(--modal-gap) - env(safe-area-inset-top, 0px));
+    }
+
+    /* The edit form needs the room: it is placed like every other window.
+       While a location is picked it is hidden (.picker-open). */
+    .modal-panel.editing {
+      top: 50%;
+      transform: translate(-50%, -50%);
+      max-height: var(--modal-max-height);
     }
   }
   @media (max-width: 700px) and (prefers-reduced-motion: no-preference) {

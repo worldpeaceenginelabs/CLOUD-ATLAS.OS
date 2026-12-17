@@ -106,28 +106,31 @@
     min-height: 0; /* required, otherwise a flex child cannot scroll */
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 1.2em 1.5em 1.5em;
+    padding: 14px;
   }
 
   .lead {
-    margin: 0 0 0.9em;
-    font-size: 0.88em;
+    margin: 0 0 10px;
+    text-align: center;
+    font-size: 14px;
     color: #dcdcdc;
   }
 
   .link-row {
     display: flex;
-    gap: 0.5em;
-    margin-bottom: 1em;
+    gap: 8px;
+    margin-bottom: 8px;
   }
 
   .link-input {
     flex: 1;
     min-width: 0;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 8px;
-    padding: 0.5em 0.7em;
+    box-sizing: border-box;
+    min-height: 44px;
+    background: rgba(255, 255, 255, 0.1);
+    border: none;
+    border-radius: 16px;
+    padding: 10px 14px;
     color: #fff;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
@@ -136,12 +139,12 @@
     flex-shrink: 0;
     background: linear-gradient(90deg, #335bf4, #2ae9c9);
     border: none;
-    color: #0b0b0d;
+    color: #06080c;
     font-weight: 600;
-    padding: 0 1em;
-    border-radius: 8px;
+    padding: 0 18px;
+    border-radius: 16px;
     cursor: pointer;
-    font-size: 0.85em;
+    font-size: 16px;
   }
   .copy-btn:hover,
   .copy-btn:focus-visible {
@@ -149,24 +152,31 @@
   }
 
   .share-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5em;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  /* One left over takes the whole row. */
+  .share-row > :last-child:nth-child(3n + 1) {
+    grid-column: 1 / -1;
   }
 
   .share-btn {
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.1);
     color: #fff;
-    padding: 0.35em 0.9em;
-    border-radius: 999px;
-    font-size: 0.82em;
+    font-size: 14px;
     font-weight: 600;
     text-decoration: none;
     cursor: pointer;
   }
   .share-btn:hover,
   .share-btn:focus-visible {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.16);
   }
 </style>

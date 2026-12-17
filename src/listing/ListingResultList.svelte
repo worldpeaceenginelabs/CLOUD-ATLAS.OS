@@ -140,9 +140,8 @@
       100dvh - (var(--gap) + env(safe-area-inset-top, 0px)) -
         (2 * var(--gap) + var(--btn) + env(safe-area-inset-bottom, 0px))
     );
-    gap: 0.6em;
     color: #fff;
-    font: 0.85em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font: 1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
   /* Portrait: top half of the screen, full width. The MissionTV button is
@@ -161,9 +160,12 @@
     flex: 0 0 auto;
     min-width: 0;
     display: flex;
-    flex-direction: column;
-    gap: 0.1em;
-    padding: 0.7em 0.9em 0;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 2px 8px;
+    padding: 10px 18px 8px;
+    font-size: 14px;
   }
 
   .area {
@@ -172,8 +174,12 @@
   }
 
   .updated {
-    font-size: 0.85em;
+    font-size: 12px;
     opacity: 0.75;
+  }
+
+  .rows:last-child {
+    padding-bottom: 14px;
   }
 
   .rows {
@@ -182,10 +188,10 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 0.5em;
+    gap: 6px;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-    padding: 0 0.9em 0.9em;
+    padding: 0 14px;
   }
 
   /* Rows never shrink (that is what made them overlap); the container
@@ -198,33 +204,35 @@
     min-width: 0;
   }
 
+  /* A card as in LIVE: title and kind on one line, the rest below. */
   .row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.2em;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 8px;
     text-align: left;
-    padding: 0.6em 0.75em;
+    padding: 9px 14px;
     color: inherit;
     font: inherit;
     cursor: pointer;
-    background: var(--glass-bg-inset);
-    border: var(--glass-border);
-    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.1);
+    border: none;
+    border-radius: 16px;
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
   }
 
   @media (hover: hover) {
     .row:hover {
-      background: rgba(255, 255, 255, 0.3);
+      background: rgba(255, 255, 255, 0.16);
     }
   }
 
   .row:active {
-    background: rgba(255, 255, 255, 0.4);
+    background: rgba(255, 255, 255, 0.22);
   }
 
   .title {
+    font-size: 15px;
     font-weight: 600;
     overflow-wrap: anywhere;
     display: -webkit-box;
@@ -235,18 +243,21 @@
   }
 
   .meta {
-    font-size: 0.85em;
+    grid-column: 1 / -1;
+    font-size: 12px;
     opacity: 0.8;
     overflow-wrap: anywhere;
   }
 
   .badge {
-    justify-self: start;
-    margin-top: 0.15em;
+    grid-row: 1;
+    grid-column: 2;
+    align-self: center;
     padding: 0.1em 0.55em;
-    font-size: 0.78em;
+    font-size: 11px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.25);
+    background: rgba(42, 233, 201, 0.16);
+    color: #2ae9c9;
   }
 
   .gap {
@@ -255,39 +266,40 @@
     padding: 0.6em 0.75em;
     font-size: 0.85em;
     border: 1px dashed rgba(255, 255, 255, 0.55);
-    border-radius: 10px;
+    border-radius: 16px;
   }
 
   .foot {
     flex: 0 0 auto;
-    padding: 0 0.9em 0.9em;
+    padding: 8px 14px 14px;
     display: flex;
     flex-wrap: wrap;
-    justify-content: center;
-    gap: 0.5em;
+    gap: 8px;
   }
 
   .action {
-    justify-self: start;
-    flex: 0 0 auto;
-    padding: 0.4em 0.95em;
+    flex: 1;
+    min-height: 44px;
+    padding: 0 14px;
     color: #fff;
     font: inherit;
+    font-size: 15px;
+    font-weight: 600;
     cursor: pointer;
-    background: rgba(255, 255, 255, 0.25);
-    border: var(--glass-border);
-    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    border: none;
+    border-radius: 16px;
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
   }
 
   .action:active {
-    background: rgba(255, 255, 255, 0.4);
+    background: rgba(255, 255, 255, 0.22);
   }
 
   @media (hover: hover) {
     .action:hover {
-      background: rgba(255, 255, 255, 0.4);
+      background: rgba(255, 255, 255, 0.16);
     }
   }
 
