@@ -31,17 +31,17 @@
     height: 100%;
   }
 
-  /* Cesium-ion-Logo ausblenden */
+  /* Hide the Cesium ion logo */
   :global(.cesium-credit-logoContainer) {
     display: none !important;
   }
 
-  /* "Data attribution"-Link (öffnet die Lightbox) ausblenden */
+  /* Hide the "Data attribution" link (opens the lightbox) */
   :global(.cesium-credit-expand-link) {
     display: none !important;
   }
 
-  /* Credit-Leiste an den linken Bildschirmrand */
+  /* Move the credit bar to the left edge of the screen */
   :global(.cesium-viewer-bottom) {
     left: 0 !important;
     right: auto !important;

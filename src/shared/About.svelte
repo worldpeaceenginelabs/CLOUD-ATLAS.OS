@@ -27,7 +27,7 @@
 <div class="modal-panel">
   <ModalHeader title="About" onClose={close} />
 
-  <!-- Nur dieser Bereich scrollt; die Linkleiste unten bleibt stehen. -->
+  <!-- Only this area scrolls; the link bar below stays put. -->
   <div class="scroll">
     <div class="textbox">
       <p class="headline">What if the world was run by You and Me?</p>
@@ -228,10 +228,10 @@
   }
 
 
-  /* Scrollbereich: nimmt den Platz über der Linkleiste ein */
+  /* Scroll area: takes the space above the link bar */
   .scroll {
     flex: 1 1 auto;
-    min-height: 0; /* nötig, damit ein Flex-Kind überhaupt scrollen kann */
+    min-height: 0; /* needed so that a flex child can scroll at all */
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
@@ -309,7 +309,7 @@
     line-height: 1.5;
   }
 
-  /* Feste Icon-Leiste am unteren Rand der Karte – scrollt nicht mit */
+  /* Fixed icon bar at the bottom of the card – does not scroll along */
   .utility-links {
     flex: 0 0 auto;
     display: flex;
@@ -329,7 +329,7 @@
 
   .utility-links .bottomicon {
     display: block;
-    border-radius: 8px; /* vorher via .textbox img – Leiste liegt jetzt außerhalb */
+    border-radius: 8px; /* formerly via .textbox img – the bar now sits outside */
     opacity: 0.85;
     transition: opacity 0.15s, transform 0.15s;
   }

@@ -1,10 +1,10 @@
 <script lang="ts">
   // shared/ModalHeader.svelte
   // -----------------------------------------------------------------------
-  // Kopfleiste jedes Fensters: Titel in der Mitte, Schließen-Knopf rechts.
-  // Darunter folgt der scrollende Inhalt — die Leiste selbst bleibt stehen.
-  // Ohne `onClose` zeigt sie nur den Titel. Statt des Schließen-Knopfs
-  // kann rechts ein eigener Inhalt stehen (Slot).
+  // Header bar of every window: title in the middle, close button on the right.
+  // The scrolling content follows below — the bar itself stays put.
+  // Without `onClose` it only shows the title. Instead of the close button,
+  // custom content can sit on the right (slot).
   // -----------------------------------------------------------------------
   import CloseButton from './CloseButton.svelte';
 
@@ -25,7 +25,7 @@
 </div>
 
 <style>
-  /* Wie das Etikett einer Akte: dunkleres Glas, unten eine Trennlinie. */
+  /* Like the label on a file folder: darker glass, a dividing line below. */
   .modal-header {
     position: relative;
     z-index: 1;

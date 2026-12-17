@@ -552,12 +552,12 @@ export const DOMAINS: DomainConfig[] = [
           contact: { hint: 'Telegram, WhatsApp, Signal, or any link' },
         },
       },
-      // Fachlich Teil von MOVE, wie jedes andere Model hier — nur
-      // erreichbar über einen Shortcut-Mode statt über den DOMAIN→
-      // MODEL-Hex-Pfad (siehe `internalOnly`). Welcher Mode hierher
-      // bindet und wie seine Buttons heißen ("I NEED A RIDE" / "I
-      // OFFER A RIDE") steht in SHORTCUT_MODES weiter unten — auch das
-      // ist fachliche Konfiguration, nicht HexMenu-Wissen.
+      // Functionally part of MOVE, like every other model here — only
+      // reachable through a shortcut mode instead of the DOMAIN→
+      // MODEL hex path (see `internalOnly`). Which mode binds here and
+      // what its buttons are called ("I NEED A RIDE" / "I OFFER A
+      // RIDE") is defined in SHORTCUT_MODES further down — that too is
+      // domain configuration, not HexMenu knowledge.
       //
       // `details` is not the only place this table's schema varies by
       // action anymore — `location` does too, for the same reason:

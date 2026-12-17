@@ -38,7 +38,7 @@ src-tauri/gen/android/buildSrc/
 
 
 
-# Keystore / Secrets (zusätzlich zur bestehenden Zeile)
+# Keystore / secrets (in addition to the existing line)
 cloud-atlas-os-release.keystore
 src-tauri/gen/android/keystore.properties
 src-tauri/gen/android/local.properties

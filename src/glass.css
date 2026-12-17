@@ -1,29 +1,29 @@
 /*
- * Zentrale Glas-Definition ("frosted glass").
- * Einmal global importieren (z. B. `import './glass.css'` in main.js),
- * alle Komponenten lesen die Werte über var(--glass-*).
+ * Central glass definition ("frosted glass").
+ * Import once globally (e.g. `import './glass.css'` in main.js),
+ * all components read the values through var(--glass-*).
  */
 :root {
-  /* Basis-Fläche: Panels, Modals, Overlays, Tooltips, Status-Pille */
+  /* Base surface: panels, modals, overlays, tooltips, status pill */
   --glass-bg: rgba(14, 18, 25, 0.85);
   --glass-blur: blur(10px);
   --glass-border: 1px solid rgba(255, 255, 255, 0.3);
   --glass-radius: 16px;
 
-  /* Eckenradius der Fenster */
+  /* Corner radius of the windows */
   --modal-radius: 22px;
 
-  /* Inset-Fläche: hellere Ebene AUF einem Glas-Panel
-     (Mission-Card mit Sternen/Share-Buttons, Suchfeld und Ort-Karte in Location) */
+  /* Inset surface: lighter layer ON a glass panel
+     (mission card with stars/share buttons, search field and location card in Location) */
   --glass-bg-inset: rgba(255, 255, 255, 0.2);
 
-  /* Farbiger Streifen am linken Rand der großen Panels */
+  /* Colored stripe on the left edge of the large panels */
   --accent-stripe: linear-gradient(180deg, #335bf4, #2ae9c9) left center / 3px 100% no-repeat;
 }
 
 /*
- * Aussehen aller Fenster: nur hier. .modal-panel bringt zusätzlich die
- * Position mit, .glass-window ist für Fenster, die selbst positionieren.
+ * Look of all windows: only here. .modal-panel adds the position,
+ * .glass-window is for windows that position themselves.
  */
 .modal-panel,
 .glass-window {
@@ -36,9 +36,9 @@
 }
 
 /*
- * Modal-Fenster (About, Missionen, Details, Location, ...).
- * Ein Fenster = Kopfleiste (ModalHeader, bleibt stehen) + scrollender Inhalt.
- * Abstand zu allen vier Bildschirmrändern: --modal-gap (plus Safe-Area).
+ * Modal windows (About, missions, Details, Location, ...).
+ * A window = header bar (ModalHeader, stays put) + scrolling content.
+ * Distance to all four screen edges: --modal-gap (plus safe area).
  */
 :root {
   --modal-gap: 10px;
@@ -60,7 +60,7 @@
   max-height: var(--modal-max-height);
   box-sizing: border-box;
 
-  /* Spalte: Kopfleiste oben, nur der Inhalt darunter scrollt */
+  /* Column: header bar on top, only the content below scrolls */
   display: flex;
   flex-direction: column;
   overflow: hidden;

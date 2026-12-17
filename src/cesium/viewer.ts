@@ -65,7 +65,7 @@ export function createViewer(
     ...DEFAULT_VIEWER_OPTIONS,
     ...viewerOptions,
 
-    // Cesium-Ion-Basiskarte vollständig deaktivieren
+    // Disable the Cesium Ion base map completely
     baseLayer: false,
   });
 

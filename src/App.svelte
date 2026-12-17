@@ -46,8 +46,8 @@
 
   // First-run spotlight tour (onboarding/Onboarding.svelte). Same contract as
   // About / MissionTV — App.svelte only knows whether it's open; the
-  // component owns its chrome and dispatches `close`. "Los geht's" and
-  // "Überspringen" both close it, and both count as "seen": one persisted
+  // component owns its chrome and dispatches `close`. "Let's go" and
+  // "Skip" both close it, and both count as "seen": one persisted
   // boolean, same pattern as HexMenu's OPERATOR_ACCEPT_KEY (no store).
   //
   // Not shown on a deep link (/move/abc123): that person came for one
