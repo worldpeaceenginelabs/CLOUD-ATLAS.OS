@@ -78,8 +78,8 @@
     box-sizing: border-box;
     height: 10px;
     border-radius: 2px;
-    border: 2px dashed #2ae9c9;
-    background: transparent;
+    border: 2px solid #2ae9c9;
+    background: rgba(42, 233, 201, 0.25);
   }
 
   .ride {
