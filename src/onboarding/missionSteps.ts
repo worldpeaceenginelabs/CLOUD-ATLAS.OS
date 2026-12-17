@@ -4,7 +4,7 @@
 //
 // `target` is a `data-onboarding="…"` attribute inside the panel:
 //   Mission 1 (missions/Mission1.svelte)          m1-stars, m1-message, m1-share
-//   Mission 2 (missions/SwarmGovernance.svelte)   m2-title, m2-lanes, m2-location, m2-submit
+//   Mission 2 (missions/SwarmGovernance.svelte)   m2-title, m2-location, m2-lanes, m2-submit
 // A step whose element isn't in the DOM (e.g. the location buttons once a
 // location is already picked) is skipped with a console warning.
 
@@ -22,14 +22,14 @@ export const MISSION1_STEPS: OnboardingStep[] = [
     target: 'm1-message',
     title: 'THE MESSAGE',
     text:
-      'This is what goes out with your share. Every person it reaches is a potential customer, ' +
-      'passenger, or client, and none of them owe a cut to anyone but you.',
+      'This is what goes out with your share. Every person it reaches could be your next customer, ' +
+      'passenger, colleague, helping hand or friend. And nobody takes a cut. Ever.',
   },
   {
     target: 'm1-share',
     title: 'SHARE',
     text:
-      'Pick a network, or copy the text and post it your own way. ' +
+      'Pick a network, or use Copy to Share and post it your own way. ' +
       'Your first share of the day earns the star. Come back tomorrow for the next one.',
   },
 ];
@@ -43,18 +43,16 @@ export const MISSION2_STEPS: OnboardingStep[] = [
       'Give it a title and say in a few words what needs to change.',
   },
   {
-    target: 'm2-lanes',
-    title: 'FOUR WAYS TO ACT',
-    text:
-      'Give people something to do: brainstorm it, meet and do it, start a petition, or raise funds. ' +
-      'Paste a link for each way people can join in. Brainstorm is required, the rest is up to you.',
-  },
-  {
     target: 'm2-location',
     title: 'PUT IT ON THE MAP',
+    text: 'Pick the point or area that\'s affected. That marks your one issue on the globe.',
+  },
+  {
+    target: 'm2-lanes',
+    title: 'BRAINSTORM, THEN ACT',
     text:
-      'Pick a point or draw an area. Your mission lands on the globe, ' +
-      'so people nearby can find it and join in.',
+      'Start with a brainstorm. Once you\'ve found a solution, edit the mission and add Meet & do, ' +
+      'a petition, crowdfunding, or all three. One issue, one mission card, your multitool.',
   },
   {
     target: 'm2-submit',

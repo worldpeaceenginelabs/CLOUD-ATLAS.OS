@@ -1,11 +1,13 @@
 /**
  * strings.ts — UI texts that live outside the components.
  *
- * Only the profile panel uses it so far; same shape as in other projects
+ * Used by the profile panel and the "coming soon" badges; same shape as in other projects
  * (`strings.<area>.<key>`), so texts can move in and out unchanged.
  */
 
 export const strings = {
+  /** The badge on everything that is announced but not there yet. */
+  comingSoon: 'Coming soon',
   profile: {
     heading: 'Profile',
     keysHeading: 'Keys',

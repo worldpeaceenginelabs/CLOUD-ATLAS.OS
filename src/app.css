@@ -477,3 +477,30 @@ select {
   opacity: 0.25;
   cursor: default;
 }
+
+/* Announced but not there yet: the same badge everywhere. */
+.soon-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(42, 233, 201, 0.6);
+  color: #2ae9c9;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  line-height: 1.4;
+  text-transform: uppercase;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/* A choice that is coming: greyed like a disabled one, its badge stays readable. */
+.choice.soon:disabled {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.3);
+}
+
+.choice.soon .soon-badge {
+  margin-left: 8px;
+}

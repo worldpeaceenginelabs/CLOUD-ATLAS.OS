@@ -1,15 +1,15 @@
 <script>
   import { createEventDispatcher } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
+  import { strings } from '../strings';
 
-  export let options = [];     // [{ id, label }] — always all 5, in fixed order
+  export let options = [];     // [{ id, label, comingSoon? }] — always all 5, in fixed order
   export let available = [];   // ids that are enabled for the current domain/model
   export let selected = [];    // array of currently chosen ids (multi-select)
 
   const dispatch = createEventDispatcher();
 
   function pick(id) {
-    if (!available.includes(id)) return; // greyed-out options aren't clickable
     dispatch('toggle', { id }); // parent flips membership in its own array; modal stays open
   }
 
@@ -29,10 +29,12 @@
           <button
             class="option choice"
             class:selected={selected.includes(opt.id)}
-            disabled={!available.includes(opt.id)}
+            class:soon={opt.comingSoon}
+            disabled={opt.comingSoon || !available.includes(opt.id)}
             on:click={() => pick(opt.id)}
           >
             {opt.label}
+            {#if opt.comingSoon}<span class="soon-badge">{strings.comingSoon}</span>{/if}
           </button>
         {/each}
       </div>

@@ -4,6 +4,7 @@
   import { cubicOut } from 'svelte/easing';
   import { fly } from 'svelte/transition';
   import { ONBOARDING_STEPS, ONBOARDING_LABELS } from './steps';
+  import { strings } from '../strings';
   import type { OnboardingStep } from './steps';
 
   // Spotlight tour. Used twice, with different steps:
@@ -62,6 +63,7 @@
   const INTRO_LINE_GAP = 2000; // each stat lands, sits, then the next begins
   const CARD_GAP = 18;       // target → card
   const EDGE = 16;           // card → screen edge
+  const CARD_MIN_H = 230;    // shrunk to make room for its target, a card stays readable
 
   const reduceMotion =
     typeof window !== 'undefined' &&
@@ -195,21 +197,46 @@
 
   // ─── CARD PLACEMENT ───
   // Welcome card: centered. Spotlight step: below the target if it fits,
-  // else above, else pinned inside the screen.
+  // else above, else on the roomier side and only as tall as that side —
+  // its text then scrolls, so the card doesn't sit on what it points at.
   // Decided from `target` (not the tween) so it never flips mid-animation;
   // the card itself animates via a CSS transition on left/top.
   let cardH = 0;
+  let scrollEl: HTMLDivElement;
+  let naturalH = 0;      // the card's height with all of its text showing
+  let moreBelow = false; // text continues under the visible part
+
+  function updateFade() {
+    if (scrollEl) moreBelow = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight > 2;
+  }
+
+  async function measureCard() {
+    await tick();
+    if (!scrollEl || !cardEl) return;
+    naturalH = cardEl.offsetHeight - scrollEl.clientHeight + scrollEl.scrollHeight;
+    updateFade();
+  }
+
+  $: if (scrollEl && step && cardH && cardW) measureCard();
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
   $: cardW = Math.min(isFullscreen ? CARD_MAX_W_FULLSCREEN : isWelcome ? CARD_MAX_W_WELCOME : CARD_MAX_W, Math.max(0, W - 2 * EDGE));
   $: cardLeft = clamp(target.cx - cardW / 2, EDGE, Math.max(EDGE, W - cardW - EDGE));
   $: belowTop = target.cy + target.h / 2 + CARD_GAP;
   $: aboveTop = target.cy - target.h / 2 - CARD_GAP - cardH;
+  $: spaceBelow = H - EDGE - belowTop;
+  $: spaceAbove = target.cy - target.h / 2 - CARD_GAP - EDGE;
+  $: wantedH = naturalH || cardH;
+  // Set only when neither side holds the whole card.
+  $: maxH =
+    isWelcome || wantedH <= spaceBelow || wantedH <= spaceAbove
+      ? 0
+      : Math.min(wantedH, Math.max(spaceBelow, spaceAbove, CARD_MIN_H));
   $: cardTop =
     isWelcome ? clamp((H - cardH) / 2, EDGE, Math.max(EDGE, H - cardH - EDGE))
-    : belowTop + cardH <= H - EDGE ? belowTop
-    : aboveTop >= EDGE ? aboveTop
-    : clamp(belowTop, EDGE, Math.max(EDGE, H - cardH - EDGE));
+    : !maxH ? (wantedH <= spaceBelow ? belowTop : aboveTop)
+    : spaceBelow >= spaceAbove ? Math.min(belowTop, Math.max(EDGE, H - maxH - EDGE))
+    : EDGE;
 
   // ─── NAVIGATION ───
   function focusPrimary() {
@@ -384,9 +411,9 @@
       class:fullscreen={isFullscreen}
       bind:this={cardEl}
       bind:clientHeight={cardH}
-      style="left:{cardLeft}px; top:{cardTop}px; width:{cardW}px; text-align:{align};"
+      style="left:{cardLeft}px; top:{cardTop}px; width:{cardW}px; text-align:{align}; {maxH ? `max-height:${maxH}px;` : ''}"
     >
-      <div class="scroll">
+      <div class="scroll" class:more={moreBelow} bind:this={scrollEl} on:scroll={updateFade}>
       {#key index}
         {#if isFullscreen}
           <div class="body intro">
@@ -426,7 +453,7 @@
 
             <h2 id="onb-title">{step.title}</h2>
             {#if step.comingSoon}
-              <span class="chip">{ONBOARDING_LABELS.comingSoon}</span>
+              <span class="soon-badge">{strings.comingSoon}</span>
             {/if}
             {#each step.text.split('\n\n') as para}
               <p>{para}</p>
@@ -519,6 +546,12 @@
     overscroll-behavior: contain;
   }
 
+  /* A soft edge says that there is more to scroll to. */
+  .scroll.more {
+    -webkit-mask-image: linear-gradient(#000 calc(100% - 40px), transparent);
+    mask-image: linear-gradient(#000 calc(100% - 40px), transparent);
+  }
+
   .meta {
     display: flex;
     align-items: center;
@@ -565,17 +598,8 @@
     text-wrap: balance; /* long titles split evenly instead of leaving one word */
   }
 
-  .chip {
-    display: inline-block;
+  h2 + .soon-badge {
     margin-left: 10px;
-    padding: 2px 10px;
-    border-radius: 999px;
-    border: 1px solid rgba(42, 233, 201, 0.6);
-    color: #2ae9c9;
-    font-size: 11px;
-    letter-spacing: 0.4px;
-    text-transform: uppercase;
-    vertical-align: middle;
   }
 
   p {

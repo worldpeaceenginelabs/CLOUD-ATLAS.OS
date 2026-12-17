@@ -101,7 +101,7 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
     title: 'LIVE',
     text:
       'Right now, right here. Need a ride, or driving anyway? Match with someone nearby in real time. ' +
-      'Ridehailing is first — moving people, food, packages, pets, and more, all through one service. More live services will follow.\n\n' +
+      'Ridehailing is first — moving people, packages and pets, all through one service. Food delivery and more live services will follow.\n\n' +
       'Money, swap, share, free: you choose. Zero commission. Zero fees. Free. Forever. Nobody takes a cut. Ever.',
   },
   {
@@ -132,6 +132,5 @@ export const ONBOARDING_LABELS = {
   back: 'Back',
   skip: 'Skip',
   done: 'Let’s go',
-  comingSoon: 'Coming soon',
   progress: (i: number, n: number) => `Step ${i} of ${n}`,
 };
