@@ -292,7 +292,7 @@
     };
   }
 
-  /** Whether a record has a location Cesium can actually render — false only for a (currently impossible, but defensively checked) locationless mission or point-kind mismatch. */
+  /** Missions always have a location, a listing may have none (e.g. an online one). */
   function hasRenderableLocation(record: EntityRecord): boolean {
     if (record.kind === 'mission') {
       return true;
@@ -324,7 +324,7 @@
     }
 
     for (const [id, record] of wanted) {
-      if (activeMarkers.has(id) || !hasRenderableLocation(record)) {
+      if (activeMarkers.has(id)) {
         continue;
       }
 
