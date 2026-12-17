@@ -51,7 +51,7 @@
 
   const dispatch = createEventDispatcher();
 
-  const SPOT_PADDING = 5;    // px the highlight sits outside a hex
+  const SPOT_PADDING = 1;    // px outside a hex; more would show slices of its neighbours
   const RECT_PADDING = 6;    // ... and outside a rectangular target
   const RECT_RADIUS = 14;    // corner radius of that highlight (button radius + padding)
   const CARD_MAX_W = 380;
@@ -99,14 +99,18 @@
   let shape: 'hex' | 'rect' = 'hex';
   let pointy = true; // hex orientation, read from the measured box
 
+  const targetsOf = (s: OnboardingStep | undefined): string[] => (s?.target ? [s.target].flat() : []);
+  // The tween needs the same number of spots in every step; unused ones have no size.
+  const SLOTS = Math.max(1, ...steps.map((s) => targetsOf(s).length));
+
   type Spot = { cx: number; cy: number; w: number; h: number; rad: number };
-  let target: Spot = { cx: 0, cy: 0, w: 0, h: 0, rad: 0 }; // where the spotlight is going (drives card placement)
+  let target: Spot = { cx: 0, cy: 0, w: 0, h: 0, rad: 0 }; // box around all spots (drives card placement)
 
   // Live spotlight. Tweened so hole, ring and card glide from target to
   // target in sync — a CSS transition can't do that for a clip-path on
   // every browser.
-  const spot = tweened<Spot>(
-    { cx: 0, cy: 0, w: 0, h: 0, rad: 0 },
+  const spots = tweened<Spot[]>(
+    Array.from({ length: SLOTS }, () => ({ cx: 0, cy: 0, w: 0, h: 0, rad: 0 })),
     { duration: reduceMotion ? 0 : 380, easing: cubicOut }
   );
 
@@ -122,46 +126,70 @@
     W = root.width;
     H = root.height;
 
+    const found = targetsOf(step).map(findNode).filter((el): el is Element => !!el);
+
     // Welcome card: no target. The spotlight collapses to a zero-size point
     // in the screen center (the hole closes, the ring disappears), and the
     // next spotlight step opens it again from there — one tween handles both.
-    if (!step.target) {
-      target = { cx: W / 2, cy: H / 2, w: 0, h: 0, rad: 0 };
-      spot.set(target, instant || !ready ? { duration: 0 } : undefined);
+    if (!found.length) {
+      if (step.target) return;
+      aim([], { cx: W / 2, cy: H / 2, w: 0, h: 0, rad: 0 }, instant);
       return;
     }
 
-    const el = findNode(step.target);
-    if (!el) return;
-
-    const isHex = el.hasAttribute('data-node-id');
+    const isHex = found[0].hasAttribute('data-node-id');
     // A target inside a scrolling panel (EntityDetails' .scroll) may sit
     // below the fold. The shield keeps the person from scrolling during
     // the tour, so bring it into view once here. No-op when already visible.
-    if (!isHex) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (!isHex) found[0].scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
-    const b = el.getBoundingClientRect();
-    const cx = b.left - root.left + b.width / 2;
-    const cy = b.top - root.top + b.height / 2;
+    const boxes = found.map((el) => {
+      const b = el.getBoundingClientRect();
+      return { cx: b.left - root.left + b.width / 2, cy: b.top - root.top + b.height / 2, w: b.width, h: b.height };
+    });
 
-    if (isHex) {
+    // Neighbouring highlights must not overlap: the even-odd clip would darken the overlap again.
+    let nearest = Infinity;
+    boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b) => {
+      nearest = Math.min(nearest, Math.hypot(a.cx - b.cx, a.cy - b.cy));
+    }));
+
+    shape = isHex ? 'hex' : 'rect';
+    const next: Spot[] = boxes.map(({ cx, cy, w, h }) => {
+      if (!isHex) return { cx, cy, w: w + 2 * RECT_PADDING, h: h + 2 * RECT_PADDING, rad: RECT_RADIUS };
       // Regular hexagon: pointy-top is taller than wide (h = 2R), flat-top
       // wider than tall (w = 2R). Reading it from the box means this doesn't
       // depend on how geometry.ts's hexPath() happens to be oriented.
-      shape = 'hex';
-      pointy = b.width < b.height;
-      const R = (pointy ? b.height : b.width) / 2 + SPOT_PADDING;
+      pointy = w < h;
+      const R = Math.min((pointy ? h : w) / 2 + SPOT_PADDING, nearest / Math.sqrt(3));
       const S = Math.sqrt(3) * R;
-      target = { cx, cy, w: pointy ? S : 2 * R, h: pointy ? 2 * R : S, rad: 0 };
-    } else {
-      shape = 'rect';
-      target = { cx, cy, w: b.width + 2 * RECT_PADDING, h: b.height + 2 * RECT_PADDING, rad: RECT_RADIUS };
-    }
-    spot.set(target, instant || !ready ? { duration: 0 } : undefined);
+      return { cx, cy, w: pointy ? S : 2 * R, h: pointy ? 2 * R : S, rad: 0 };
+    });
+
+    const left = Math.min(...next.map((s) => s.cx - s.w / 2));
+    const right = Math.max(...next.map((s) => s.cx + s.w / 2));
+    const top = Math.min(...next.map((s) => s.cy - s.h / 2));
+    const bottom = Math.max(...next.map((s) => s.cy + s.h / 2));
+    aim(next, { cx: (left + right) / 2, cy: (top + bottom) / 2, w: right - left, h: bottom - top, rad: 0 }, instant);
   }
 
-  // Re-measure whenever the step changes.
-  $: if (rootEl && step) measure();
+  function aim(next: Spot[], box: Spot, instant: boolean) {
+    target = box;
+    const unused = { cx: box.cx, cy: box.cy, w: 0, h: 0, rad: 0 };
+    spots.set(
+      Array.from({ length: SLOTS }, (_, i) => next[i] ?? unused),
+      instant || !ready ? { duration: 0 } : undefined
+    );
+  }
+
+  // Whenever the step changes: tell the parent, let it open the menu, then measure.
+  async function show(shown: OnboardingStep) {
+    dispatch('step', shown);
+    await tick();
+    if (shown === step) measure();
+  }
+
+  $: if (rootEl && step) show(step);
 
   // ─── SHAPES (all derived from the tweened spot) ───
   const fmt = (n: number) => n.toFixed(1);
@@ -188,10 +216,14 @@
     );
   }
 
-  $: outline =
-    shape === 'rect'
-      ? roundedRectPath($spot.cx, $spot.cy, $spot.w, $spot.h, $spot.rad)
-      : hexPath($spot.cx, $spot.cy, $spot.w, $spot.h, pointy);
+  $: outline = $spots
+    .filter((s) => s.w > 4)
+    .map((s) =>
+      shape === 'rect'
+        ? roundedRectPath(s.cx, s.cy, s.w, s.h, s.rad)
+        : hexPath(s.cx, s.cy, s.w, s.h, pointy)
+    )
+    .join(' ');
   // Screen rectangle + outline, even-odd → the outline is a hole.
   $: clip = W && H ? `path(evenodd, "M0 0 H${W} V${H} H0 Z ${outline}")` : 'none';
 
@@ -300,9 +332,10 @@
 
     // Skip spotlight steps whose target doesn't exist rather than
     // spotlighting nothing. Welcome cards have no target and always stay.
+    // (Targets behind a closed menu appear only when their step is up.)
     list = steps.filter((s) => {
-      if (!s.target) return true;
-      const ok = !!findNode(s.target);
+      if (!s.target || s.menu) return true;
+      const ok = targetsOf(s).every((id) => !!findNode(id));
       if (!ok) {
         console.warn(
           `[onboarding] no element with data-node-id / data-onboarding="${s.target}" — step skipped`
@@ -390,7 +423,7 @@
         </feMerge>
       </filter>
     </defs>
-    {#if $spot.w > 4}
+    {#if outline}
       <path
         d={outline}
         fill="none"

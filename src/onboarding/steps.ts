@@ -4,17 +4,27 @@
 //
 // Two kinds of step, played in array order:
 //   - welcome card: no `target` — centered card, no spotlight
-//   - spotlight step: `target` = the hex's `data-node-id` in HexMenu, i.e.
-//     MODES[].id from domains.ts. A step whose hex isn't in the DOM (typo,
-//     mode removed) is skipped with a console warning, so a wrong id here
-//     can never spotlight "nothing".
+//   - spotlight step: `target` = one or several ids: a hex's `data-node-id`
+//     in HexMenu or a `data-onboarding` tag. Hexes that only exist once the
+//     menu is opened need `menu`. A step without `menu` whose target isn't
+//     in the DOM is skipped with a console warning.
 //
 // `text` keeps its line breaks (white-space: pre-line) — "\n\n" makes a
 // paragraph break.
 
+import { DOMAINS, SHORTCUT_MODES } from '../hexmenu/domains';
+
+const SKILL_MODELS = DOMAINS.find((d) => d.id === 'skills')!.models.map((m) => m.id);
+const LIVE_ACTIONS = SHORTCUT_MODES.find((s) => s.modeId === 'live')!.actions.map((a) => a.id);
+
+/** What the menu shows while a step is up. */
+export type TourMenu = { mode: string; action?: 'offer' | 'search'; domain?: string };
+
 export type OnboardingStep = {
   /** Omitted = welcome card (no spotlight). */
-  target?: string;
+  target?: string | string[];
+  /** Opened for display only; no hex is clicked. */
+  menu?: TourMenu;
   title: string;
   text: string;
   /** Shows a "coming soon" chip next to the title. */
@@ -46,8 +56,10 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
       'There is.',
   },
 
-  // ─── Welcome cards ───
+  // ─── Spotlight steps ───
   {
+    menu: { mode: 'listings', action: 'offer', domain: 'skills' },
+    target: ['live', ...SKILL_MODELS],
     title: 'FREE YOUR WORK',
     text:
       'Cloud Atlas OS is your new operating system.\n\n' +
@@ -57,7 +69,9 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
       'You advertise. You work. You earn. You handle your own taxes. Done.',
   },
   {
-    title: 'FREE YOUR WORK',
+    menu: { mode: 'listings', action: 'offer' },
+    target: ['live', ...DOMAINS.map((d) => d.id)],
+    title: 'OWN THE SUPERAPP',
     text:
       'Cloud Atlas OS is a so-called superapp. Imagine owning Uber, Airbnb, DoorDash, Upwork, Fiverr, Couchsurfing, Kickstarter, Twitch, Wikipedia, and an App Store, all at once. ' +
       'But community owned. Zero commission. Zero fees. Free. Forever. Nobody takes a cut. Ever.\n\n' +
@@ -65,39 +79,8 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
       'Not revenue. Savings. Yours! Not ours.',
   },
   {
-    title: 'FREE YOUR CITY',
-    text:
-      'Swarm Governance. Flip the script on any bad news!\n' +
-      'Take any flood, fire, drought, blackout, eviction, protest, injustice, crisis, or failure — or any everyday issue, whether local or global — and turn it into a public brainstorming.\n\n' +
-      'Then you organize people around it: a petition, funding, ' +
-      'or just enough people, same place, same time, with the right tools. From your street to the entire planet.\n\n' +
-      'No committee. No NGO. No permission. Just people, intent, and lawful action.\n\n' +
-      'Before, the city happened to you. Now you happen to the city.\n\n' +
-      'PS: This works for entrepreneurs and builders as well. Skip the guesswork, Lean Startup style: prototype through public brainstorms, with the people who will actually use it, and let their feedback shape it before you’ve built it. What survives this contact with reality beats what sounded good in a pitch deck, and beats every assumption. And once it’s ready, the same tools take it from prototype to the street.\n\n' +
-      'That\'s the push toward a circular economy. Somewhere, someone decided "built to last" was bad for business, and that whole new devices or products with tiny iterations were good for business. Built to fail, or built to feel outdated — either way, it\'s profitable. That\'s the default everywhere else. But NOT here. Sometimes the brainstorm shows you nobody needs a tenth version of the same thing. Sometimes it means planning past launch day: what happens while it\'s in use, and what happens once it\'s done.',
-  },
-  {
-    title: 'UNDERSTAND YOUR WORLD',
-    comingSoon: true,
-    text:
-      'Omnipedia. Imagine taking all 6 million Wikipedia articles and turning them into a videogame on a 3D globe — and literally letting the articles eat each other. ' +
-      'A living movie of Earth, where every article is a place, and every era is a timestamp. Navigable, contributable, owned by no one and everyone.',
-
-
-  },
-  {
-    title: 'INHABIT IT DIFFERENTLY',
-    comingSoon: true,
-    cta: 'Show me around',
-    text:
-      'Collective land conservation. We buy land to do literally NOTHING with it. No extraction. No concrete. ' +
-      'Temporary, reversible, minimal structures. A network of protected habitats where humans learn to exist ' +
-      'more lightly on Earth.',
-  },
-
-  // ─── Spotlight steps (one per header hex in HexMenu) ───
-  {
-    target: 'live',
+    menu: { mode: 'live' },
+    target: LIVE_ACTIONS,
     title: 'LIVE',
     text:
       'Right now, right here. Need a ride, or driving anyway? Match with someone nearby in real time. ' +
@@ -113,11 +96,54 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
       'Money, swap, share, free. You set the terms. Zero commission. Zero fees. Free. Forever. Nobody takes a cut. Ever.',
   },
   {
+    menu: { mode: 'next' },
     target: 'next',
     title: 'NEXT',
     text:
       'One app, one flow, four missions to change how we work, govern, learn and live. ' +
-      'Before, the world happened to you. Now you happen to the world. Finish the first one to unlock the next.',
+      'Finish the first one to unlock the next.',
+  },
+  {
+    menu: { mode: 'next' },
+    target: 'm2',
+    title: 'FREE YOUR CITY',
+    text:
+      'Swarm Governance. Flip the script on any bad news!\n' +
+      'Take any flood, fire, drought, blackout, eviction, protest, injustice, crisis, or failure — or any everyday issue, whether local or global — and turn it into a public brainstorming.\n\n' +
+      'Then you organize people around it: a petition, funding, ' +
+      'or just enough people, same place, same time, with the right tools. From your street to the entire planet.\n\n' +
+      'No committee. No NGO. No permission. Just people, intent, and lawful action.\n\n' +
+      'Before, the city happened to you. Now you happen to the city.\n\n' +
+      'PS: This works for entrepreneurs and builders as well. Skip the guesswork, Lean Startup style: prototype through public brainstorms, with the people who will actually use it, and let their feedback shape it before you’ve built it. What survives this contact with reality beats what sounded good in a pitch deck, and beats every assumption. And once it’s ready, the same tools take it from prototype to the street.\n\n' +
+      'That\'s the push toward a circular economy. Somewhere, someone decided "built to last" was bad for business, and that whole new devices or products with tiny iterations were good for business. Built to fail, or built to feel outdated — either way, it\'s profitable. That\'s the default everywhere else. But NOT here. Sometimes the brainstorm shows you nobody needs a tenth version of the same thing. Sometimes it means planning past launch day: what happens while it\'s in use, and what happens once it\'s done.',
+  },
+  {
+    menu: { mode: 'next' },
+    target: 'm3',
+    title: 'UNDERSTAND YOUR WORLD',
+    comingSoon: true,
+    text:
+      'Omnipedia. Imagine taking all 7 million Wikipedia articles and turning them into a videogame on a 3D globe — and literally letting the articles eat each other. ' +
+      'A living movie of Earth, where every article is a place, and every era is a timestamp. Navigable, contributable, owned by no one and everyone.',
+  },
+  {
+    menu: { mode: 'next' },
+    target: 'm4',
+    title: 'INHABIT IT DIFFERENTLY',
+    comingSoon: true,
+    text:
+      'Collective land conservation. We buy land to do literally NOTHING with it. No extraction. No concrete. ' +
+      'Temporary, reversible, minimal structures. A network of protected habitats where humans learn to exist ' +
+      'more lightly on Earth.',
+  },
+  {
+    target: 'missiontv',
+    title: 'MissionTV',
+    comingSoon: true,
+    text:
+      'Stream your mission progress from the field and earn tips. Your audience doesn’t just watch: ' +
+      'they fund your project and bring their expertise through live video chat. ' +
+      'Social change as entertainment, where people are celebrated for doing good.',
   },
   {
     target: 'bbq',

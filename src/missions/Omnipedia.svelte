@@ -44,7 +44,7 @@
             <p class="coming-soon-text">Coming Soon</p>
 
             <p class="description">
-              OMNIPEDIA transforms Wikipedia into a living, spatial encyclopedia. More than 6 million articles become 3D objects, environments, and scenes, all connected on a shared global map and powered by Nostr and BitTorrent. The more people explore and contribute, the richer the world becomes.
+              OMNIPEDIA transforms Wikipedia into a living, spatial encyclopedia. More than 7 million articles become 3D objects, environments, and scenes, all connected on a shared global map and powered by Nostr and BitTorrent. The more people explore and contribute, the richer the world becomes.
             </p>
 
             <p class="description">

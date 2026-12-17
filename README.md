@@ -17,7 +17,7 @@ Govern your city through **SWARM GOVERNANCE** —  live brainstorming sessions, 
 
 Stream your impact live on **MissionTV** and get paid for the causes you love — launching as our first communities organize.<br>
 
-Explore **OMNIPEDIA** — 6 million Wikipedia articles transformed into immersive 3D worlds on a live global map. Build apps, games, and experiences in seconds with the **HOLODECK** — no coding required.<br>
+Explore **OMNIPEDIA** — 7 million Wikipedia articles transformed into immersive 3D worlds on a live global map. Build apps, games, and experiences in seconds with the **HOLODECK** — no coding required.<br>
 
 And as the community shapes OMNIPEDIA and in turn the HOLODECK, a Genie 3 class spatial AGI emerges from it.<br>
 
@@ -111,14 +111,14 @@ It’s government by doing, not by voting.<br><br>
 <br><br>
 
 ### 2. Virtual Encyclopedia = OMNIPEDIA
-6 Million Wikipedia articles sourced into immersive, animated 3D scenes and objects—geolocated on a global map and powered by BitTorrent. The more people use it, the more scalable, faster and rich the content becomes.<br>
+7 Million Wikipedia articles sourced into immersive, animated 3D scenes and objects—geolocated on a global map and powered by BitTorrent. The more people use it, the more scalable, faster and rich the content becomes.<br>
 
 Picture a **3D animated Wikipedia** where articles come to life as **interactive objects or scenes roaming the globe**, based on the content of each article.<br>
 
 Truth-checking happens by exploration: users naturally flag anomalies while navigating the world.
 Imagine spotting a **green giraffe sipping coffee at Starbucks**—an anomaly that hints at a **factual error or absurdity** in the source Wikipedia article, and automatically **flags a correction request** to the Wikipedia community.<br>
 
-When we transfer all **6 million+ Wikipedia articles** into 3D objects and scenes for the first iteration, the **interaction between articles will reveal inconsistencies and contradictions**, helping to **flag wrong information** throughout the entire Wikipedia.<br>
+When we transfer all **7 million+ Wikipedia articles** into 3D objects and scenes for the first iteration, the **interaction between articles will reveal inconsistencies and contradictions**, helping to **flag wrong information** throughout the entire Wikipedia.<br>
 
 This feature transforms information into a **living, visual experience**—blending **learning, truth detection, and storytelling** in a gamified, immersive world.<br>
 
@@ -146,7 +146,7 @@ This empowers developers to seamlessly build and integrate apps, games, and expe
 
 **🎮 App/Game/Openworld Layer** — Like Figma meets Roblox, but for the real world.<br>
 Anyone can build and remix apps, games, and experiences with drag-and-drop tools, code, or AI prompts - Plug into our decentralized backend or bring your own.
-Leverage the 6 million Wikipedia 3D objects to build real-world, location-based apps, games and experiences. — e.g., say **“New York, Cyberpunk style, First Person Shooter,”** and instantly generate a monetizable, real-world game in seconds.<br><br>
+Leverage the 7 million Wikipedia 3D objects to build real-world, location-based apps, games and experiences. — e.g., say **“New York, Cyberpunk style, First Person Shooter,”** and instantly generate a monetizable, real-world game in seconds.<br><br>
 
 **Rephrased Disney Quote:**  
 *“If you can describe it, you can code it.”*<br><br>
@@ -177,7 +177,7 @@ Our platform runs on a **self-scaling, zero-cost infrastructure** powered by use
 
 **AppWorld Layer**: Instantly turn ideas into apps, games, and experiences with drag-and-drop tools, code, or AI prompts. Say: *“New York, Cyberpunk style, First Person Shooter”*—and instantly generate a monetizable, real-world game.
 
-**Virtual Encyclopedia**: Over 6 million Wikipedia articles become immersive, animated 3D objects and scenes, geolocated on a global map and powered by BitTorrent. Spotting anomalies while exploring—like a green giraffe at Starbucks—automatically flags corrections to the Wikipedia community.
+**Virtual Encyclopedia**: Over 7 million Wikipedia articles become immersive, animated 3D objects and scenes, geolocated on a global map and powered by BitTorrent. Spotting anomalies while exploring—like a green giraffe at Starbucks—automatically flags corrections to the Wikipedia community.
 
 **SWARM Governance**: From voting to doing. Cloud Atlas OS enables brainstorming, petitions, crowdfunding, and collective action through gamified civic modules. Users get paid for addressing issues they care about while building meaningful connections.
 
@@ -195,7 +195,7 @@ Cloud Atlas OS is more than a platform—it’s a community-owned ecosystem wher
 
 ## Technical Innovation Meets Social Impact
 
-The platform goes far beyond entertainment. Users can leverage our 6 million Wikipedia 3D objects to build real-world, location-based apps and games. The more people explore, the smarter and faster the system becomes—creating a virtuous cycle of improvement and engagement.
+The platform goes far beyond entertainment. Users can leverage our 7 million Wikipedia 3D objects to build real-world, location-based apps and games. The more people explore, the smarter and faster the system becomes—creating a virtuous cycle of improvement and engagement.
 
 Our gamified civic model turns social change into entertainment. Viewers don’t just watch—they fund and participate. This creates sustainable systems for tackling real-world challenges while keeping users engaged and motivated.
 

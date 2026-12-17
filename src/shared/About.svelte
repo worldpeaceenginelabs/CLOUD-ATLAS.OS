@@ -81,7 +81,7 @@
 
           Stream your impact live on <strong>MissionTV</strong> and get paid for the causes you love — launching as our first communities organize.<br /><br />
 
-          Explore <strong>OMNIPEDIA</strong> — 6 million Wikipedia articles transformed into immersive 3D worlds on a live global map. Build apps, games, and
+          Explore <strong>OMNIPEDIA</strong> — 7 million Wikipedia articles transformed into immersive 3D worlds on a live global map. Build apps, games, and
           experiences in seconds with the <strong>HOLODECK EDITOR</strong> — no coding required. And as the community shapes OMNIPEDIA and in turn the HOLODECK, a
           Genie 3 class worldmodel with spatial AGI emerges from it.<br /><br />
 

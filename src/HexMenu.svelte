@@ -205,6 +205,20 @@
   let selLocation: LocationValue | null = null;
   let locationModalOpen = false;
 
+  // The first-run tour opens rows just to point at them: no click, so no agreement and no events.
+  export let tour = null;
+  let touring = false;
+  $: applyTour(tour);
+
+  function applyTour(t) {
+    if (!t && !touring) return;
+    touring = !!t;
+    selMode = t?.mode ?? null;
+    selAction = t?.action ?? null;
+    selDomain = t?.domain ?? null;
+    selModel = null;
+  }
+
   // Which mission modal (if any) is open — 'next' mode's own row, not
   // part of the genericFlow/shortcut/domain state above, so it's its
   // own independent flag rather than reusing selMode/selModel for it.
@@ -971,7 +985,7 @@
 
 <div class="hex-root" bind:this={rootEl}>
   <div bind:this={light} class="light"></div>
-  <div bind:this={messageElement} class="message"></div>
+  <div bind:this={messageElement} class="message" class:off={tour}></div>
 
   <HexGrid hexes={bgHexes} radius={R} {scale} />
 
@@ -1010,9 +1024,9 @@
         style="
           pointer-events:{(node.noop || (node.blockClicks ?? node.locked)) ? 'none' : 'all'};
           cursor:{(node.noop || (node.blockClicks ?? node.locked)) ? 'default' : didDrag ? 'grabbing' : 'pointer'};
-          opacity:{(node.noop || node.locked) ? 0.35 : (node.dimmed && !node.selected) ? 0.22 : 1};opacity:{(node.noop || (node.locked && node.id !== 'm3'))
+          opacity:{(node.noop || (node.locked && node.id !== 'm3'))
             ? 0.35
-            : (node.dimmed && !node.selected) ? 0.22 : 1};
+            : (node.dimmed && !node.selected && !tour?.lit.includes(node.id)) ? 0.22 : 1};
           transition: opacity 0.25s;
         "
         on:click={() => !didDrag && go(node.id)}
@@ -1145,6 +1159,11 @@
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     -webkit-font-smoothing: antialiased;
     pointer-events: none;
+  }
+
+  /* It drifts above the hexes and would cross the ones the tour points at. */
+  .message.off {
+    display: none;
   }
 
   .hexmenu {

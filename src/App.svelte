@@ -16,6 +16,7 @@
   import About from "./shared/About.svelte";
   import ProgressBar from "./shared/ProgressBar.svelte";
   import Onboarding from "./onboarding/Onboarding.svelte";
+  import type { OnboardingStep, TourMenu } from "./onboarding/steps";
     import { exportNsec } from "./orchestrator/keyManager";
   import { claimWindow, handLinkOver, takeHandedLink } from "./shared/windowLock";
   import { loadLiveSession } from "./live/liveSessionStore";
@@ -55,6 +56,13 @@
   // the tour on their next regular visit.
   const ONBOARDING_KEY = 'cloud-atlas-onboarding-done';
   let onboardingOpen = false;
+  // What the tour wants HexMenu to show and keep lit; null outside the tour.
+  let tourMenu: (TourMenu & { lit: string[] }) | null = null;
+
+  function showTourStep(e: CustomEvent<OnboardingStep>) {
+    const { menu, target } = e.detail;
+    tourMenu = menu ? { ...menu, lit: [target ?? []].flat() } : null;
+  }
 
   function startOnboardingIfFirstRun() {
     if (deepLink || pendingLink) return;
@@ -65,6 +73,7 @@
 
   function closeOnboarding() {
     onboardingOpen = false;
+    tourMenu = null;
     try { localStorage.setItem(ONBOARDING_KEY, 'true'); } catch {}
   }
 
@@ -322,6 +331,7 @@
 
     <div class="background-layer" class:hidden={fullGlobe}>
       <HexMenu
+        tour={tourMenu}
         locked={$appStore.submitting || $appStore.inFlight || !!$appStore.live || !!$appStore.liveStart}
         liveOpen={!!$appStore.live}
         repick={$appStore.repick}
@@ -375,7 +385,7 @@
     />
 
     <!-- Hidden while a window is open on a phone or in portrait — see the rule in <style>. -->
-    <button class="corner-btn mission-tv-btn" on:click={() => (missionTVOpen = true)} title="MissionTV">
+    <button class="corner-btn mission-tv-btn" data-onboarding="missiontv" on:click={() => (missionTVOpen = true)} title="MissionTV">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <rect x="2" y="7" width="20" height="15" rx="2" ry="2"/>
         <polyline points="17 2 12 7 7 2"/>
@@ -416,7 +426,7 @@
     </button>
 
     {#if onboardingOpen}
-      <Onboarding on:close={closeOnboarding} />
+      <Onboarding on:close={closeOnboarding} on:step={showTourStep} />
     {/if}
 
   </div>
