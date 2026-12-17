@@ -184,33 +184,31 @@
   }
 
   /* Address search – ported from LocationPicker.svelte */
+  /* One rounded block: the field, and the hits unfolding inside it. */
   .search-wrapper {
     position: relative;
     display: flex;
-    align-items: center;
-    border-radius: 10px;
-    background: var(--glass-bg-inset);
-    border: var(--glass-border);
-    -webkit-backdrop-filter: var(--glass-blur);
-    backdrop-filter: var(--glass-blur);
-    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    margin: 0 0 18px;
+    flex-wrap: wrap;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.1);
+    margin: 0 0 8px;
   }
 
   .search-icon {
     position: absolute;
-    left: 10px;
-    color: rgba(255, 255, 255, 0.35);
+    left: 14px;
+    top: 17px;
+    color: #2ae9c9;
     pointer-events: none;
-    flex-shrink: 0;
   }
 
   .search-input {
     width: 100%;
-    padding: 8px 32px 8px 30px;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
+    min-height: 48px;
+    padding: 8px 36px 8px 36px;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 16px;
     color: white;
     font-family: inherit;
     outline: none;
@@ -222,13 +220,12 @@
     color: rgba(255, 255, 255, 0.3);
   }
 
-  .search-input:focus {
-    border-color: rgba(255, 255, 255, 0.35);
-  }
+  .search-input:focus { border-color: #2ae9c9; }
 
   .search-spinner {
     position: absolute;
-    right: 10px;
+    right: 14px;
+    top: 17px;
     width: 14px;
     height: 14px;
     border: 2px solid rgba(255, 255, 255, 0.15);
@@ -241,40 +238,32 @@
     to { transform: rotate(360deg); }
   }
 
-  /* Suggestions dropdown — opens downward here (search box sits near the
-     top of the modal, not above a bottom toolbar like in LocationPicker). */
+  /* The hits and "No results" sit below the field, inside the same block. */
   .suggestions-down {
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: calc(100% + 6px);
-    z-index: 20;
+    flex: 1 0 100%;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
   }
 
   .suggestions-list {
     list-style: none;
     margin: 0;
     padding: 4px 0;
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: 8px;
-    max-height: 180px;
+    max-height: 132px;
     overflow-y: auto;
-    z-index: 10;
   }
 
   .suggestion-item {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     width: 100%;
-    padding: 8px 10px;
+    min-height: 44px;
+    padding: 8px 14px;
     background: none;
     border: none;
+    border-radius: 0;
     color: rgba(255, 255, 255, 0.8);
-    font-size: 0.78rem;
+    font-size: 14px;
     font-family: inherit;
     cursor: pointer;
     text-align: left;
@@ -289,7 +278,6 @@
 
   .suggestion-pin {
     flex-shrink: 0;
-    margin-top: 1px;
     color: rgba(255, 255, 255, 0.4);
   }
 
@@ -299,15 +287,10 @@
   }
 
   .no-results {
-    padding: 10px;
-    font-size: 0.78rem;
+    padding: 12px;
+    font-size: 14px;
     color: rgba(255, 255, 255, 0.35);
     text-align: center;
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: 8px;
   }
 
   .chosen {
