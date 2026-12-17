@@ -457,10 +457,11 @@
   }
 
   .zoom-required {
+    /* In the middle of the map: the right half in landscape. */
     position: fixed;
     top: 50%;
-    right: 25%;
-    transform: translate(50%, -50%);
+    left: 75%;
+    transform: translate(-50%, -50%);
     z-index: 9999;
 
     padding: 10px 16px;
@@ -474,5 +475,19 @@
     color: rgba(255, 255, 255, 0.9);
     font-size: 0.9rem;
     white-space: nowrap;
+  }
+
+  /* Portrait: the map is the bottom half. */
+  @media (orientation: portrait) {
+    .zoom-required {
+      top: 75%;
+      left: 50%;
+    }
+  }
+
+  /* Fullscreen: the map is the whole screen. */
+  :global(body:has(.workspace.fullscreen)) .zoom-required {
+    top: 50%;
+    left: 50%;
   }
 </style>

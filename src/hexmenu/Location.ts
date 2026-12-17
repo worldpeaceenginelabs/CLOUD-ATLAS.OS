@@ -209,9 +209,6 @@ export function createLocation(options: LocationOptions) {
             : geometry === 'area'
               ? 'Drag to select an area on the globe.'
               : 'Select the destination point on the globe or search for an address.';
-    } else if (status === 'previewing') {
-      // A route shows itself: without a line of text its main button fits on a small phone.
-      text = geometry === 'point' ? 'Location selected.' : geometry === 'area' ? 'Area selected.' : '';
     }
 
     const open = showDropdown && suggestions.length > 0;
@@ -383,16 +380,21 @@ export function createLocation(options: LocationOptions) {
     showRoute();
   }
 
+  async function readPosition(): Promise<LocalCoords> {
+    const fix = deviceLocation.position.latest() ?? (await deviceLocation.position.waitForFix());
+    gpsCoords = { latitude: fix.lat, longitude: fix.lon };
+    return gpsCoords;
+  }
+
   /**
    * The pickup step: the position is read afresh, the camera goes over the rider and the circle shows where the pickup
    * may be. The pickup is the one the dialog has, or the rider's position the first time.
    */
   async function placePickup(): Promise<void> {
-    const fix = deviceLocation.position.latest() ?? (await deviceLocation.position.waitForFix());
-    gpsCoords = { latitude: fix.lat, longitude: fix.lon };
-    fromCoords = fromCoords ?? gpsCoords;
+    const gps = await readPosition();
+    fromCoords = fromCoords ?? gps;
     status = nextRouteStep(status, 'movePickup', stepContext());
-    flyOver(gpsCoords);
+    flyOver(gps);
     showRoute();
     commit();
   }
@@ -494,6 +496,10 @@ export function createLocation(options: LocationOptions) {
     }
 
     if (!fromCoords || !toCoords) return;
+    // The rider may have moved since the pickup was set: the rule is asked again, with the newest position.
+    const fix = deviceLocation.position.latest();
+    if (fix) gpsCoords = { latitude: fix.lat, longitude: fix.lon };
+    if (!checkPickup(fromCoords)) return;
 
     globe.pick.disable();
     options.onConfirm({
@@ -661,8 +667,13 @@ export function createLocation(options: LocationOptions) {
         releasePosition = deviceLocation.position.retain();
         fromCoords = options.initialFrom;
         toCoords = options.initialTo;
-        // A route starts with the pickup.
-        await placePickup();
+        // A route that is already there opens as a whole; a new one starts with the pickup.
+        if (fromCoords && toCoords) {
+          await readPosition();
+          goTo('previewing');
+        } else {
+          await placePickup();
+        }
       } else {
         status = 'picking';
       }

@@ -448,6 +448,7 @@
     background: rgba(255, 107, 107, 0.16);
     color: #ffb3b3;
     font-weight: 600;
+    text-align: center;
   }
 
   .actions {
