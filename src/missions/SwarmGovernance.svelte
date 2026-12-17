@@ -147,17 +147,11 @@
     locationPickerOpen = false;
   }
 
-  // "Change" re-opens the picker for the same geometry instead of just
-  // clearing to null: cesium/api.ts's pick.enable()/pick.area.enable()
-  // already disable+clear whichever picker was previously active before
-  // starting a new one, so the stale marker/rectangle from the
-  // confirmed pick is removed the instant Location.svelte re-mounts and
-  // calls enable() again — no separate cleanup call needed here.
+  // "Change" only drops the choice and its marker: Pick Point and Pick Area
+  // are offered again, no picker opens by itself.
   function changeLocation() {
-    if (!pickedLocation) return;
-    pickerGeometry = pickedLocation.kind;
     pickedLocation = null;
-    locationPickerOpen = true;
+    clearPickerPreview();
   }
 
   // Own ModalHeader now (previously HexMenu's, on .mission-modal-content)

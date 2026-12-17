@@ -89,7 +89,7 @@
     if (record) flyToRecord(record);
   }
 
-  const activeMarkerIds = new Set<string>(); // record ids currently rendered as Cesium entities
+  const activeMarkers = new Map<string, string>(); // record id -> the location its Cesium entity was drawn from
   /**
    * Only the *id* is kept — the record itself is looked up in the Store on
    * every change (see selectedRecord below). Holding the record object would
@@ -314,21 +314,23 @@
       wanted.set(mission.id, mission);
     }
 
-    for (const id of activeMarkerIds) {
-      if (wanted.has(id)) continue;
+    // Gone, or moved by an edit: the pin comes off (and a moved one is drawn again below).
+    for (const [id, drawnAt] of activeMarkers) {
+      const record = wanted.get(id);
+      if (record && JSON.stringify(record.location) === drawnAt) continue;
 
       entity.remove(id);
-      activeMarkerIds.delete(id);
+      activeMarkers.delete(id);
     }
 
     for (const [id, record] of wanted) {
-      if (activeMarkerIds.has(id) || !hasRenderableLocation(record)) {
+      if (activeMarkers.has(id) || !hasRenderableLocation(record)) {
         continue;
       }
 
       try {
         entity.add(id, entityOptionsFor(record));
-        activeMarkerIds.add(id);
+        activeMarkers.set(id, JSON.stringify(record.location));
       } catch {
         // Cesium viewer not mounted yet — retried on the next store change.
       }
@@ -419,11 +421,11 @@
   onDestroy(() => {
     pick.entity.disable();
 
-    for (const id of activeMarkerIds) {
+    for (const id of activeMarkers.keys()) {
       entity.remove(id);
     }
 
-    activeMarkerIds.clear();
+    activeMarkers.clear();
 
     closeTemporary();
     releasePosition?.();

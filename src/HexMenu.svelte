@@ -514,8 +514,7 @@
 
   function onLocationCancel() {
     locationModalOpen = false;
-    // A route stays as it was last confirmed; the dialog only worked on a draft of it.
-    if (selLocation?.geometry !== 'route') selLocation = null;
+    // What was last confirmed stays; the dialog only worked on a draft of it.
   }
 
   // ─── DERIVED NODE ROWS ───
@@ -1083,7 +1082,7 @@
   {#if locationModalOpen}
   <Location
   geometry={locationSchema?.geometry ?? 'point'}
-  initialFrom={selLocation?.geometry === 'route' ? selLocation.from : null}
+  initialFrom={selLocation?.geometry === 'route' ? selLocation.from : selLocation?.geometry === 'point' ? selLocation.point : null}
   initialTo={selLocation?.geometry === 'route' ? selLocation.to : null}
   pickup={activeShortcut ? LIVE_PICKUP : null}
   on:draft={(e) => (draft = e.detail)}

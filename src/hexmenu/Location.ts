@@ -158,7 +158,7 @@ export type LocationResult =
 
 export interface LocationOptions {
   geometry: 'point' | 'route' | 'area';
-  /** A route as it was last confirmed: the dialog starts with its pickup, and with its drop it goes from the pickup straight to the preview. */
+  /** A route or a point as it was last confirmed (`initialFrom` is the point): the dialog opens showing it. */
   initialFrom: LocalCoords | null;
   initialTo: LocalCoords | null;
   /** Without a rule the pickup may be anywhere. */
@@ -535,7 +535,9 @@ export function createLocation(options: LocationOptions) {
 
   function cancel(): void {
     clearArea();
-    globe.pick.clear();
+    // A chosen point stays on the map as it was; whatever else was tapped goes.
+    if (geometry === 'point' && options.initialFrom) globe.pick.select(options.initialFrom);
+    else globe.pick.clear();
     globe.pick.disable();
     // No-op for point/route, same reasoning as clearPreview()'s
     // globe.pick.area.clear() above.
@@ -706,6 +708,11 @@ export function createLocation(options: LocationOptions) {
         globe.pick.area.enable(handleAreaSelect, undefined, requireZoom);
       } else {
         globe.pick.enable(onPick, requireZoom);
+        // A point that is already there is taken like a tap on it: marker and card.
+        if (geometry === 'point' && options.initialFrom) {
+          globe.camera.flyTo(options.initialFrom);
+          globe.pick.select(options.initialFrom);
+        }
       }
     } catch (err) {
       status = 'error';
