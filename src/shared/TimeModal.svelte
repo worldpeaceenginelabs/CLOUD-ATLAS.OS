@@ -29,7 +29,14 @@
     ? `${moment.toLocaleString('en-GB', { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' })} UTC`
     : '';
   $: yoursText = valid
-    ? moment.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' })
+    ? moment.toLocaleString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      })
     : '';
 
   let relative: string | null = null;
@@ -41,7 +48,7 @@
 </script>
 
 <div class="backdrop" on:click|self={() => dispatch('close')} role="presentation">
-  <div class="modal" role="dialog" aria-label="Event time">
+  <div class="modal glass-window" role="dialog" aria-label="Event time">
     <ModalHeader title="Time" onClose={() => dispatch('close')} />
 
     <div class="scroll">
@@ -84,10 +91,7 @@
     min-width: 260px;
     max-width: var(--modal-max-width);
     max-height: var(--modal-max-height);
-    border-radius: 14px;
-    background: rgba(20, 24, 32, 0.92);
     color: #fff;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
     text-align: center;
 
     /* Column: only .scroll scrolls, the header stays put. */
