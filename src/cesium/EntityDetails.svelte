@@ -435,57 +435,50 @@
           <div class="model">{record.model.replace(/_/g, ' ')}</div>
         {/if}
 
-        {#if record.kind === 'listing' && describeLocalTime(record.content?.date)}
-          {@const when = describeLocalTime(record.content.date)}
-          <div class="field">
-            <span class="label">Date</span>
-            <button class="value time-button" type="button" on:click={() => (timeModalValue = String(record.content.date))}>
-              {when.date} {when.time} ({when.utc})
-            </button>
-          </div>
-        {/if}
-
-        <div class="field">
-          <span class="label">Expires</span>
-          <span class="value">{formatExpiry(record.expiresAt, now)}</span>
-        </div>
-
-        {#if categoryOf(record)}
-          <div class="field">
-            <span class="label">Category</span>
-            <span class="value">{categoryOf(record)}</span>
-          </div>
-        {/if}
-
         {#if fieldOf(record, 'description')}
           <p class="description">{fieldOf(record, 'description')}</p>
         {/if}
 
-        {#if record.kind !== 'mission'}
-          {#if fieldOf(record, 'contact')}
+        {#if record.kind === 'listing'}
+          <div class="group">
+            {#if describeLocalTime(record.content?.date)}
+              {@const when = describeLocalTime(record.content.date)}
+              <div class="field">
+                <span class="label">Date</span>
+                <button class="value time-button" type="button" on:click={() => (timeModalValue = String(record.content.date))}>
+                  {when.date} {when.time} ({when.utc})
+                </button>
+              </div>
+            {/if}
+
+            {#if categoryOf(record)}
+              <div class="field">
+                <span class="label">Category</span>
+                <span class="value category">{categoryOf(record)}</span>
+              </div>
+            {/if}
+
+            {#if fieldOf(record, 'contact')}
+              <div class="field">
+                <span class="label">Contact</span>
+                <span class="value">{fieldOf(record, 'contact')}</span>
+              </div>
+            {/if}
+
             <div class="field">
-              <span class="label">Contact</span>
-              <span class="value">{fieldOf(record, 'contact')}</span>
+              <span class="label">Participation</span>
+              <span class="value">{interactionModeLabel}</span>
             </div>
-          {/if}
-
-          <div class="field">
-            <span class="label">Participation</span>
-            <span class="value">{interactionModeLabel}</span>
           </div>
+        {/if}
 
-          {#if $shownCard}
-            <div class="field">
-              <span class="label">Location</span>
-              <LocationSelected cards={[$shownCard]} />
-            </div>
-          {/if}
-        {:else}
-          <div class="field">
-            <span class="label">Location</span>
-            {#if $shownCard}<LocationSelected cards={[$shownCard]} />{/if}
+        {#if $shownCard}
+          <div class="place">
+            <LocationSelected cards={[$shownCard]} />
           </div>
+        {/if}
 
+        {#if record.kind === 'mission'}
           <div class="mf-lanes-display">
             {#each LANES as lane}
               {#if record.content.lanes[lane.id]}
@@ -501,6 +494,11 @@
             {/each}
           </div>
         {/if}
+
+        <p class="expires">
+          <span class="label">Expires</span>
+          {formatExpiry(record.expiresAt, now)}
+        </p>
 
         {#if isOwner}
           <div class="owner-actions">
@@ -583,7 +581,10 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 1rem 1.5rem 1.5rem;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -597,62 +598,101 @@
     border-radius: 3px;
   }
 
-  .title {
-    margin: 0 0 0.15em;
-    font-size: 1.2em;
-    font-weight: 700;
+  .scroll > * {
+    flex-shrink: 0;
+  }
+
+  .title,
+  .model {
+    margin: 0;
+    text-align: center;
     text-transform: capitalize;
   }
 
+  .title {
+    font-size: 1.2em;
+    font-weight: 700;
+  }
+
   .model {
-    margin: 0 0 1em;
     font-size: 0.8em;
     color: #8a8f98;
-    text-transform: capitalize;
+  }
+
+  /* Rounded blocks, as in the LIVE cards. */
+  .description,
+  .group,
+  .place,
+  .mf-lane-link {
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .description {
+    margin: 0;
+    padding: 12px 14px;
+    font-size: 15px;
+    line-height: 1.5;
   }
 
   .field {
     display: flex;
+    align-items: center;
     justify-content: space-between;
     gap: 1em;
-    padding: 0.5em 0;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    font-size: 0.88em;
+    min-height: 44px;
+    padding: 0 14px;
+    font-size: 14px;
   }
 
-  .label {
-    color: #8a8f98;
+  .field + .field {
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  .field .label {
     flex-shrink: 0;
+    font-weight: 600;
   }
 
   .value {
+    min-width: 0;
     text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  /* Category ids are lower case; what people typed stays as they typed it. */
+  .value.category {
     text-transform: capitalize;
   }
 
-  .description {
-    margin: 0.9em 0 0;
-    padding-top: 0.9em;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    font-size: 0.88em;
-    line-height: 1.5;
-    color: #dcdcdc;
+  .place {
+    padding: 10px 14px;
+  }
+
+  .expires {
+    margin: 0;
+    text-align: center;
+    font-size: 12px;
+    color: #8a8f98;
+  }
+
+  .expires .label {
+    margin-right: 6px;
   }
 
   .owner-actions {
     display: flex;
-    gap: 0.6em;
-    margin-top: 1.1em;
-    padding-top: 1em;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    gap: 8px;
   }
 
   .owner-btn {
     flex: 1;
-    padding: 0.45em 0;
-    border-radius: 8px;
+    min-height: 48px;
+    padding: 0;
+    border: none;
+    border-radius: 16px;
     font-weight: 600;
-    font-size: 0.85em;
+    font-size: 16px;
     cursor: pointer;
   }
 
@@ -662,19 +702,17 @@
   }
 
   .owner-btn.edit {
-    background: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    color: #eee;
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
   }
   .owner-btn.edit:hover,
   .owner-btn.edit:focus-visible {
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.16);
   }
 
   .owner-btn.marketing {
     background: linear-gradient(90deg, #335bf4, #2ae9c9);
-    border: none;
-    color: #0b0b0d;
+    color: #06080c;
   }
   .owner-btn.marketing:hover,
   .owner-btn.marketing:focus-visible {
@@ -688,31 +726,35 @@
   }
   .owner-btn.delete:hover,
   .owner-btn.delete:focus-visible {
+    border-color: #ff6b6b;
     background: rgba(255, 107, 107, 0.12);
   }
 
   /* The links of a mission in the read-only view. The edit form is missions/MissionForm.svelte. */
-
   .mf-lanes-display {
-    margin-top: 0.75rem;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  /* An odd one out takes the whole row. */
+  .mf-lanes-display > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 
   .mf-lane-link {
-    background: rgba(126, 87, 194, 0.18);
-    border: 1px solid rgba(126, 87, 194, 0.5);
-    color: #cbb6f0;
-    padding: 0.3rem 0.75rem;
-    border-radius: 999px;
-    font-size: 0.8rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    color: #2ae9c9;
+    font-size: 15px;
     font-weight: 600;
     text-decoration: none;
   }
   .mf-lane-link:hover,
   .mf-lane-link:focus-visible {
-    background: rgba(126, 87, 194, 0.3);
+    background: rgba(255, 255, 255, 0.16);
   }
 
   @media (prefers-reduced-motion: no-preference) {

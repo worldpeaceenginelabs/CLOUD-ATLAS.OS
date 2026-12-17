@@ -8,6 +8,7 @@
 export const strings = {
   profile: {
     heading: 'Profile',
+    keysHeading: 'Keys',
     pubkeyHeading: 'Public key',
     pubkeyInfo: 'Your public key is your identity. You can share it freely.',
     pubkeyNpub: 'npub (to share)',

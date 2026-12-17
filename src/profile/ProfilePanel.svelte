@@ -54,7 +54,12 @@
   let copyFailed = false;
   let importInput = '';
 
+  /** The block with the keys starts folded. */
+  let keysOpen = false;
+
   $: if (reloadRequired) {
+    // The reload notice must not stay hidden in the folded block.
+    keysOpen = true;
     importInput = '';
     nsec = '';
   }
@@ -156,7 +161,15 @@
     </section>
 
     <section class="block">
-      <h3 class="subheading first">{strings.profile.pubkeyHeading}</h3>
+      <button class="fold" type="button" aria-expanded={keysOpen} on:click={() => (keysOpen = !keysOpen)}>
+        {strings.profile.keysHeading}
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d={keysOpen ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'} />
+        </svg>
+      </button>
+
+      {#if keysOpen}
+      <h3 class="subheading">{strings.profile.pubkeyHeading}</h3>
       <p class="warning">{strings.profile.pubkeyInfo}</p>
 
       {#if ownPubkey && npub}
@@ -187,14 +200,14 @@
         <input class="input mono" type="text" readonly value={nsec} aria-label={strings.profile.keyHeading} on:click={(e) => e.currentTarget.select()} />
         <div class="row">
           <button class="button" on:click={copyKey}>{copied ? strings.profile.keyCopied : strings.profile.keyCopy}</button>
-          <button class="button ghost" on:click={hideKey}>{strings.profile.keyHide}</button>
+          <button class="button" on:click={hideKey}>{strings.profile.keyHide}</button>
         </div>
         {#if copyFailed}
           <p class="error">{strings.profile.keyCopyFailed}</p>
         {/if}
       {:else}
         <div class="row">
-          <button class="button ghost" on:click={showKey}>{strings.profile.keyShow}</button>
+          <button class="button" on:click={showKey}>{strings.profile.keyShow}</button>
         </div>
       {/if}
 
@@ -228,6 +241,7 @@
           <p>{strings.profile.reloadNotice}</p>
           <button class="button primary" on:click={() => dispatch('reload')}>{strings.profile.reload}</button>
         </div>
+      {/if}
       {/if}
     </section>
   </div>
@@ -272,24 +286,45 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 0 1.2rem 1.2rem;
+    padding: 14px;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
 
-  /* The three sections are told apart by a line, not by separate cards. */
+  /* Each section is a rounded block, as in the LIVE cards. */
+  .block {
+    padding: 12px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+
   .block + .block {
-    margin-top: 1.4rem;
-    border-top: 1px solid rgba(255, 255, 255, 0.25);
+    margin-top: 10px;
   }
 
   .subheading {
-    margin: 1.6rem 0 0.4rem;
-    font-size: 0.95em;
+    margin: 18px 0 8px;
+    font-size: 15px;
   }
 
   .subheading.first {
-    margin-top: 1.2rem;
+    margin-top: 0;
+  }
+
+  .fold {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 32px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: #fff;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
   }
 
   .label {
@@ -316,10 +351,10 @@
   .input {
     box-sizing: border-box;
     width: 100%;
-    padding: 0.5rem 0.65rem;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
+    padding: 10px 14px;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid transparent;
+    border-radius: 16px;
     color: #fff;
   }
 
@@ -330,38 +365,37 @@
 
   .row {
     display: flex;
-    gap: 0.6rem;
-    margin-top: 0.6rem;
+    gap: 8px;
+    margin-top: 8px;
   }
 
   .button {
-    padding: 0.45rem 1rem;
-    border-radius: 8px;
+    flex: 1;
+    min-height: 44px;
+    padding: 0 1rem;
+    border-radius: 16px;
     border: none;
-    background: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.1);
     color: #fff;
     font: inherit;
-    font-size: 0.85rem;
+    font-size: 15px;
     font-weight: 600;
     cursor: pointer;
   }
+
   .button:hover,
   .button:focus-visible {
-    background: rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.18);
   }
+
   .button:disabled {
     opacity: 0.4;
     pointer-events: none;
   }
 
-  .button.ghost {
-    background: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.25);
-  }
-
   .button.primary {
-    background: linear-gradient(135deg, #335bf4, #2ae9c9);
-    color: #04121a;
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
+    color: #06080c;
   }
 
   .items {
@@ -375,22 +409,23 @@
     flex-direction: column;
     gap: 0.15rem;
     width: 100%;
-    padding: 0.5rem 0.65rem;
+    padding: 10px 14px;
     text-align: left;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.1);
+    border: none;
+    border-radius: 16px;
     color: #fff;
     font: inherit;
     cursor: pointer;
   }
+
   .item:hover,
   .item:focus-visible {
     background: rgba(255, 255, 255, 0.12);
   }
 
   .item-title {
-    font-size: 0.85rem;
+    font-size: 15px;
     font-weight: 600;
     overflow-wrap: anywhere;
   }
@@ -407,7 +442,7 @@
   }
 
   .reload {
-    margin-top: 1.4rem;
+    margin-top: 12px;
     padding: 0.8rem 1rem;
     border-radius: 10px;
     background: rgba(42, 233, 201, 0.12);
