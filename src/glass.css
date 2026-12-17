@@ -5,7 +5,7 @@
  */
 :root {
   /* Base surface: panels, modals, overlays, tooltips, status pill */
-  --glass-bg: rgba(14, 18, 25, 0.85);
+  --glass-bg: rgba(14, 18, 25, 0.50);
   --glass-blur: blur(10px);
   --glass-border: 1px solid rgba(255, 255, 255, 0.3);
   --glass-radius: 16px;
