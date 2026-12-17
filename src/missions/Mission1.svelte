@@ -1,14 +1,15 @@
 <script lang="ts">
   import { onMount, createEventDispatcher } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
+  import Marketing from '../shared/Marketing.svelte';
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION1_STEPS } from '../onboarding/missionSteps';
   import { getNow } from '../orchestrator/TimeSync';
 
   const dispatch = createEventDispatcher();
 
-  const shareText =
-    "I keep 100% of what I earn. Do you? #cloudatlasos #keep100 #antimiddlemen https://zerodollar.app";
+  const shareText = 'I keep 100% of what I earn. Do you? #cloudatlasos #keep100 #antimiddlemen';
+  const shareUrl = 'https://cloudatlasos.org';
 
   const STORAGE_KEY = 'cloud-atlas-mission1';
   const DAY = 24 * 60 * 60 * 1000;
@@ -28,21 +29,6 @@
 
   /** A day has passed since the last share, as of the last tick. */
   let cooldownOver = false;
-  let copied = false;
-  let pageUrl = '';
-
-  const encoded = encodeURIComponent(shareText);
-
-  $: shareLinks = [
-    { name: 'X', href: `https://twitter.com/intent/tweet?text=${encoded}` },
-    { name: 'Facebook', href: `https://www.facebook.com/sharer/sharer.php?quote=${encoded}&u=${pageUrl}` },
-    { name: 'LinkedIn', href: `https://www.linkedin.com/sharing/share-offsite/?url=${pageUrl}` },
-    { name: 'Reddit', href: `https://reddit.com/submit?title=${encoded}&url=${pageUrl}` },
-    { name: 'Weibo', href: `https://service.weibo.com/share/share.php?url=${pageUrl}&title=${encoded}` },
-    { name: 'QQ', href: `https://connect.qq.com/widget/shareqq/index.html?url=${pageUrl}&title=${encoded}&summary=${encoded}` },
-    { name: 'Line', href: `https://social-plugins.line.me/lineit/share?url=${pageUrl}` },
-    { name: 'VK', href: `https://vk.com/share.php?url=${pageUrl}&title=${encoded}&comment=${encoded}` },
-  ];
 
   // Without a validated time the cooldown cannot be judged: it counts as running, so no star is given.
   $: countdownActive = stars > 0 && stars < 3 && !cooldownOver;
@@ -64,8 +50,6 @@
   })();
 
   onMount(() => {
-    pageUrl = encodeURIComponent(window.location.href);
-
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
 
@@ -179,27 +163,6 @@
     }
   }
 
-  function handleShareClick() {
-    earnStar();
-  }
-
-  async function copyToClipboard() {
-    if (stars >= 3) return;
-
-    try {
-      await navigator.clipboard.writeText(shareText);
-
-      copied = true;
-      earnStar();
-
-      setTimeout(() => {
-        copied = false;
-      }, 2000);
-    } catch {
-      copied = false;
-    }
-  }
-
   // Own chrome now (see .modal-panel below and the template) — previously
   // HexMenu mounted this inside its own shared .mission-modal-content
   // with its own ModalHeader. Same pattern as SwarmGovernance.svelte and
@@ -217,7 +180,7 @@
 
       <h3>{missionTitleSub}</h3>
 
-      <p class="mission-share-label">SHARE THIS ON 3 DIFFERENT DAYS</p>
+      <p class="mission-share-label">SHARE ON 3 DAYS<br>UNLOCK MISSION 2</p>
 
       <div class="mission-card">
         <div class="mission-stars" data-onboarding="m1-stars">
@@ -229,51 +192,37 @@
         <p class="mission-stats">{missionStatsText}</p>
 
         <p class="mission-card-quote animated-gradient" data-onboarding="m1-message">
-          {shareText}
+          {shareText} {shareUrl}
         </p>
 
-        <div class="mission-card-actions" data-onboarding="m1-share">
-          {#each shareLinks as { name, href }}
-            <a
-              class="share-btn"
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-disabled={stars >= 3}
-              on:click={handleShareClick}
-            >
-              {name}
-            </a>
-          {/each}
-
-          <button
-            type="button"
-            class="share-btn"
-            on:click={copyToClipboard}
-            disabled={stars >= 3}
-          >
-            {copied ? 'Copied!' : 'Copy Text'}
-          </button>
+        <div data-onboarding="m1-share">
+          <Marketing embedded text={shareText} url={shareUrl} on:share={earnStar} />
         </div>
       </div>
 
       <div class="mission-bottom">
-        <p class="animated-gradient">
-          <span class="mission-bottom-heading">What to do?</span>
-          Share Cloud Atlas OS on your social networks right now. We've cloned every major gig platform — rides, delivery, freelance, social — with zero commission
-          and zero fees.<br>
-          <span class="mission-bottom-heading">Free Forever</span>
-        </p>
+        <div class="mission-box">
+          <p class="animated-gradient">
+            <span class="mission-bottom-heading">What to do?</span>
+            Share Cloud Atlas OS on your social networks right now. We've cloned every major gig platform — rides, delivery, freelance, helpouts, meetups, volunteering — with zero commission
+            and zero fees.<br>
+            <span class="mission-bottom-heading">Free Forever</span>
+          </p>
+        </div>
 
-        <p class="animated-gradient">
-          <span class="mission-bottom-heading">What is the goal?</span>
-          Every person who joins is a potential customer, passenger, or client, and none of them owe a cut to anyone but you.
-        </p>
+        <div class="mission-box">
+          <p class="animated-gradient">
+            <span class="mission-bottom-heading">What is the goal?</span>
+            Every person who joins could be your next customer, passenger, colleague, helping hand or friend. And nobody takes a cut. Ever.
+          </p>
+        </div>
 
-        <p class="animated-gradient">
-          <span class="mission-bottom-heading">How do we see we won?</span>
-          The Revolution Will Not Be Televised <span class="mission-emoji">😂✊</span> We're having a global live user count coming soon. Watch the number grow as a direct signal of your impact.
-        </p>
+        <div class="mission-box">
+          <p class="animated-gradient">
+            <span class="mission-bottom-heading">How do we see we won?</span>
+            The Revolution Will Not Be Televised <span class="mission-emoji">😂✊</span> A global live user count is coming soon. Watch it grow. That's your impact.
+          </p>
+        </div>
       </div>
 
     </div>
@@ -321,6 +270,7 @@
 
   h3 {
     margin: 0;
+    text-align: center;
   }
 
   .mission-card {
@@ -329,14 +279,14 @@
     -webkit-backdrop-filter: var(--glass-blur);
     border-radius: 12px;
     border: 1px solid #ffd700;
-    padding: 28px 24px;
+    padding: 20px 12px;
     font-size: 15px;
     line-height: 1.5;
     margin: 0;
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
-    width: max-content;
+    width: 100%;
     max-width: 100%;
     box-sizing: border-box;
   }
@@ -354,49 +304,8 @@
     text-align: center;
   }
 
-  .mission-card-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    justify-content: center;
-  }
-
-  .share-btn {
-    background: color-mix(in srgb, #23a6d5 20%, transparent);
-    border: 1px solid color-mix(in srgb, #23a6d5 45%, transparent);
-    color: #23a6d5;
-    padding: 3px 10px;
-    border-radius: 20px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.15s;
-    white-space: nowrap;
-    flex-shrink: 0;
-    font-family: inherit;
-    text-decoration: none;
-  }
-
-  .share-btn:focus {
-    outline: none;
-  }
-
-  .share-btn:focus-visible {
-    outline: 2px solid color-mix(in srgb, #23a6d5 60%, transparent);
-    outline-offset: 2px;
-    border-color: color-mix(in srgb, #23a6d5 60%, transparent);
-  }
-
-  .share-btn:hover {
-    background: color-mix(in srgb, #23a6d5 30%, transparent);
-  }
-
-  .share-btn[aria-disabled="true"] {
-    opacity: 0.45;
-    pointer-events: none;
-  }
-
   .mission-share-label {
+    text-align: center;
     color: #ffd700;
     font-weight: 800;
     font-size: clamp(1.3rem, 4.5vmin, 2rem);
@@ -430,8 +339,15 @@
     margin: 0;
   }
 
-  .mission-bottom p {
-    margin: 0.35rem 0;
+  .mission-box {
+    margin-top: 10px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .mission-box p {
+    margin: 0;
   }
 
   .mission-bottom-heading {

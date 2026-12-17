@@ -1,11 +1,13 @@
 <script lang="ts">
   // shared/Marketing.svelte
   // -----------------------------------------------------------------------
-  // A small, self-contained modal: shows a shareable link for one specific
-  // replaceable resource. Takes only the plain values the link is built from — no
-  // Nostr, no Store access, no knowledge of LIVE/LISTING or EntityRecord.
-  // Opened locally by cesium/EntityDetails.svelte (its owner-only Marketing
-  // button); this component doesn't know or care who opened it or why.
+  // The share buttons of the app: one link per network plus "Copy to Share".
+  // Takes only plain values — no Nostr, no Store access, no knowledge of
+  // LIVE/LISTING or EntityRecord — and doesn't know who opened it or why.
+  // Two ways of showing it:
+  //   - as its own window for one post (cesium/EntityDetails.svelte)
+  //   - embedded, buttons only, inside another panel (missions/Mission1.svelte)
+  // Every share is reported with a "share" event.
   //
   // Link shape: <origin>/<domain>/<author-pubkey-hex>/<dTag> — nothing else goes into it,
   // deliberately (no model, action, title, or payload data).
@@ -13,11 +15,17 @@
   import { createEventDispatcher } from 'svelte';
   import ModalHeader from './ModalHeader.svelte';
 
-  export let domain: string;
-  export let author: string;
-  export let dTag: string;
+  export let domain = '';
+  export let author = '';
+  export let dTag = '';
   /** Window title and button label alike: "Marketing" for the owner, "Share" for everyone else. */
-  export let title: string;
+  export let title = '';
+  /** Buttons only: no window, no lead line, no link row. */
+  export let embedded = false;
+  /** The message that goes out in front of the link. */
+  export let text = 'Check this out on Cloud Atlas OS:';
+  /** The address to share; by default the post's own link. */
+  export let url = '';
 
   const dispatch = createEventDispatcher();
 
@@ -26,12 +34,11 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') close();
+    if (!embedded && e.key === 'Escape') close();
   }
 
-  const shareUrl = `${window.location.origin}/${domain}/${author}/${dTag}`;
-  const shareText = 'Check this out on Cloud Atlas OS:';
-  const encodedText = encodeURIComponent(shareText);
+  const shareUrl = url || `${window.location.origin}/${domain}/${author}/${dTag}`;
+  const encodedText = encodeURIComponent(text);
   const encodedUrl = encodeURIComponent(shareUrl);
 
   const shareLinks = [
@@ -43,42 +50,67 @@
     { name: 'Reddit', href: `https://reddit.com/submit?title=${encodedText}&url=${encodedUrl}` },
     { name: 'Weibo', href: `https://service.weibo.com/share/share.php?url=${encodedUrl}&title=${encodedText}` },
     { name: 'QQ', href: `https://connect.qq.com/widget/shareqq/index.html?url=${encodedUrl}&title=${encodedText}&summary=${encodedText}` },
-    { name: 'Line', href: `https://social-plugins.line.me/lineit/share?url=${encodedUrl}` },
+    { name: 'Line', href: `https://social-plugins.line.me/lineit/share?url=${encodedUrl}&text=${encodedText}` },
     { name: 'VK', href: `https://vk.com/share.php?url=${encodedUrl}&title=${encodedText}&comment=${encodedText}` },
   ];
 
-  let copied = false;
+  let linkCopied = false;
+  let textCopied = false;
+
+  async function copy(value: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      copied = true;
-      setTimeout(() => (copied = false), 2000);
-    } catch {
-      copied = false;
-    }
+    if (!(await copy(shareUrl))) return;
+    linkCopied = true;
+    setTimeout(() => (linkCopied = false), 2000);
+  }
+
+  /** For the networks that take no text: the whole message, to paste by hand. */
+  async function copyToShare() {
+    if (!(await copy(`${text} ${shareUrl}`))) return;
+    textCopied = true;
+    dispatch('share');
+    setTimeout(() => (textCopied = false), 2000);
   }
 </script>
 
 <svelte:window on:keydown={onKeydown} />
 
-<div class="backdrop" on:click={close} />
-<div class="modal-panel" role="dialog" aria-modal="true">
-  <ModalHeader {title} onClose={close} />
+{#if !embedded}
+  <div class="backdrop" on:click={close} />
+{/if}
+<div class:modal-panel={!embedded} role={embedded ? undefined : 'dialog'} aria-modal={embedded ? undefined : true}>
+  {#if !embedded}
+    <ModalHeader {title} onClose={close} />
+  {/if}
 
-  <div class="scroll">
-    <p class="lead">Share this listing with a direct link:</p>
+  <div class:scroll={!embedded}>
+    {#if !embedded}
+      <p class="lead">Share this listing with a direct link:</p>
 
-    <div class="link-row">
-      <input class="link-input" type="text" readonly value={shareUrl} on:click={(e) => e.currentTarget.select()} />
-      <button class="copy-btn" on:click={copyLink}>{copied ? 'Copied!' : 'Copy'}</button>
-    </div>
+      <div class="link-row">
+        <input class="link-input" type="text" readonly value={shareUrl} on:click={(e) => e.currentTarget.select()} />
+        <button class="copy-btn" on:click={copyLink}>{linkCopied ? 'Copied!' : 'Copy'}</button>
+      </div>
+    {/if}
 
     <div class="share-row">
       {#each shareLinks as { name, href }}
-        <a class="share-btn" {href} target="_blank" rel="noopener noreferrer">{name}</a>
+        <a class="share-btn" {href} target="_blank" rel="noopener noreferrer" on:click={() => dispatch('share')}>{name}</a>
       {/each}
+      <button type="button" class="share-btn text-btn" on:click={copyToShare}>
+        {textCopied ? 'Copied!' : 'Copy to Share'}
+      </button>
     </div>
+
+    <p class="hint">LinkedIn and Facebook only receive the link. Use Copy to Share instead.</p>
   </div>
 </div>
 
@@ -157,9 +189,17 @@
     gap: 8px;
   }
 
-  /* One left over takes the whole row. */
-  .share-row > :last-child:nth-child(3n + 1) {
-    grid-column: 1 / -1;
+  .text-btn {
+    grid-column: span 2;
+    border: none;
+    font-family: inherit;
+  }
+
+  .hint {
+    margin: 10px 0 0;
+    font-size: 12px;
+    text-align: center;
+    color: #dcdcdc;
   }
 
   .share-btn {
