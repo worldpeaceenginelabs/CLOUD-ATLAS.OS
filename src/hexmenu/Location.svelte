@@ -311,14 +311,14 @@
   }
 
   .chosen {
-    margin: 0 0 12px;
+    margin: 0 0 10px;
   }
 
   /* The main button has a row of its own, the others share the next one. */
   .actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px;
   }
 
   .actions button {
@@ -337,27 +337,28 @@
     cursor: pointer;
   }
 
-  .primary {
-    border: 1.5px solid;
-    border-image: linear-gradient(90deg, #335bf4, #2ae9c9) 1;
-    background: #111;
-    color: #fff;
+  .primary,
+  .secondary {
+    min-height: 44px;
+    border: none;
+    border-radius: 16px;
   }
 
-  .primary:hover {
-    background: rgba(51, 91, 244, 0.38);
+  .primary {
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
+    color: #06080c;
+    font-size: 16px;
   }
+
+  .primary:hover { filter: brightness(1.08); }
 
   .secondary {
-    background: #111;
-    border: 1px solid #333;
-    color: #aaa;
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    font-size: 15px;
   }
 
-  .secondary:hover {
-    color: #fff;
-    border-color: #666;
-  }
+  .secondary:hover { background: rgba(255, 255, 255, 0.16); }
 
   .error {
     color: #e05252;

@@ -27,9 +27,8 @@
       <div class="options">
         {#each options as opt}
           <button
-            class="option"
+            class="option choice"
             class:selected={selected.includes(opt.id)}
-            class:disabled={!available.includes(opt.id)}
             disabled={!available.includes(opt.id)}
             on:click={() => pick(opt.id)}
           >
@@ -71,7 +70,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 18px 24px 24px;
+    padding: 14px;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -86,31 +85,10 @@
   .options {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
 
   .option {
-    border: 1.5px solid;
-    border-image: linear-gradient(90deg, #335bf4, #2ae9c9) 1;
-    background: #111;
-    color: #fff;
-    border-radius: 10px;
-    padding: 12px;
-    font-size: 0.95em;
-    font-weight: 600;
-    letter-spacing: 0.5px;
-    cursor: pointer;
-    transition: opacity 0.2s, background 0.2s;
-  }
-  .option.selected {
-    background: rgba(51, 91, 244, 0.38);
-    border-image: none;
-    border-color: #8fb0ff;
-  }
-  .option.disabled {
-    opacity: 0.22;
-    cursor: default;
-    border-image: none;
-    border-color: #444;
+    padding: 8px 12px;
   }
 </style>

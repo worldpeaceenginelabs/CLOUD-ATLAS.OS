@@ -450,3 +450,30 @@ textarea,
 select {
   font-size: 16px;
 }
+
+/* A button that is one of several choices, in the style of the LIVE cards
+   (Details, Anypay). The chosen one carries the gradient. */
+.choice {
+  min-height: 44px;
+  border: none;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.choice.selected {
+  background: linear-gradient(90deg, #335bf4, #2ae9c9);
+  color: #06080c;
+}
+
+.choice.unavailable {
+  opacity: 0.35;
+}
+
+.choice:disabled {
+  opacity: 0.25;
+  cursor: default;
+}

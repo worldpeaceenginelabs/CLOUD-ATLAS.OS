@@ -87,7 +87,7 @@
           <div class="mode-row">
             {#each interactionOptions as m}
               <button
-                class="mode-opt"
+                class="mode-opt choice"
                 class:selected={values.interactionMode === m.id}
                 on:click={() => set('interactionMode', m.id)}
               >{m.label}</button>
@@ -111,7 +111,7 @@
           <div class="options">
             {#each schema.category.options as opt}
               <button
-                class="option"
+                class="option choice"
                 class:unavailable={opt.unavailable}
                 aria-disabled={opt.unavailable ? 'true' : undefined}
                 class:selected={!opt.unavailable && (schema.category.multi
@@ -133,7 +133,7 @@
           <span class="field-label">Vehicle *</span>
           <div class="mode-row">
             {#each schema.vehicle.options as opt}
-              <button class="mode-opt" class:selected={values.vehicle === opt.id} on:click={() => set('vehicle', opt.id)}>{opt.name}</button>
+              <button class="mode-opt choice" class:selected={values.vehicle === opt.id} on:click={() => set('vehicle', opt.id)}>{opt.name}</button>
             {/each}
           </div>
           {#if schema.vehicle.remember}
@@ -184,7 +184,7 @@
               <option value={zone}>{zone}</option>
             {/each}
           </select>
-          <button class="option" type="button" disabled={!values.date} on:click={showTimes}>Show this time in UTC and in your time</button>
+          <button class="option choice" type="button" disabled={!values.date} on:click={showTimes}>Show this time in UTC and in your time</button>
           {#if timeModalValue}
             <TimeModal value={timeModalValue} on:close={() => (timeModalValue = null)} />
           {/if}
@@ -250,7 +250,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior: contain;
-    padding: 18px 24px 24px;
+    padding: 12px 14px 14px;
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
@@ -266,7 +266,7 @@
 
 
   .hint {
-    margin: 0 0 18px;
+    margin: 0 0 8px;
     color: #888;
     font-size: 0.78em;
     text-align: center;
@@ -274,44 +274,27 @@
 
   .mode-row {
     display: flex;
-    gap: 6px;
-    margin-bottom: 18px;
+    gap: 8px;
+    margin-bottom: 12px;
   }
   .mode-opt {
     flex: 1;
-    border: 1.5px solid #333;
-    background: #111;
-    color: #aaa;
-    border-radius: 8px;
     padding: 8px 4px;
-    font-size: 0.78em;
-    font-weight: 600;
-    cursor: pointer;
   }
-  .mode-opt.selected {
-    background: rgba(51, 91, 244, 0.38);
-    border-color: #8fb0ff;
-    color: #fff;
-  }
-
-  .field-label {
-    display: block;
-    margin: 14px 0 6px;
-    color: #ccc;
-    font-size: 0.8em;
-    font-weight: 600;
-  }
+  .field-label { display: block; margin: 10px 0 6px; color: #ccc; font-size: 0.8em; font-weight: 600; }
 
   .text-input, .textarea {
     width: 100%;
     box-sizing: border-box;
-    background: #0d0d0d;
-    border: 1px solid #333;
-    border-radius: 8px;
-    padding: 10px 12px;
+    background: rgba(255, 255, 255, 0.1);
+    border: none;
+    border-radius: 16px;
+    padding: 10px 14px;
     color: #fff;
     font-family: inherit;
   }
+  /* The list of a select opens without the glass behind it. */
+  .text-input option { background: #0d0d0d; }
   .text-input::placeholder, .textarea::placeholder { color: #666; }
   .textarea { min-height: 80px; resize: vertical; }
 
@@ -324,47 +307,25 @@
   .options {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
   }
 
   .option {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
+    align-items: center;
+    justify-content: center;
     gap: 2px;
-    border: 1.5px solid;
-    border-image: linear-gradient(90deg, #335bf4, #2ae9c9) 1;
-    background: #111;
-    color: #fff;
-    border-radius: 10px;
-    padding: 10px 12px;
-    text-align: left;
-    cursor: pointer;
-    transition: background 0.2s;
+    padding: 8px 12px;
+    text-align: center;
   }
-  .option.selected {
-    background: rgba(51, 91, 244, 0.38);
-    border-image: none;
-    border-color: #8fb0ff;
-  }
-  .option.unavailable {
-    border-image: none;
-    border-color: #333;
-    opacity: 0.45;
-  }
+
   .notice {
     margin: 8px 0 0;
     color: #ffd27a;
     font-size: 0.8em;
     line-height: 1.4;
   }
-  .opt-name {
-    font-size: 0.9em;
-    font-weight: 600;
-    letter-spacing: 0.3px;
-  }
-  .opt-desc {
-    font-size: 0.74em;
-    color: #9aa4b2;
-  }
+  .opt-desc { font-size: 0.74em; font-weight: 400; color: #9aa4b2; }
+  .option.selected .opt-desc { color: #06080c; }
 </style>
