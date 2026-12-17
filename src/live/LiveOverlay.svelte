@@ -139,7 +139,7 @@
       <!-- The safety card takes the place of the ride until the shield is tapped again. -->
       <div class="safety">
         {#if view.safety.check}
-          <span class="icon"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H3v-5l2-5h14l2 5v5h-2M3 12h18M9 17h6" /><circle cx="7" cy="17" r="2" /><circle cx="17" cy="17" r="2" /></svg></span>
+          <span class="icon"><svg aria-hidden="true" width="44" height="22" viewBox="0 0 44 22" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="1" width="42" height="20" rx="4" /><text x="22" y="14.5" text-anchor="middle" textLength="34" lengthAdjust="spacingAndGlyphs" font-size="10" font-weight="700" fill="currentColor" stroke="none">X-123-Y</text></svg></span>
           <div>
             <h4>Check the vehicle</h4>
             <p>{view.safety.check}</p>
@@ -308,13 +308,14 @@
     padding: 1.1em 1.3em;
   }
 
-  /* On a phone the card takes the half that is not the map. */
+  /* On a phone the card sits at the top and grows with its content, up to 60%
+     of the screen; the rest stays map. */
   @media (max-width: 700px) {
     .live-overlay {
       top: calc(var(--modal-gap) + env(safe-area-inset-top, 0px));
       bottom: auto;
       width: var(--modal-max-width);
-      max-height: calc(50dvh - var(--modal-gap) - env(safe-area-inset-top, 0px));
+      max-height: calc(60dvh - var(--modal-gap) - env(safe-area-inset-top, 0px));
     }
   }
 
@@ -413,11 +414,12 @@
 
   .safety {
     display: grid;
-    grid-template-columns: 22px minmax(0, 1fr);
+    grid-template-columns: 44px minmax(0, 1fr);
     gap: 14px 12px;
     font-size: 13px;
     line-height: 1.4;
     color: rgba(255, 255, 255, 0.7);
+    text-align: left;
   }
 
   .safety h4 {
@@ -431,6 +433,7 @@
   }
 
   .icon {
+    justify-self: center;
     color: #2ae9c9;
   }
 
@@ -537,7 +540,7 @@
   }
 
   /* The match screen: big targets, one column of blocks with equal gaps. It
-     has to fit the half of a phone that is not the map. */
+     has to fit the upper part of a phone, above the map. */
   .matched .live-body {
     display: flex;
     flex-direction: column;

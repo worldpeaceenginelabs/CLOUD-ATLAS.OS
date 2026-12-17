@@ -21,32 +21,45 @@
 <div class="modal-panel">
   <ModalHeader title="MissionTV" onClose={close} />
 
-  <div class="scroll">
-    <main>
-      <div class="missiontv-container">
-        <div class="coming-soon">
-          <div class="icon">
-            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <rect x="2" y="7" width="20" height="15" rx="2" ry="2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-              <polyline points="17 2 12 7 7 2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
+  <div class="stage">
+    <div class="scroll">
+      <main>
+        <div class="missiontv-container">
+          <div class="coming-soon">
+            <div class="icon">
+              <svg width="64" height="64" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <rect x="2" y="7" width="20" height="15" rx="2" ry="2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <polyline points="17 2 12 7 7 2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <h1>MissionTV</h1>
+            <p class="coming-soon-text">Coming Soon</p>
+            <p class="description">
+              Stream your mission progress, earn tips, and inspire action. Transform social change into engaging entertainment where audiences don't just watch—they fund projects and contribute expertise through live video chat while you're in the field. Making impact visible, collaborative, and rewarding.<br><br>With Mission TV, we're creating a new kind of influencer — the Human 4.0 — a being evolving beyond ego and competition, striving to become the best version of themselves. We celebrate those who gain recognition not for attention, but for ascension — by doing good, inspiring others to do the same, and rising together toward their highest potential.
+            </p>
           </div>
-          <h1>MissionTV</h1>
-          <p class="coming-soon-text">Coming Soon</p>
-          <p class="description">
-            Stream your mission progress, earn tips, and inspire action. Transform social change into engaging entertainment where audiences don't just watch—they fund projects and contribute expertise through live video chat while you're in the field. Making impact visible, collaborative, and rewarding.<br><br>With Mission TV, we're creating a new kind of influencer — the Human 4.0 — a being evolving beyond ego and competition, striving to become the best version of themselves. We celebrate those who gain recognition not for attention, but for ascension — by doing good, inspiring others to do the same, and rising together toward their highest potential.
-          </p>
         </div>
-      </div>
-    </main>
+      </main>
+    </div>
   </div>
 </div>
 
 <style>
 
 
+  /* Everything below the header; the background picture fills this, not the header. */
+  .stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
   /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
   .scroll {
+    position: relative;
     flex: 1 1 auto;
     min-height: 0; /* required, otherwise a flex child cannot scroll */
     overflow-y: auto;
@@ -78,19 +91,13 @@
     text-decoration: none;
   }
 
-  /* No `position: relative` here on purpose: like Omnipedia's video, the
-     ::before background is positioned against .modal-panel (fixed), so it fills
-     the whole panel rather than only the inner container. */
   .missiontv-container {
     display: flex;
     justify-content: center;
-    align-items: center;
-    min-height: 400px;
-    padding: 40px 20px;
-    overflow: hidden;
+    padding: 0 20px 40px;
   }
 
-  .missiontv-container::before {
+  .stage::before {
     content: '';
     position: absolute;
     top: 0;
@@ -155,13 +162,6 @@
   }
 
   @media (max-width: 768px) {
-    .missiontv-container {
-    min-height: 100%;
-    padding: 40px 20px;
-    box-sizing: border-box;
-    align-items: flex-start;
-    }
-
     h1 {
       font-size: 2em;
     }
