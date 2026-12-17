@@ -211,7 +211,6 @@
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.15);
     border-radius: 8px;
-    font-size: 0.82rem;
     color: white;
     font-family: inherit;
     outline: none;

@@ -310,7 +310,6 @@
     border-radius: 8px;
     padding: 10px 12px;
     color: #fff;
-    font-size: 0.9em;
     font-family: inherit;
   }
   .text-input::placeholder, .textarea::placeholder { color: #666; }

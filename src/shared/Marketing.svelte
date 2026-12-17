@@ -130,7 +130,6 @@
     padding: 0.5em 0.7em;
     color: #fff;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.82em;
   }
 
   .copy-btn {

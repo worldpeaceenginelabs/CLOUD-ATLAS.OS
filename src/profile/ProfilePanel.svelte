@@ -321,7 +321,6 @@
     border: 1px solid rgba(255, 255, 255, 0.15);
     border-radius: 8px;
     color: #fff;
-    font-size: 0.82rem;
   }
 
   .input:focus {
