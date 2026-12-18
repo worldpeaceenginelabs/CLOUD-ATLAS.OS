@@ -52,9 +52,11 @@
   const dispatch = createEventDispatcher();
 
   const SPOT_PADDING = 1;    // px outside a hex; more would show slices of its neighbours
-  const RECT_PADDING = 6;    // ... and outside a rectangular target
-  const RECT_RADIUS = 14;    // corner radius of that highlight (button radius + padding)
+  const RECT_PADDING = 2;    // ... and outside a rectangular target
+  const RECT_FALLBACK_RADIUS = 10; // for a target without rounded corners of its own
   const CARD_MAX_W = 380;
+  const CARD_MAX_W_WIDE = 520;     // on a wide screen there is room for a roomier card
+  const WIDE_SCREEN = 900;
   const CARD_MAX_W_WELCOME = 460; // welcome cards are read, not glanced at
   const CARD_MAX_W_FULLSCREEN = 640; // prologue: wide, type-driven, no card chrome
   // .onb itself fades in over 0.35s (see CSS) — start the cascade only once
@@ -140,7 +142,13 @@
 
     const boxes = found.map((el) => {
       const b = el.getBoundingClientRect();
-      return { cx: b.left - root.left + b.width / 2, cy: b.top - root.top + b.height / 2, w: b.width, h: b.height };
+      return {
+        cx: b.left - root.left + b.width / 2,
+        cy: b.top - root.top + b.height / 2,
+        w: b.width,
+        h: b.height,
+        rad: parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, // the target's own corner radius
+      };
     });
 
     // Neighbouring highlights must not overlap: the even-odd clip would darken the overlap again.
@@ -150,8 +158,8 @@
     }));
 
     shape = isHex ? 'hex' : 'rect';
-    const lit: Spot[] = boxes.map(({ cx, cy, w, h }) => {
-      if (!isHex) return { cx, cy, w: w + 2 * RECT_PADDING, h: h + 2 * RECT_PADDING, rad: RECT_RADIUS };
+    const lit: Spot[] = boxes.map(({ cx, cy, w, h, rad }) => {
+      if (!isHex) return { cx, cy, w: w + 2 * RECT_PADDING, h: h + 2 * RECT_PADDING, rad: (rad || RECT_FALLBACK_RADIUS) + RECT_PADDING };
       // Regular hexagon: pointy-top is taller than wide (h = 2R), flat-top
       // wider than tall (w = 2R). Reading it from the box means this doesn't
       // depend on how geometry.ts's hexPath() happens to be oriented.
@@ -269,8 +277,9 @@
 
   // ─── CARD PLACEMENT ───
   // Welcome card: centered. Spotlight step: below the target if it fits,
-  // else above, else on the roomier side and only as tall as that side —
-  // its text then scrolls, so the card doesn't sit on what it points at.
+  // else above, else beside it (right, then left) if the card fits there,
+  // else on the roomier side and only as tall as that side — its text then
+  // scrolls, so the card doesn't sit on what it points at.
   // Decided from `target` (not the tween) so it never flips mid-animation;
   // the card itself animates via a CSS transition on left/top.
   let cardH = 0;
@@ -292,20 +301,31 @@
   $: if (scrollEl && step && cardH && cardW) measureCard();
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
-  $: cardW = Math.min(isFullscreen ? CARD_MAX_W_FULLSCREEN : isWelcome ? CARD_MAX_W_WELCOME : CARD_MAX_W, Math.max(0, W - 2 * EDGE));
-  $: cardLeft = clamp(target.cx - cardW / 2, EDGE, Math.max(EDGE, W - cardW - EDGE));
+  $: spotlightMaxW = W >= WIDE_SCREEN ? CARD_MAX_W_WIDE : CARD_MAX_W;
+  $: cardW = Math.min(isFullscreen ? CARD_MAX_W_FULLSCREEN : isWelcome ? CARD_MAX_W_WELCOME : spotlightMaxW, Math.max(0, W - 2 * EDGE));
+  $: spaceRight = W - EDGE - (target.cx + target.w / 2 + CARD_GAP);
+  $: spaceLeft = target.cx - target.w / 2 - CARD_GAP - EDGE;
+  $: cardLeft =
+    side === 'right' ? target.cx + target.w / 2 + CARD_GAP
+    : side === 'left' ? target.cx - target.w / 2 - CARD_GAP - cardW
+    : clamp(target.cx - cardW / 2, EDGE, Math.max(EDGE, W - cardW - EDGE));
   $: belowTop = target.cy + target.h / 2 + CARD_GAP;
   $: aboveTop = target.cy - target.h / 2 - CARD_GAP - cardH;
   $: spaceBelow = H - EDGE - belowTop;
   $: spaceAbove = target.cy - target.h / 2 - CARD_GAP - EDGE;
   $: wantedH = naturalH || cardH;
-  // Set only when neither side holds the whole card.
+  // Beside the target only when neither below nor above holds the whole card.
+  $: fitsVertically = isWelcome || wantedH <= spaceBelow || wantedH <= spaceAbove;
+  $: side = fitsVertically ? null : spaceRight >= cardW ? 'right' : spaceLeft >= cardW ? 'left' : null;
+  // Set only when no side holds the whole card.
   $: maxH =
-    isWelcome || wantedH <= spaceBelow || wantedH <= spaceAbove
-      ? 0
-      : Math.min(wantedH, Math.max(spaceBelow, spaceAbove, CARD_MIN_H));
+    fitsVertically ? 0
+    : side ? (wantedH <= H - 2 * EDGE ? 0 : H - 2 * EDGE)
+    : Math.min(wantedH, Math.max(spaceBelow, spaceAbove, CARD_MIN_H));
+  $: sideH = maxH || wantedH;
   $: cardTop =
     isWelcome ? clamp((H - cardH) / 2, EDGE, Math.max(EDGE, H - cardH - EDGE))
+    : side ? clamp(target.cy - sideH / 2, EDGE, Math.max(EDGE, H - sideH - EDGE))
     : !maxH ? (wantedH <= spaceBelow ? belowTop : aboveTop)
     : spaceBelow >= spaceAbove ? Math.min(belowTop, Math.max(EDGE, H - maxH - EDGE))
     : EDGE;
@@ -618,6 +638,7 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden; /* a transformed dot at the edge must not add a horizontal scroll */
     overscroll-behavior: contain;
   }
 
@@ -722,29 +743,19 @@
 
   .intro-line {
     margin: 0;
-    font-size: clamp(18px, 4.2vw, 26px);
-    line-height: 1.45;
     text-align: center;
     color: rgba(255, 255, 255, 0.85);
     white-space: pre-line;
-  }
-
-  @media (max-width: 480px) {
-    .intro-line {
-      font-size: 0.55em;
-    }
   }
 
   /* "There is." — the line right before the payoff — lands harder */
   .intro-line:last-of-type {
     color: #fff;
     font-weight: 700;
-    font-size: clamp(20px, 4.6vw, 28px);
   }
 
   .intro-title {
     margin: 20px 0 0;
-    font-size: clamp(34px, 8vw, 54px);
     line-height: 1.2;
     text-align: center;
     letter-spacing: 0.3px;

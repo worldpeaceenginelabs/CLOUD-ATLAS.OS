@@ -18,7 +18,7 @@
   import { LIVE_PICKUP } from './live/liveRoutePick';
   import {
     BASE_COL, BASE_ROW, BASE_R, MIN_COLS_VISIBLE, MIN_ROWS_VISIBLE,
-    hexCenter, hexPath, computeNeededBox, computeBgHexes, wrapLabel,
+    hexCenter, hexPath, computeNeededBox, computeBgHexes, wrapLabel, fitLabelFont,
   } from './hexmenu/geometry';
   import { pick, location as deviceLocation } from './cesium/api';
 
@@ -97,6 +97,9 @@
   $: ROW = BASE_ROW * scale;
   $: R   = BASE_R   * scale;
   $: FONT = Math.max(8, 11 * scale);
+  // Width of a (pointy-top) hexagon; a label line has to fit into it.
+  $: HEX_W = Math.sqrt(3) * R;
+  const MIN_LABEL_FONT = 6;
 
   // ─── BACKGROUND HEX TILES ───
   // Computed here (HexMenu owns the hex-system's scaling/layout) and
@@ -1051,15 +1054,16 @@
           {/if}
         </path>
         {#each node.label.split('\n') as line, li}
+          {@const labelFont = fitLabelFont(node.label, HEX_W, FONT, MIN_LABEL_FONT)}
           <text
             x={node.px}
-            y={node.py + (li - (node.label.split('\n').length - 1) / 2) * (FONT + 3)}
+            y={node.py + (li - (node.label.split('\n').length - 1) / 2) * (labelFont + 3)}
             text-anchor="middle"
             dominant-baseline="middle"
             fill={node.formRow
               ? (node.done ? '#eafff0' : '#ffd6d6')
               : (node.selected ? '#e4ecff' : '#fff')}
-            font-size={FONT}
+            font-size={labelFont}
             font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
             font-weight={(node.formRow ? node.done : node.selected) ? 700 : 600}
             letter-spacing="0.5"

@@ -90,6 +90,26 @@ export interface HexPoint {
     return out;
   }
   
+  // Share of the hex width a label line may fill, the average width of one
+  // uppercase glyph relative to the font size, and the letter spacing in px.
+  const LABEL_FILL = 0.88;
+  const LABEL_GLYPH_W = 0.7;
+  const LABEL_LETTER_SPACING = 0.5;
+
+  // Font size for a hex label: `font` where its longest line fits the hex,
+  // otherwise smaller so it does, but never below `minFont`. A single long
+  // word cannot be wrapped, so shrinking is the only way to keep it inside.
+  // A line made only of an emoji (the lock) is left out of the measure.
+  export function fitLabelFont(label: string, hexWidth: number, font: number, minFont: number): number {
+    const lengths = label
+      .split('\n')
+      .filter((line) => !/^\p{Extended_Pictographic}+$/u.test(line))
+      .map((line) => line.length);
+    const longest = Math.max(1, ...lengths);
+    const fitting = ((hexWidth * LABEL_FILL) / longest - LABEL_LETTER_SPACING) / LABEL_GLYPH_W;
+    return Math.max(minFont, Math.min(font, fitting));
+  }
+
   // Greedy word-wrap for hex labels — model names come straight from the
   // domain/model table (variable length), so they need to wrap
   // themselves instead of being hand-wrapped.
