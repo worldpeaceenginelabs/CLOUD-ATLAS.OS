@@ -125,6 +125,16 @@
 
   type Box = { left: number; top: number; right: number; bottom: number };
 
+  // Left edge of the card in landscape: just right of the BBQ hex (always on screen) plus
+  // half a hex, i.e. the right edge of the widest row of hexes. Every step starts its card
+  // there, so the card does not jump sideways. Scales with the hex size.
+  let railX = 0;
+  function measureRail() {
+    const bbq = findNode('bbq')?.getBoundingClientRect();
+    if (!bbq) return;
+    railX = bbq.right - rootEl.getBoundingClientRect().left + bbq.width / 2 + CARD_GAP;
+  }
+
   /** The spots for one view and the box around them; null if there is nothing to point at. */
   function measure(view: TourView): { spots: Spot[]; box: Box } | null {
     const root = rootEl.getBoundingClientRect();
@@ -210,6 +220,7 @@
       measured.push(measure(view));
     }
     if (views.length > 1 && !(await open(views[0]))) return;
+    measureRail();
 
     // Welcome card: no target. The spotlight collapses to a zero-size point
     // in the screen center (the hole closes, the ring disappears), and the
@@ -302,7 +313,10 @@
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
   $: spotlightMaxW = W >= WIDE_SCREEN ? CARD_MAX_W_WIDE : CARD_MAX_W;
-  $: spaceRight = W - EDGE - (target.cx + target.w / 2 + CARD_GAP);
+  // Where a card beside the target starts: at the rail in landscape, unless the target
+  // itself lies beyond it (MissionTV); right next to the target otherwise.
+  $: startRight = W > H && target.cx - target.w / 2 < railX ? railX : target.cx + target.w / 2 + CARD_GAP;
+  $: spaceRight = W - EDGE - startRight;
   // Landscape: the card sits right of the highlights as long as at least the narrow
   // width is free there, and shrinks with the free space (no jumps while resizing).
   $: fitsRight = !isWelcome && W > H && spaceRight >= CARD_MAX_W;
@@ -312,7 +326,7 @@
   );
   $: spaceLeft = target.cx - target.w / 2 - CARD_GAP - EDGE;
   $: cardLeft =
-    side === 'right' ? target.cx + target.w / 2 + CARD_GAP
+    side === 'right' ? startRight
     : side === 'left' ? target.cx - target.w / 2 - CARD_GAP - cardW
     : clamp(target.cx - cardW / 2, EDGE, Math.max(EDGE, W - cardW - EDGE));
   $: belowTop = target.cy + target.h / 2 + CARD_GAP;
