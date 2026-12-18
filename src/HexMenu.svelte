@@ -263,26 +263,23 @@
   }
 
   // ─── OPERATOR AGREEMENT ───
-  // The first-ever click on a gated hex (LIVE, OFFER) opens
+  // The first-ever click on a gated hex (LIVE, LISTINGS) opens
   // OperatorAgreement instead of doing what the click would normally do.
-  // Which hexes are gated is data, not a literal here: a MODES or ACTIONS
-  // entry in domains.ts carries `requiresOperatorAgreement: true`, same
+  // Which hexes are gated is data, not a literal here: a MODES entry in
+  // domains.ts carries `requiresOperatorAgreement: true`, same
   // "domains.ts owns the ids, HexMenu only asks a flag" split as
   // noop/genericFlow. Accepting persists one boolean (same pattern as
   // MISSIONS_UNLOCK_KEY — no store) and replays the click that triggered
   // it; closing without accepting leaves everything untouched, so the
-  // next click on a gated hex asks again. Every other hex (SEARCH,
-  // missions, ...) never reaches this check.
+  // next click on a gated hex asks again. Every other hex (OFFER,
+  // SEARCH, missions, ...) never reaches this check.
   const OPERATOR_ACCEPT_KEY = 'cloud-atlas-operator-accepted';
   let operatorAccepted = false;
   let operatorAgreementOpen = false;
   let pendingGatedId: string | null = null;
 
   function requiresOperatorAgreement(id) {
-    if (MODES.some(m => m.id === id && m.requiresOperatorAgreement)) return true;
-    // Action ids only mean "action" while the generic flow is active —
-    // mirrors go()'s own isGenericFlow branch.
-    return isGenericFlow && ACTIONS.some(a => a.id === id && a.requiresOperatorAgreement);
+    return MODES.some(m => m.id === id && m.requiresOperatorAgreement);
   }
 
   function closeOperatorAgreement() {
@@ -404,7 +401,7 @@
 
     // Same scoping for an open OperatorAgreement: any new HexMenu
     // interaction dismisses it (and drops the held-back click). A gated
-    // click below simply reopens it, so re-clicking LIVE/OFFER is exactly
+    // click below simply reopens it, so re-clicking LIVE/LISTINGS is exactly
     // how a person who closed it without accepting gets asked again.
     if (operatorAgreementOpen) closeOperatorAgreement();
 

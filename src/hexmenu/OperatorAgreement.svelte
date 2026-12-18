@@ -2,7 +2,7 @@
   // hexmenu/OperatorAgreement.svelte
   // -----------------------------------------------------------------------
   // One-time operator agreement, shown the first time the person clicks a
-  // gated hex (LIVE / OFFER). Owns its own chrome (.modal-panel + ModalHeader),
+  // gated hex (LIVE / LISTINGS). Owns its own chrome (.modal-panel + ModalHeader),
   // same pattern Omnipedia.svelte, SwarmGovernance.svelte and
   // Mission1.svelte each use independently — HexMenu just decides whether
   // to mount it and reacts to its events:
@@ -37,18 +37,25 @@
 
         <div class="content">
           <p>You are stepping into full ownership of your digital presence. Cloud Atlas OS has no central operator — you are the operator. That means real freedom, and real responsibility.</p>
+          <p>Cloud Atlas OS is open-source software that runs on your own device. There is no company that runs it, no account and no customer relationship behind it. cloudatlasos.org is one copy of the software, offered as a convenience and as a safe place to get the original code. The same software can be run by anyone, from anywhere, independent of its author. It can keep running even if its author is gone.</p>
           <p>You agree to:</p>
           <ul>
             <li>Operate your instance in compliance with the laws of every country in which you use Cloud Atlas OS — including its tools, missions, matching, and listings.</li>
             <li>Accept full personal liability for your actions and any content you publish.</li>
             <li>Act with the awareness that freedom without accountability is not freedom — it's chaos.</li>
+            <li>Be old enough to enter this agreement under the laws where you live.</li>
           </ul>
           <p>You understand that:</p>
           <ul>
-            <li>Cloud Atlas OS is provided "as is," without warranties of any kind. It exercises no centralized control over your activity or content.</li>
-            <li>Cloud Atlas OS does not track, monitor, or analyze what you do. Your privacy is structurally protected by design.</li>
-            <li><strong>You are not invisible. Internet infrastructure — including your own ISP — remains subject to lawful authority. Unlawful activity can and will be traceable.</strong></li>
+            <li>Cloud Atlas OS is a matching tool, nothing more. Its authors are users like everyone else: no administrator, no servers that handle your data, no special access. They cannot see you, your data or what you do, and have no control over what people do with it.</li>
+            <li>Cloud Atlas OS is provided "as is," without warranties of any kind. The authors and contributors are not liable for what you or others do with it.</li>
+            <li><strong>You are not invisible.</strong> Your exact position and vehicle details are encrypted and readable only by the person you are matched with. Requests, offers and listings are public. Services you connect to, such as relays, map providers and the host of the app, can see your connection. Internet infrastructure, including your own ISP, remains subject to lawful authority. Unlawful activity can and will be traceable.</li>
           </ul>
+          <div class="scope">
+            <p><strong>LIVE.</strong> Cloud Atlas OS helps two people find each other for a ride or delivery they agree on between themselves. It ends when the handover is confirmed. Price, safety, vehicle, licences, insurance and taxes are agreed and carried by the two of you.</p>
+            <p><strong>LISTINGS.</strong> Listings are published by people, not by Cloud Atlas OS. It does not check, rate or guarantee any listing and is not a party to what follows. Price, quality, legality, delivery and payment are agreed and carried by the people involved.</p>
+            <p>In both cases, Cloud Atlas OS does not set prices, handle payments, assign or employ anyone, or take part in the service.</p>
+          </div>
           <p class="accent">In short: Same rules as any device you own. Decentralized does not mean lawless.<br>With great power, comes great responsibility.</p>
         </div>
 
@@ -136,6 +143,23 @@
 
   .textbox li {
     margin-bottom: 4px;
+  }
+
+  /* LIVE and LISTINGS together in one framed box. */
+  .scope {
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+  }
+
+  .textbox .scope p {
+    margin: 0 0 10px;
+  }
+
+  .textbox .scope p:last-child {
+    margin: 0;
   }
 
   .accent {
