@@ -124,7 +124,7 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
     title: 'FREE YOUR WORLD',
     quote: WORLD_QUOTE,
     text:
-      'Swarm Governance. Flip the script on any bad news!\n' +
+      'Swarm Governance. Flip the script on any bad news! ' +
       'Take any flood, fire, drought, blackout, eviction, protest, injustice, crisis, or failure — or any everyday issue, whether local or global — and turn it into a public brainstorming.\n\n' +
       'Then you organize people around it: a petition, funding, ' +
       'or just enough people, same place, same time, with the right tools. From your street to the entire planet.\n\n' +

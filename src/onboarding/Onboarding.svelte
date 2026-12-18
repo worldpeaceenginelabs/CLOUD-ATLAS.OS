@@ -314,8 +314,12 @@
   $: spaceBelow = H - EDGE - belowTop;
   $: spaceAbove = target.cy - target.h / 2 - CARD_GAP - EDGE;
   $: wantedH = naturalH || cardH;
-  // Beside the target only when neither below nor above holds the whole card.
-  $: fitsVertically = isWelcome || wantedH <= spaceBelow || wantedH <= spaceAbove;
+  // Desktop landscape: the card always sits right of the highlights when there is room,
+  // so the highlighted hexes stay visible. Elsewhere (phones, targets in the right
+  // half) it goes below or above, and beside the target only when neither holds it.
+  $: desktop = W >= WIDE_SCREEN && W > H;
+  $: fitsRight = desktop && spaceRight >= cardW;
+  $: fitsVertically = isWelcome || (!fitsRight && (wantedH <= spaceBelow || wantedH <= spaceAbove));
   $: side = fitsVertically ? null : spaceRight >= cardW ? 'right' : spaceLeft >= cardW ? 'left' : null;
   // Set only when no side holds the whole card.
   $: maxH =
