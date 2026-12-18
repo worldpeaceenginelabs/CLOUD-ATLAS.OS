@@ -731,6 +731,8 @@
   p.quote {
     color: #fff;
     font-style: italic;
+    font-weight: 700;
+    font-size: 1.2em;
   }
 
   /* "\n\n" in steps.ts = paragraph break, spaced tighter than a blank line */
