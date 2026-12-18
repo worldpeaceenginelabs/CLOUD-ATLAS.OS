@@ -207,6 +207,8 @@ function configureImagery(viewer: Cesium.Viewer): void {
   const osmLayer = layers.addImageryProvider(
     new Cesium.OpenStreetMapImageryProvider({
       url: 'https://tile.openstreetmap.org/',
+      // OSM serves no tiles beyond level 19; deeper zoom stretches the last one.
+      maximumLevel: 19,
       credit: new Cesium.Credit(
         '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>',
         true

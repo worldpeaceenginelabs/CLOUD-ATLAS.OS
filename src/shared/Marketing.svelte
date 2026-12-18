@@ -37,7 +37,8 @@
     if (!embedded && e.key === 'Escape') close();
   }
 
-  const shareUrl = url || `${window.location.origin}/${domain}/${author}/${dTag}`;
+  // Always the real domain, whichever copy of the app the link is shared from.
+  const shareUrl = url || `https://cloudatlasos.org/${domain}/${author}/${dTag}`;
   const encodedText = encodeURIComponent(text);
   const encodedUrl = encodeURIComponent(shareUrl);
 
