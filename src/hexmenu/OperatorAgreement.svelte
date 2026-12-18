@@ -36,7 +36,7 @@
         <p class="top-line">By checking this box, you confirm that you have read and agree to the following:</p>
 
         <div class="content">
-          <p>You are stepping into full ownership of your digital presence. Cloud Atlas OS has no central operator — you are the operator. That means real freedom, and real responsibility.</p>
+          <p>You are stepping into full ownership of your digital presence. Cloud Atlas OS has no central operator — you are the operator. That means real freedom, and real responsibility: nobody moderates for you. You decide what you see and who you deal with, and you can block single posts or whole publishers on your own device.</p>
           <p>Cloud Atlas OS is open-source software that runs on your own device. There is no company that runs it, no account and no customer relationship behind it. cloudatlasos.org is one copy of the software, offered as a convenience and as a safe place to get the original code. The same software can be run by anyone, from anywhere, independent of its author. It can keep running even if its author is gone.</p>
           <p>You agree to:</p>
           <ul>
