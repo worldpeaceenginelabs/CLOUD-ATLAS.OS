@@ -313,13 +313,13 @@
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
   $: spotlightMaxW = W >= WIDE_SCREEN ? CARD_MAX_W_WIDE : CARD_MAX_W;
-  // Where a card beside the target starts: at the rail in landscape, unless the target
-  // itself lies beyond it (MissionTV); right next to the target otherwise.
-  $: startRight = W > H && target.cx - target.w / 2 < railX ? railX : target.cx + target.w / 2 + CARD_GAP;
+  // Where a card right of the highlights starts: at the rail, unless the target itself
+  // lies beyond it (MissionTV), then right next to the target.
+  $: startRight = target.cx - target.w / 2 < railX ? railX : target.cx + target.w / 2 + CARD_GAP;
   $: spaceRight = W - EDGE - startRight;
-  // Landscape: the card sits right of the highlights as long as at least the narrow
-  // width is free there, and shrinks with the free space (no jumps while resizing).
-  $: fitsRight = !isWelcome && W > H && spaceRight >= CARD_MAX_W;
+  // The card sits there as long as at least the narrow width is free, and shrinks with
+  // the free space (no jumps while resizing).
+  $: fitsRight = !isWelcome && spaceRight >= CARD_MAX_W;
   $: cardW = Math.min(
     isFullscreen ? CARD_MAX_W_FULLSCREEN : isWelcome ? CARD_MAX_W_WELCOME : fitsRight ? Math.min(CARD_MAX_W_WIDE, spaceRight) : spotlightMaxW,
     Math.max(0, W - 2 * EDGE)
@@ -334,10 +334,10 @@
   $: spaceBelow = H - EDGE - belowTop;
   $: spaceAbove = target.cy - target.h / 2 - CARD_GAP - EDGE;
   $: wantedH = naturalH || cardH;
-  // Without room on the right (portrait, targets in the right half) the card goes
+  // Without room on the right (narrow screens, targets in the right half) the card goes
   // below or above the target, and beside it only when neither holds the whole card.
   $: fitsVertically = isWelcome || (!fitsRight && (wantedH <= spaceBelow || wantedH <= spaceAbove));
-  $: side = fitsVertically ? null : spaceRight >= cardW ? 'right' : spaceLeft >= cardW ? 'left' : null;
+  $: side = fitsRight ? 'right' : fitsVertically ? null : spaceLeft >= cardW ? 'left' : null;
   // Set only when no side holds the whole card.
   $: maxH =
     fitsVertically ? 0
