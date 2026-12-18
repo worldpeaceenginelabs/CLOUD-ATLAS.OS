@@ -488,7 +488,7 @@
       bind:clientHeight={cardH}
       style="left:{cardLeft}px; top:{cardTop}px; width:{cardW}px; text-align:{align}; {maxH ? `max-height:${maxH}px;` : ''}"
     >
-      <div class="scroll" class:more={moreBelow} bind:this={scrollEl} on:scroll={updateFade}>
+      <div class="scroll" class:more={moreBelow && !isFullscreen} bind:this={scrollEl} on:scroll={updateFade}>
       {#key index}
         {#if isFullscreen}
           <div class="body intro">
@@ -710,8 +710,14 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 22px;
+    /* Shrinks with the screen height so the whole prologue fits a 360 × 640 phone. */
+    gap: clamp(10px, 2.4dvh, 22px);
     padding: 8px 0;
+  }
+
+  /* Beats `.card.welcome p`, which would otherwise set the line height. */
+  .card.fullscreen .intro-line {
+    line-height: 1.4;
   }
 
   .intro-line {
