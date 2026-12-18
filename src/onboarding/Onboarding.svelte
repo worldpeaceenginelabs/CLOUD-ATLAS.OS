@@ -638,7 +638,6 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    overflow-x: hidden; /* a transformed dot at the edge must not add a horizontal scroll */
     overscroll-behavior: contain;
   }
 
@@ -665,6 +664,7 @@
   .dots {
     display: flex;
     gap: 6px;
+    padding-right: 1px; /* room for the active dot, which grows by 25% (about 0.9px) */
   }
 
   .dots i {
