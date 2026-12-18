@@ -60,7 +60,8 @@
         <p class="accent">Small changes that change everything. One at a time.</p>
         <img src="butterfly.gif" width="200" height="200" alt="Butterfly" />
         <p>
-          "You never change things by fighting the existing reality. To change something, build a new model that makes the existing model obsolete."
+          <em class="quote">“You never change things by fighting the existing reality. To change something, build a new model that makes the existing model obsolete.”</em>
+          <br />
           <strong>Buckminster Fuller</strong>
         </p>
       </div>
@@ -76,7 +77,7 @@
 
           <span class="accent">But that's just the beginning.</span><br /><br />
 
-          Govern your city through <strong>SWARM GOVERNANCE</strong> — live brainstorming sessions, Telegram groups with hundreds of live positions in the field,
+          Govern your world through <strong>SWARM GOVERNANCE</strong> — live brainstorming sessions, Telegram groups with hundreds of live positions in the field,
           Change.org petitions, GoFundMe crowdfunding, and real change — organized by you.<br /><br />
 
           Stream your impact live on <strong>MissionTV</strong> and get paid for the causes you love — launching as our first communities organize.<br /><br />
@@ -85,7 +86,7 @@
           experiences in seconds with the <strong>HOLODECK EDITOR</strong> — no coding required. And as the community shapes OMNIPEDIA and in turn the HOLODECK, a
           Genie 3 class worldmodel with spatial AGI emerges from it.<br /><br />
 
-          Think owning collectively Google Maps, Wikipedia, Amazon, Airbnb, Couchsurfing, Uber, DoorDash, UpWork, Fiverr, Spontacts, the whole gig, meet, and
+          Think owning collectively Google Maps, Wikipedia, Amazon, Airbnb, Couchsurfing, HomeExchange, Uber, BlaBlaCar, DoorDash, Too Good To Go, UpWork, Fiverr, Workaway, Spontacts, Meetup, the whole gig, meet, and
           marketplace economy, Twitch, Kickstarter, and an App & Game Store with Genie 3 class worldmodel with spatial AGI — raised by the open-source community.
           🔥
         </p>
@@ -283,6 +284,11 @@
     font-size: 15px;
     text-align: center;
     margin: 2px 0 14px;
+  }
+
+  .textbox .quote {
+    color: #fff;
+    font-style: italic;
   }
 
   .textbox strong {

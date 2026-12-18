@@ -12,19 +12,31 @@
 // `text` keeps its line breaks (white-space: pre-line) — "\n\n" makes a
 // paragraph break.
 
-import { DOMAINS, SHORTCUT_MODES } from '../hexmenu/domains';
+import { DOMAINS, MODES, SHORTCUT_MODES } from '../hexmenu/domains';
 
 const SKILL_MODELS = DOMAINS.find((d) => d.id === 'skills')!.models.map((m) => m.id);
 const LIVE_ACTIONS = SHORTCUT_MODES.find((s) => s.modeId === 'live')!.actions.map((a) => a.id);
+const CATEGORIES = DOMAINS.map((d) => d.id);
+const MISSIONS = MODES.find((m) => m.id === 'next')!.placeholderNodes!.map((n) => n.id);
 
 /** What the menu shows while a step is up. */
 export type TourMenu = { mode: string; action?: 'offer' | 'search'; domain?: string };
 
-export type OnboardingStep = {
-  /** Omitted = welcome card (no spotlight). */
+/** One thing to point at: ids and the menu rows that have to be open for them. */
+export type TourView = {
   target?: string | string[];
   /** Opened for display only; no hex is clicked. */
   menu?: TourMenu;
+};
+
+const LIVE_VIEW: TourView = { menu: { mode: 'live' }, target: ['live', ...LIVE_ACTIONS] };
+
+export type OnboardingStep = TourView & {
+  // No `target` and no `views` = welcome card (no spotlight).
+  /** The card stays put while the spotlight takes turns between these. */
+  views?: TourView[];
+  /** The paragraph of `text` that is set as a quote. */
+  quote?: string;
   title: string;
   text: string;
   /** Shows a "coming soon" chip next to the title. */
@@ -39,6 +51,8 @@ export type OnboardingStep = {
    */
   fullscreen?: boolean;
 };
+
+const WORLD_QUOTE = '“Before, the world happened to you.\nNow you happen to the world.”';
 
 export const ONBOARDING_STEPS: OnboardingStep[] = [
   // ─── Prologue (fullscreen, plays once before FREE YOUR WORK) ───
@@ -58,8 +72,10 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
 
   // ─── Spotlight steps ───
   {
-    menu: { mode: 'listings', action: 'offer', domain: 'skills' },
-    target: ['live', ...SKILL_MODELS],
+    views: [
+      LIVE_VIEW,
+      { menu: { mode: 'listings', action: 'offer', domain: 'skills' }, target: ['listings', ...SKILL_MODELS] },
+    ],
     title: 'FREE YOUR WORK',
     text:
       'Cloud Atlas OS is your new operating system.\n\n' +
@@ -69,18 +85,16 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
       'You advertise. You work. You earn. You handle your own taxes. Done.',
   },
   {
-    menu: { mode: 'listings', action: 'offer' },
-    target: ['live', ...DOMAINS.map((d) => d.id)],
+    views: [LIVE_VIEW, { menu: { mode: 'listings', action: 'offer' }, target: ['listings', ...CATEGORIES] }],
     title: 'OWN THE SUPERAPP',
     text:
-      'Cloud Atlas OS is a so-called superapp. Imagine owning Uber, Airbnb, DoorDash, Upwork, Fiverr, Couchsurfing, Kickstarter, Twitch, Wikipedia, and an App Store, all at once. ' +
+      'Cloud Atlas OS is a so-called superapp. Imagine owning Uber, BlaBlaCar, DoorDash, Too Good To Go, Airbnb, Couchsurfing, HomeExchange, Upwork, Fiverr, Workaway, Meetup, Kickstarter, Twitch, Wikipedia, and an App Store, all at once. ' +
       'But community owned. Zero commission. Zero fees. Free. Forever. Nobody takes a cut. Ever.\n\n' +
       'We are planning to cross $1 billion in the first year, in collective savings to workers. ' +
       'Not revenue. Savings. Yours! Not ours.',
   },
   {
-    menu: { mode: 'live' },
-    target: LIVE_ACTIONS,
+    ...LIVE_VIEW,
     title: 'LIVE',
     text:
       'Right now, right here. Need a ride, or driving anyway? Match with someone nearby in real time. ' +
@@ -88,7 +102,8 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
       'Money, swap, share, free: you choose. Zero commission. Zero fees. Free. Forever. Nobody takes a cut. Ever.',
   },
   {
-    target: 'listings',
+    menu: { mode: 'listings', action: 'offer' },
+    target: ['listings', ...CATEGORIES],
     title: 'LISTINGS',
     text:
       'Offer what you have, find what you need. Rides, rooms, meals, tools, skills, socializing, volunteer projects: post it on the ' +
@@ -97,7 +112,7 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
   },
   {
     menu: { mode: 'next' },
-    target: 'next',
+    target: ['next', ...MISSIONS],
     title: 'NEXT',
     text:
       'One app, one flow, four missions to change how we work, govern, learn and live. ' +
@@ -106,14 +121,15 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
   {
     menu: { mode: 'next' },
     target: 'm2',
-    title: 'FREE YOUR CITY',
+    title: 'FREE YOUR WORLD',
+    quote: WORLD_QUOTE,
     text:
       'Swarm Governance. Flip the script on any bad news!\n' +
       'Take any flood, fire, drought, blackout, eviction, protest, injustice, crisis, or failure — or any everyday issue, whether local or global — and turn it into a public brainstorming.\n\n' +
       'Then you organize people around it: a petition, funding, ' +
       'or just enough people, same place, same time, with the right tools. From your street to the entire planet.\n\n' +
       'No committee. No NGO. No permission. Just people, intent, and lawful action.\n\n' +
-      'Before, the city happened to you. Now you happen to the city.\n\n' +
+      WORLD_QUOTE + '\n\n' +
       'PS: This works for entrepreneurs and builders as well. Skip the guesswork, Lean Startup style: prototype through public brainstorms, with the people who will actually use it, and let their feedback shape it before you’ve built it. What survives this contact with reality beats what sounded good in a pitch deck, and beats every assumption. And once it’s ready, the same tools take it from prototype to the street.\n\n' +
       'That\'s the push toward a circular economy. Somewhere, someone decided "built to last" was bad for business, and that whole new devices or products with tiny iterations were good for business. Built to fail, or built to feel outdated — either way, it\'s profitable. That\'s the default everywhere else. But NOT here. Sometimes the brainstorm shows you nobody needs a tenth version of the same thing. Sometimes it means planning past launch day: what happens while it\'s in use, and what happens once it\'s done.',
   },

@@ -13,7 +13,7 @@ Cloud Atlas OS is a community-owned super-app where the entire gig economy lives
 
 But that's just the beginning.<br>
 
-Govern your city through **SWARM GOVERNANCE** —  live brainstorming sessions, Telegram groups with hundreds of live positions in the field, Change.org petitions, GoFundMe crowdfunding, and real change — organized by you.<br>
+Govern your world through **SWARM GOVERNANCE** —  live brainstorming sessions, Telegram groups with hundreds of live positions in the field, Change.org petitions, GoFundMe crowdfunding, and real change — organized by you.<br>
 
 Stream your impact live on **MissionTV** and get paid for the causes you love — launching as our first communities organize.<br>
 
@@ -21,7 +21,7 @@ Explore **OMNIPEDIA** — 7 million Wikipedia articles transformed into immersiv
 
 And as the community shapes OMNIPEDIA and in turn the HOLODECK, a Genie 3 class spatial AGI emerges from it.<br>
 
-Think owning collectively Google Maps, Wikipedia, Amazon, Airbnb, Couchsurfing, Uber, DoorDash, UpWork, Fiverr, Spontacts, the whole gig, meet, and marketplace economy, Twitch, Kickstarter, and an App & Game Store with Genie 3 class spatial AGI — raised by the open-source community. 🔥<br>
+Think owning collectively Google Maps, Wikipedia, Amazon, Airbnb, Couchsurfing, HomeExchange, Uber, BlaBlaCar, DoorDash, Too Good To Go, UpWork, Fiverr, Workaway, Spontacts, Meetup, the whole gig, meet, and marketplace economy, Twitch, Kickstarter, and an App & Game Store with Genie 3 class spatial AGI — raised by the open-source community. 🔥<br>
 
 Community-owned. Open-source. Yours. **Redefine the way we live together.**<br><br>
 

@@ -16,7 +16,7 @@
   import About from "./shared/About.svelte";
   import ProgressBar from "./shared/ProgressBar.svelte";
   import Onboarding from "./onboarding/Onboarding.svelte";
-  import type { OnboardingStep, TourMenu } from "./onboarding/steps";
+  import type { TourView, TourMenu } from "./onboarding/steps";
     import { exportNsec } from "./orchestrator/keyManager";
   import { claimWindow, handLinkOver, takeHandedLink } from "./shared/windowLock";
   import { loadLiveSession } from "./live/liveSessionStore";
@@ -59,7 +59,7 @@
   // What the tour wants HexMenu to show and keep lit; null outside the tour.
   let tourMenu: (TourMenu & { lit: string[] }) | null = null;
 
-  function showTourStep(e: CustomEvent<OnboardingStep>) {
+  function showTourView(e: CustomEvent<TourView>) {
     const { menu, target } = e.detail;
     tourMenu = menu ? { ...menu, lit: [target ?? []].flat() } : null;
   }
@@ -426,7 +426,7 @@
     </button>
 
     {#if onboardingOpen}
-      <Onboarding on:close={closeOnboarding} on:step={showTourStep} />
+      <Onboarding on:close={closeOnboarding} on:view={showTourView} />
     {/if}
 
   </div>

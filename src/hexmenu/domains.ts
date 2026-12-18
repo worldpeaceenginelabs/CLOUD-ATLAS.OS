@@ -827,7 +827,7 @@ export const MODES: ModeConfig[] = [
       // numbers are implicit (hex order + locks); m1..m4 are the ids
       // HexMenu's MISSION_MODALS keys on, not something shown.
       { id: 'm1', label: 'FREE YOUR\nWORK' },
-      { id: 'm2', label: 'FREE YOUR\nCITY' },
+      { id: 'm2', label: 'FREE YOUR\nWORLD' },
       { id: 'm3', label: 'UNDERSTAND\nYOUR WORLD' },
       { id: 'm4', label: 'INHABIT IT\nDIFFERENTLY' },
     ],
