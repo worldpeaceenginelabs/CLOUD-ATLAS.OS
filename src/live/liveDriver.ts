@@ -41,10 +41,10 @@ function isCoordinate(v: unknown): v is { latitude: number; longitude: number } 
 
 function advanceQueue(state: DriverState): LiveStep {
   const [next, ...rest] = state.candidateQueue;
-  // A request that comes onto the screen is a new one for the driver, even if it waited in the line.
+  // A request that comes onto the screen after waiting in the line alerts only a driver who is not looking (`alertsNow`).
   return {
     state: { ...state, currentOffer: next ?? null, candidateQueue: rest },
-    actions: next ? [{ type: 'syncStore' }, { type: 'vibrate' }] : [{ type: 'syncStore' }],
+    actions: next ? [{ type: 'syncStore' }, { type: 'vibrate', queued: true }] : [{ type: 'syncStore' }],
   };
 }
 

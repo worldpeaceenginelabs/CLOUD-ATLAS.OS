@@ -262,8 +262,11 @@ export type LiveAction =
   | { type: 'sendAccept' }
   /** Send the own position and quick reply; the executor reads the device position and builds the message from the state, then reports back with `positionResult`. */
   | { type: 'sendPosition' }
-  /** The device vibrates: long, short, short. */
-  | { type: 'vibrate' }
+  /**
+   * The person is alerted: vibration (long, short, short) and a notification with the phone's tone.
+   * `queued`: a request that waited in the line (see `alertsNow`).
+   */
+  | { type: 'vibrate'; queued?: boolean }
   /** The session is over: everything it holds outside this state goes (subscriptions, storage, caches, locks). */
   | { type: 'destroy' }
   /** The picture of the session that is over is closed. */
@@ -607,6 +610,9 @@ function onUserEnd(state: LiveState, kind: 'abort' | 'done'): LiveStep {
  */
 export const isDriversRide = (s: LiveState): boolean => s.role === 'provider' && s.status === 'ended' && s.endReason === 'partner_done';
 
+/** A request from the waiting line only alerts a driver who is not looking at the app, and only once until he looks again. */
+export const alertsNow = (queued: boolean, hidden: boolean, queuedAlerted: boolean): boolean => !queued || (hidden && !queuedAlerted);
+
 /** The other side has ended the match. Nothing is sent back. */
 function onPartnerEnd(state: LiveState, input: Extract<LiveInput, { type: 'partnerEnd' }>, now: number): LiveStep {
   const partner = partnerOf(state);
@@ -616,7 +622,8 @@ function onPartnerEnd(state: LiveState, input: Extract<LiveInput, { type: 'partn
     // Only a rider says this: the match the driver shows never stood on the other side.
     return state.role === 'provider' ? backToSearching(declineSearch(state), 'handshake_failed', now) : none(state);
   }
-  return endSession(state, 'ended', input.end === 'done' ? 'partner_done' : 'partner_aborted');
+  const ended = endSession(state, 'ended', input.end === 'done' ? 'partner_done' : 'partner_aborted');
+  return { state: ended.state, actions: [...ended.actions, { type: 'vibrate' }] };
 }
 
 /** The driver accepted this rider and it came to nothing: not offered again for the search the rider is on. */
@@ -684,6 +691,7 @@ function onPosition(state: LiveState, input: Extract<LiveInput, { type: 'positio
   const m = input.message;
   let share: ShareState = { ...state.share, lastPartnerAt: input.createdAt };
   let deadlines = state.deadlines;
+  const actions: LiveAction[] = [{ type: 'syncStore' }];
 
   if (m.pos) share = { ...share, partner: { lat: m.pos.lat, lon: m.pos.lon, at: input.createdAt } };
   if (m.vehicle) share = { ...share, partnerVehicle: m.vehicle };
@@ -692,13 +700,14 @@ function onPosition(state: LiveState, input: Extract<LiveInput, { type: 'positio
   if (m.pill && m.pill.seq > share.seenPillSeq) {
     share = { ...share, seenPillSeq: m.pill.seq, partnerPill: { id: m.pill.id, seq: m.pill.seq, at: input.createdAt } };
     deadlines = { ...deadlines, positionAt: now };
+    actions.push({ type: 'vibrate' });
   }
 
   if (m.ack !== undefined && share.pill && share.pill.status !== 'arrived' && m.ack >= share.pill.seq) {
     share = { ...share, pill: { ...share.pill, status: 'arrived' } };
   }
 
-  return { state: { ...state, share, deadlines }, actions: [{ type: 'syncStore' }] };
+  return { state: { ...state, share, deadlines }, actions };
 }
 
 function onPositionResult(state: LiveState, input: Extract<LiveInput, { type: 'positionResult' }>, now: number): LiveStep {

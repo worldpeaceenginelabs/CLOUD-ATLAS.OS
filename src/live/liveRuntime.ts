@@ -40,6 +40,7 @@ import {
   type ClaimPurpose,
   type DriverState,
   isDriversRide,
+  alertsNow,
 } from './liveMatch';
 import {
   LIVE_TTL_SECS,
@@ -110,6 +111,31 @@ export type LiveRuntimeApi = ReturnType<typeof createLiveRuntime>;
  */
 const WITHOUT_TIME: ReadonlySet<LiveInput['type']> = new Set(['dismiss', 'cancel', 'userEnd', 'userAccept', 'userReject', 'userPill', 'partnerBlocked', 'acceptTimeout']);
 
+/** The Android app around the page (the WebView has no notifications of its own). */
+const shell = () => (globalThis as { CaosShell?: { alert(): void; hidden(): boolean } }).CaosShell;
+
+const appHidden = (): boolean => shell()?.hidden() ?? (typeof document !== 'undefined' && document.visibilityState === 'hidden');
+
+/** Browser only; must run within the tap that starts a ride. The service worker is what may show notifications. */
+function askToNotify() {
+  if (typeof Notification === 'undefined' || !('serviceWorker' in navigator)) return;
+  void navigator.serviceWorker.register('/sw.js');
+  if (Notification.permission === 'default') void Notification.requestPermission();
+}
+
+function alertPerson() {
+  navigator.vibrate?.(LIVE_VIBRATION_MS);
+  const app = shell();
+  if (app) {
+    app.alert();
+    return;
+  }
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  // One notification that is replaced each time and sounds again.
+  const options = { body: 'LIVE update', icon: '/icons/icon_192.png', tag: 'live', renotify: true };
+  void navigator.serviceWorker.ready.then((worker) => worker.showNotification('Cloud Atlas OS', options));
+}
+
 export function createLiveRuntime(host: LiveHost) {
   const { ingestRaw } = host;
 
@@ -124,6 +150,13 @@ export function createLiveRuntime(host: LiveHost) {
   function liveBusy(): boolean {
     return !!liveState && (liveState.status === 'searching' || liveState.status === 'confirming' || liveState.status === 'matched');
   }
+
+  /** A request from the waiting line has alerted since the app was last looked at. */
+  let queuedAlerted = false;
+  const onVisibility = () => {
+    if (!appHidden()) queuedAlerted = false;
+  };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
 
   let liveWasBusy = false;
   let releasePosition: (() => void) | null = null;
@@ -254,6 +287,7 @@ export function createLiveRuntime(host: LiveHost) {
     content: Record<string, any>,
     over: LiveState | null,
   ): Promise<boolean> {
+    askToNotify();
     const ride = { role, model, content };
     asked = ride;
     say('Connecting…', true);
@@ -572,7 +606,9 @@ export function createLiveRuntime(host: LiveHost) {
         return;
 
       case 'vibrate':
-        navigator.vibrate?.(LIVE_VIBRATION_MS);
+        if (!alertsNow(!!action.queued, appHidden(), queuedAlerted)) return;
+        if (action.queued) queuedAlerted = true;
+        alertPerson();
         return;
 
       case 'destroy':
@@ -961,6 +997,7 @@ export function createLiveRuntime(host: LiveHost) {
   /** The page goes away. A running session is not ended: it is stored and picked up again. */
   function destroy() {
     gone = true;
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     lookAtWaiters();
     stopLiveRuntime();
     clearTimeout(liveOrdersTimer);
