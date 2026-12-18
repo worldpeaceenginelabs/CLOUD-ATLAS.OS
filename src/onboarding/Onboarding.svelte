@@ -302,8 +302,14 @@
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
   $: spotlightMaxW = W >= WIDE_SCREEN ? CARD_MAX_W_WIDE : CARD_MAX_W;
-  $: cardW = Math.min(isFullscreen ? CARD_MAX_W_FULLSCREEN : isWelcome ? CARD_MAX_W_WELCOME : spotlightMaxW, Math.max(0, W - 2 * EDGE));
   $: spaceRight = W - EDGE - (target.cx + target.w / 2 + CARD_GAP);
+  // Landscape: the card sits right of the highlights as long as at least the narrow
+  // width is free there, and shrinks with the free space (no jumps while resizing).
+  $: fitsRight = !isWelcome && W > H && spaceRight >= CARD_MAX_W;
+  $: cardW = Math.min(
+    isFullscreen ? CARD_MAX_W_FULLSCREEN : isWelcome ? CARD_MAX_W_WELCOME : fitsRight ? Math.min(CARD_MAX_W_WIDE, spaceRight) : spotlightMaxW,
+    Math.max(0, W - 2 * EDGE)
+  );
   $: spaceLeft = target.cx - target.w / 2 - CARD_GAP - EDGE;
   $: cardLeft =
     side === 'right' ? target.cx + target.w / 2 + CARD_GAP
@@ -314,11 +320,8 @@
   $: spaceBelow = H - EDGE - belowTop;
   $: spaceAbove = target.cy - target.h / 2 - CARD_GAP - EDGE;
   $: wantedH = naturalH || cardH;
-  // Desktop landscape: the card always sits right of the highlights when there is room,
-  // so the highlighted hexes stay visible. Elsewhere (phones, targets in the right
-  // half) it goes below or above, and beside the target only when neither holds it.
-  $: desktop = W >= WIDE_SCREEN && W > H;
-  $: fitsRight = desktop && spaceRight >= cardW;
+  // Without room on the right (portrait, targets in the right half) the card goes
+  // below or above the target, and beside it only when neither holds the whole card.
   $: fitsVertically = isWelcome || (!fitsRight && (wantedH <= spaceBelow || wantedH <= spaceAbove));
   $: side = fitsVertically ? null : spaceRight >= cardW ? 'right' : spaceLeft >= cardW ? 'left' : null;
   // Set only when no side holds the whole card.
