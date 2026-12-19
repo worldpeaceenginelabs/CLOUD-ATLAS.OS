@@ -1,10 +1,13 @@
 ; Installer of the Windows shell. Built in GitHub Actions from the folder "out" (see .github/workflows/windows.yml).
 ; Installs for the current user only, so no administrator rights are needed.
 
+; Bump this when the Windows shell changes. The installer file is named <AppVersion>L<run number of the Actions run>.
+#define AppVersion "1.0.0"
+
 [Setup]
 AppId={{EBFFDA08-92B3-43F5-8B9F-F6259AB11E75}
 AppName=Cloud Atlas OS
-AppVersion=1.0.0
+AppVersion={#AppVersion}
 DefaultDirName={autopf}\Cloud Atlas OS
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -13,7 +16,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\CloudAtlasOS.exe
 OutputDir=..\setup
-OutputBaseFilename=CloudAtlasOS-Setup
+OutputBaseFilename=CloudAtlasOS-Setup-{#AppVersion}L{#RunNumber}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
