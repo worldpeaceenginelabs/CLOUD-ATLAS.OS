@@ -202,7 +202,12 @@ namespace CloudAtlasOS
                     || e.PermissionKind == CoreWebView2PermissionKind.Notifications;
                 e.State = wanted && IsOurs(e.Uri) ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             };
-            core.ProcessFailed += (s, e) => Updater.Note("page process failed: " + e.ProcessFailedKind);
+            core.ProcessFailed += (s, e) => Updater.Note("page process failed: " + e.ProcessFailedKind + ", " + e.Reason
+                + ", exit code " + e.ExitCode + ", " + e.ProcessDescription + ", " + e.FailureSourceModulePath);
+            core.NavigationCompleted += (s, e) =>
+            {
+                if (!e.IsSuccess) Updater.Note("page not shown: " + e.WebErrorStatus + ", HTTP " + e.HttpStatusCode + ", https://" + Host + "/");
+            };
             core.WebResourceResponseReceived += (s, e) =>
             {
                 if (e.Response.StatusCode >= 400 && IsOurs(e.Request.Uri)) Updater.Note(e.Response.StatusCode + " " + e.Request.Uri);

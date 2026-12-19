@@ -171,6 +171,9 @@ namespace CloudAtlasOS
             text.AppendLine(RuntimeInformation.OSDescription + (Environment.Is64BitOperatingSystem ? " (64 bit)" : " (32 bit)"));
             text.AppendLine("WebView2 " + web);
             text.AppendLine("Web app version here: " + StoredVersion());
+            text.AppendLine("Program: " + Assembly.GetExecutingAssembly().Location);
+            text.AppendLine("Web app folder: " + (Current() ?? "(none)") + " - " + CanRead(Current()));
+            text.AppendLine("WebView2 data folder: " + Path.Combine(Data, "webview") + " - " + CanWrite(Path.Combine(Data, "webview")));
             text.AppendLine("LIVE ride running: " + (live ? "yes" : "no"));
             text.AppendLine();
             text.AppendLine("Events, newest first:");
@@ -188,6 +191,36 @@ namespace CloudAtlasOS
                 }
             }
             return text.ToString();
+        }
+
+        /// <summary>For the diagnosis: whether the app can open the index.html of the web app, or why not.</summary>
+        static string CanRead(string folder)
+        {
+            if (folder == null) return "no folder";
+            try
+            {
+                using (File.OpenRead(Path.Combine(folder, "index.html"))) return "index.html can be read";
+            }
+            catch (Exception e)
+            {
+                return "index.html cannot be read: " + e.GetType().Name + ": " + e.Message;
+            }
+        }
+
+        /// <summary>For the diagnosis: whether the app can write into the folder, or why not.</summary>
+        static string CanWrite(string folder)
+        {
+            try
+            {
+                string probe = Path.Combine(folder, "probe.tmp");
+                File.WriteAllText(probe, "probe");
+                File.Delete(probe);
+                return "can be written";
+            }
+            catch (Exception e)
+            {
+                return "cannot be written: " + e.GetType().Name + ": " + e.Message;
+            }
         }
 
         /// <summary>The public key is the embedded update-key.pub: {"n": ..., "e": ...}, both base64url.</summary>
