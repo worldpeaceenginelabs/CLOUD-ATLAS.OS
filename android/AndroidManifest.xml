@@ -20,12 +20,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- A link to a post on cloudatlasos.org opens here (App Links, needs /.well-known/assetlinks.json). -->
+            <!-- A link to cloudatlasos.org (a post or the start page) opens here (App Links, needs /.well-known/assetlinks.json). -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="cloudatlasos.org" android:pathPattern="/.*/.*/.*" />
+                <data android:scheme="https" android:host="cloudatlasos.org" android:pathPrefix="/" />
             </intent-filter>
         </activity>
         <service android:name=".KeepService" android:exported="false" android:stopWithTask="false"

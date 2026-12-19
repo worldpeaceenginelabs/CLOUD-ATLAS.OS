@@ -38,4 +38,15 @@ export const strings = {
     reloadNotice: 'Key saved. Reload the app to activate it.',
     reload: 'Reload',
   },
+  /** What the app asks on its first start, before the splash. */
+  firstStart: {
+    heading: 'Welcome to Cloud Atlas OS',
+    info: 'Your identity is a private key. It stays on this device. If you use Cloud Atlas OS on another device, take your key from there.',
+    fresh: 'Start fresh',
+    haveKey: 'I already have a key',
+    back: 'Back',
+    backupInfo: 'Save your key in a password manager. Without it you cannot restore your identity on another device.',
+    saved: 'I saved my key',
+    continue: 'Continue',
+  },
 } as const;

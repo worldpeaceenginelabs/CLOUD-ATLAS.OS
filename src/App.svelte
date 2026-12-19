@@ -17,7 +17,8 @@
   import ProgressBar from "./shared/ProgressBar.svelte";
   import Onboarding from "./onboarding/Onboarding.svelte";
   import type { TourView, TourMenu } from "./onboarding/steps";
-    import { exportNsec } from "./orchestrator/keyManager";
+  import FirstStart from "./onboarding/FirstStart.svelte";
+  import { exportNsec, firstStartStep, getKeypair, markKeyBackedUp, restoreKey } from "./orchestrator/keyManager";
   import { claimWindow, handLinkOver, takeHandedLink } from "./shared/windowLock";
   import { shell } from "./shared/shell";
   import { loadLiveSession } from "./live/liveSessionStore";
@@ -52,9 +53,8 @@
   // "Skip" both close it, and both count as "seen": one persisted
   // boolean, same pattern as HexMenu's OPERATOR_ACCEPT_KEY (no store).
   //
-  // Not shown on a deep link (/move/abc123): that person came for one
-  // specific listing, and the tour would sit right on top of it. They get
-  // the tour on their next regular visit.
+  // Also shown on a deep link (/move/abc123): the link waits and opens
+  // when the tour is closed, so the tour never sits on top of the listing.
   const ONBOARDING_KEY = 'cloud-atlas-onboarding-done';
   let onboardingOpen = false;
   // What the tour wants HexMenu to show and keep lit; null outside the tour.
@@ -66,10 +66,32 @@
   }
 
   function startOnboardingIfFirstRun() {
-    if (deepLink || pendingLink) return;
     let seen = false;
     try { seen = localStorage.getItem(ONBOARDING_KEY) === 'true'; } catch {}
     if (!seen) onboardingOpen = true;
+  }
+
+  // ─── First start in an app shell (Android, Windows): before the splash ───
+  //
+  // What to ask is decided by keyManager.ts: no key yet ('choose'), a key not backed up yet ('backup'), or nothing.
+  // The app (and with it the Orchestrator, which would create a key) starts only after the splash.
+  let firstStart: 'choose' | 'backup' | null = null;
+  let firstStartError: 'invalid' | 'failed' | null = null;
+
+  async function startFresh() {
+    await getKeypair();
+    firstStart = await firstStartStep();
+  }
+
+  async function useOwnKey(e: CustomEvent<{ input: string }>) {
+    const outcome = await restoreKey(e.detail.input);
+    firstStartError = outcome === 'ok' ? null : outcome;
+    if (outcome === 'ok') firstStart = null;
+  }
+
+  async function finishFirstStart() {
+    await markKeyBackedUp();
+    firstStart = null;
   }
 
   function closeOnboarding() {
@@ -135,7 +157,8 @@
   }
 
   // The one way a link gets opened.
-  $: if (pendingLink && $appStore.liveRestored) {
+  // Not while the tour runs: it comes first, the link opens when it is closed.
+  $: if (pendingLink && $appStore.liveRestored && !onboardingOpen) {
     if (isLive($appStore.live?.status)) showToast(NO_LINKS);
     else deepLink = { ...pendingLink };
     pendingLink = null;
@@ -301,6 +324,7 @@
       await startAsSecondWindow(link);
       return;
     }
+    if (shell()) firstStart = await firstStartStep();
     role = 'main';
     if (link && !shell() && /Windows/i.test(navigator.userAgent)) desktopLink = `cloudatlasos://${window.location.pathname.replace(/^\//, '')}`;
     // A link left before this page was (re)loaded, then the one in the URL.
@@ -319,6 +343,16 @@
 </script>
 
 <div class="app-container">
+{#if firstStart}
+  <FirstStart
+    step={firstStart}
+    loadNsec={exportNsec}
+    importError={firstStartError}
+    on:fresh={startFresh}
+    on:restore={useOwnKey}
+    on:done={finishFirstStart}
+  />
+{/if}
 {#if showPicture}
   <div class="picture-container" class:waiting={role === 'other'} on:click={enterApp}>
     <video

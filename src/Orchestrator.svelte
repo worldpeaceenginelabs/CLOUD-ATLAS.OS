@@ -81,7 +81,7 @@
     type ListingModelPolicy,
   } from './orchestrator/SharedValidationRules';
   import { getNow } from './orchestrator/TimeSync';
-  import { getKeypair, parseSecretKey, saveSecretKey } from './orchestrator/keyManager';
+  import { getKeypair, restoreKey } from './orchestrator/keyManager';
   import {
     appStore,
     type AppState,
@@ -188,20 +188,11 @@
   async function importKey(input: string) {
     appStore.update((s) => ({ ...s, keyImportError: null }));
 
-    const sk = parseSecretKey(input);
+    const outcome = await restoreKey(input);
 
-    if (!sk) {
-      appStore.update((s) => ({ ...s, keyImportError: 'invalid' }));
-      return;
-    }
-
-    try {
-      await saveSecretKey(sk);
-      appStore.update((s) => ({ ...s, reloadRequired: true }));
-    } catch (error) {
-      console.warn('[Orchestrator] Could not save the imported key:', error);
-      appStore.update((s) => ({ ...s, keyImportError: 'failed' }));
-    }
+    appStore.update((s) =>
+      outcome === 'ok' ? { ...s, reloadRequired: true } : { ...s, keyImportError: outcome },
+    );
   }
 
   /**

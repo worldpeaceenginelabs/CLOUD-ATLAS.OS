@@ -5,8 +5,8 @@
   // missions, and the means to back up or replace the key. Dumb: it reads
   // props and dispatches `open` / `importKey` / `reload` / `close`. It never
   // touches the key store or the app Store itself — the secret key is only
-  // fetched, on click, through the `loadNsec` function the parent hands in,
-  // and never lives in the Store.
+  // fetched, on click, through the `loadNsec` function the parent hands in
+  // (shown by KeyBackup.svelte), and never lives in the Store.
   //
   // After an import the running app still uses the old key. `reloadRequired`
   // shows the notice with the reload button.
@@ -19,6 +19,7 @@
   import type { ListingRecord, MissionRecord } from '../orchestrator/appStore';
   import { formatExpiry } from '../shared/formatExpiry';
   import ModalHeader from '../shared/ModalHeader.svelte';
+  import KeyBackup from './KeyBackup.svelte';
 
   // Snapshot of the validated time, taken when the panel opens.
   let now: number | null = null;
@@ -48,10 +49,6 @@
   let pubCopied = false;
   let pubCopyFailed = false;
 
-  let nsec = '';
-  let exportFailed = false;
-  let copied = false;
-  let copyFailed = false;
   let importInput = '';
 
   /** The block with the keys starts folded. */
@@ -61,43 +58,12 @@
     // The reload notice must not stay hidden in the folded block.
     keysOpen = true;
     importInput = '';
-    nsec = '';
   }
 
   function titleOf(record: ListingRecord | MissionRecord): string {
     const title = (record.content as Record<string, unknown>)?.title;
     if (typeof title === 'string' && title) return title;
     return record.kind === 'listing' ? record.domain : 'Mission';
-  }
-
-  async function showKey() {
-    exportFailed = false;
-
-    try {
-      nsec = await loadNsec();
-    } catch (error) {
-      console.warn('[ProfilePanel] Could not load the key:', error);
-      exportFailed = true;
-    }
-  }
-
-  function hideKey() {
-    nsec = '';
-    copied = false;
-    copyFailed = false;
-  }
-
-  async function copyKey() {
-    try {
-      await navigator.clipboard.writeText(nsec);
-      copied = true;
-      copyFailed = false;
-      setTimeout(() => (copied = false), 2000);
-    } catch (error) {
-      console.warn('[ProfilePanel] Clipboard unavailable:', error);
-      copied = false;
-      copyFailed = true;
-    }
   }
 
   async function copyPubkey() {
@@ -193,27 +159,10 @@
         {/if}
       {/if}
 
-      <h3 class="subheading">{strings.profile.keyHeading}</h3>
-      <p class="warning">{strings.profile.keyWarning}</p>
-
-      {#if nsec}
-        <input class="input mono" type="text" readonly value={nsec} aria-label={strings.profile.keyHeading} on:click={(e) => e.currentTarget.select()} />
-        <div class="row">
-          <button class="button" on:click={copyKey}>{copied ? strings.profile.keyCopied : strings.profile.keyCopy}</button>
-          <button class="button" on:click={hideKey}>{strings.profile.keyHide}</button>
-        </div>
-        {#if copyFailed}
-          <p class="error">{strings.profile.keyCopyFailed}</p>
-        {/if}
-      {:else}
-        <div class="row">
-          <button class="button" on:click={showKey}>{strings.profile.keyShow}</button>
-        </div>
-      {/if}
-
-      {#if exportFailed}
-        <p class="error">{strings.profile.keyExportFailed}</p>
-      {/if}
+      <!-- After an import the key shown must not be the old one: the block starts again. -->
+      {#key reloadRequired}
+        <KeyBackup {loadNsec} />
+      {/key}
 
       <h3 class="subheading">{strings.profile.importHeading}</h3>
       <p class="warning">{strings.profile.importWarning}</p>

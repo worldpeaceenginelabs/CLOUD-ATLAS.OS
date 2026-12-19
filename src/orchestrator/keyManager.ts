@@ -12,9 +12,14 @@
  * across every environment, so they're stored hex-encoded and decoded
  * back into a Uint8Array on read.
  *
- * Importing a key (parseSecretKey + saveSecretKey) replaces the stored
- * one. The running NostrClient keeps using the key it was created with —
- * the app has to be reloaded for the new key to take effect.
+ * Importing a key (restoreKey) replaces the stored one. The running
+ * NostrClient keeps using the key it was created with — the app has to be
+ * reloaded for the new key to take effect.
+ *
+ * Next to the key, the same store holds a mark that the key was backed up,
+ * so the two can never part: whatever removes one removes the other.
+ * firstStartStep() tells the app shells what to ask a person before the app
+ * may create a key.
  */
 
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
@@ -25,6 +30,7 @@ const DB_NAME = 'app-identity';
 const DB_VERSION = 1;
 const STORE_NAME = 'kv';
 const KEYPAIR_KEY = 'nostr-keypair';
+const BACKED_UP_KEY = 'key-backed-up';
 
 interface StoredKeypair {
   /** Secret key, hex-encoded. */
@@ -85,7 +91,7 @@ export async function getKeypair(): Promise<{ sk: Uint8Array; pk: string }> {
 }
 
 /** Reads a secret key from what a person pastes: an `nsec…` or 64 hex characters. Null if it is neither. */
-export function parseSecretKey(input: string): Uint8Array | null {
+function parseSecretKey(input: string): Uint8Array | null {
   const value = input.trim();
 
   if (/^[0-9a-fA-F]{64}$/.test(value)) return fromHex(value.toLowerCase());
@@ -98,12 +104,43 @@ export function parseSecretKey(input: string): Uint8Array | null {
   }
 }
 
-/** Replaces the stored keypair with the one for `sk`. */
-export async function saveSecretKey(sk: Uint8Array): Promise<void> {
+/**
+ * Replaces the stored keypair with what a person pastes. A key someone has
+ * pasted is one they have, so it counts as backed up.
+ */
+export async function restoreKey(input: string): Promise<'ok' | 'invalid' | 'failed'> {
+  const sk = parseSecretKey(input);
+  if (!sk) return 'invalid';
+
+  try {
+    const db = await getDb();
+    const pk = getPublicKey(sk);
+    await db.set<StoredKeypair>(STORE_NAME, { sk: toHex(sk), pk }, KEYPAIR_KEY);
+    await db.set<boolean>(STORE_NAME, true, BACKED_UP_KEY);
+    cached = { sk, pk };
+    return 'ok';
+  } catch (error) {
+    console.warn('[keyManager] Could not save the key:', error);
+    return 'failed';
+  }
+}
+
+/** The person has saved the key somewhere. */
+export async function markKeyBackedUp(): Promise<void> {
   const db = await getDb();
-  const pk = getPublicKey(sk);
-  await db.set<StoredKeypair>(STORE_NAME, { sk: toHex(sk), pk }, KEYPAIR_KEY);
-  cached = { sk, pk };
+  await db.set<boolean>(STORE_NAME, true, BACKED_UP_KEY);
+}
+
+/**
+ * What the app shells ask before the app starts, without creating a key:
+ * 'choose' — there is no key yet (start fresh or bring one),
+ * 'backup' — there is a key that was not backed up yet,
+ * null     — nothing to ask.
+ */
+export async function firstStartStep(): Promise<'choose' | 'backup' | null> {
+  const db = await getDb();
+  if (!(await db.get<StoredKeypair>(STORE_NAME, KEYPAIR_KEY))) return 'choose';
+  return (await db.get<boolean>(STORE_NAME, BACKED_UP_KEY)) ? null : 'backup';
 }
 
 /** The current secret key as `nsec…`, for backing it up. */
