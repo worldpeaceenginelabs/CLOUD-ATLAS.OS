@@ -207,14 +207,12 @@ namespace CloudAtlasOS
             {
                 if (e.Response.StatusCode >= 400 && IsOurs(e.Request.Uri)) Updater.Note(e.Response.StatusCode + " " + e.Request.Uri);
             };
-            web.CoreWebView2Controller.AcceleratorKeyPressed += (s, e) =>
+            // The page has the keyboard focus, so it reports Ctrl+Shift+D to the shell itself.
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                "document.addEventListener('keydown', e => { if (e.ctrlKey && e.shiftKey && e.code === 'KeyD') { e.preventDefault(); window.chrome.webview.postMessage('diagnosis'); } }, true);");
+            core.WebMessageReceived += (s, e) =>
             {
-                if (e.KeyEventKind == CoreWebView2KeyEventKind.KeyDown && e.VirtualKey == (uint)Keys.D
-                    && ModifierKeys == (Keys.Control | Keys.Shift))
-                {
-                    e.Handled = true;
-                    ShowDiagnosis("Diagnosis", true);
-                }
+                if (IsOurs(e.Source) && e.TryGetWebMessageAsString() == "diagnosis") ShowDiagnosis("Diagnosis", true);
             };
             core.NewWindowRequested += (s, e) =>
             {
