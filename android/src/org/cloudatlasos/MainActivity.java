@@ -16,7 +16,6 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -73,16 +72,6 @@ public class MainActivity extends Activity {
                     Manifest.permission.ACCESS_COARSE_LOCATION};
             requestPermissions(wanted, 1);
         }
-    }
-
-    /** No status bar; a swipe from the top shows it for a moment. Android 10 keeps it. */
-    @Override
-    public void onWindowFocusChanged(boolean focused) {
-        super.onWindowFocusChanged(focused);
-        if (!focused || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
-        WindowInsetsController bars = getWindow().getInsetsController();
-        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        bars.hide(WindowInsets.Type.statusBars());
     }
 
     private boolean granted() {
