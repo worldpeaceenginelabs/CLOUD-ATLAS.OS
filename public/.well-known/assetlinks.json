@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "org.cloudatlasos",
+      "sha256_cert_fingerprints": ["0C:D9:53:82:00:DB:CF:2B:FE:B2:DC:3D:51:9F:C3:60:27:B9:20:2E:4B:49:F2:F8:6A:01:00:A3:71:64:DA:72"]
+    }
+  }
+]

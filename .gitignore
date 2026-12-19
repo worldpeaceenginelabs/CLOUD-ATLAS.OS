@@ -1,3 +1,6 @@
+update-private.pem
+caos.keystore
+
 # Logs
 logs
 *.log
