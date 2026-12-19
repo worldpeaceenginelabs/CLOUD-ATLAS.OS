@@ -1,7 +1,7 @@
 name: Windows app
 
-# Builds windows/ on a Windows machine of GitHub. The results are under "Artifacts" of the run in the Actions tab:
-# the plain folder (CloudAtlasOS-windows) and the installer (CloudAtlasOS-Setup-1.0.0L<run number>.exe).
+# Builds windows/ on a Windows machine of GitHub. The result is under "Artifacts" of the run in the Actions tab:
+# CloudAtlasOS-Setup-<AppVersion>L<run number>.zip, which holds the installer of the same name.
 on:
   workflow_dispatch:
   push:
@@ -23,11 +23,12 @@ jobs:
           $iscc = (Get-ChildItem "C:\Program Files*\Inno Setup *\ISCC.exe" | Select-Object -First 1).FullName
           & $iscc "/dRunNumber=${{ github.run_number }}" windows\CloudAtlasOS.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Read the app version from the installer script
+        shell: powershell
+        run: |
+          $version = (Select-String -Path windows\CloudAtlasOS.iss -Pattern '^#define AppVersion "(.+)"').Matches[0].Groups[1].Value
+          "SETUP_NAME=CloudAtlasOS-Setup-${version}L${{ github.run_number }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - uses: actions/upload-artifact@v4
         with:
-          name: CloudAtlasOS-windows
-          path: out
-      - uses: actions/upload-artifact@v4
-        with:
-          name: CloudAtlasOS-Setup
-          path: setup/CloudAtlasOS-Setup-*.exe
+          name: ${{ env.SETUP_NAME }}
+          path: setup/${{ env.SETUP_NAME }}.exe
