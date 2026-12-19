@@ -306,7 +306,7 @@ namespace CloudAtlasOS
             core.ClearVirtualHostNameToFolderMapping(Host);
             core.SetVirtualHostNameToFolderMapping(Host, folder, CoreWebView2HostResourceAccessKind.Allow);
             await core.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache);
-            core.Navigate("https://" + Host + "/");
+            core.Navigate("https://" + Host + "/index.html");
         }
 
         void Wake()
