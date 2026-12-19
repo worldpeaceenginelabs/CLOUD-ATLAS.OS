@@ -42,7 +42,9 @@ namespace CloudAtlasOS
         {
             string path = PendingLink;
             PendingLink = null;
-            return path ?? "";
+            if (path == null) return "";
+            Updater.Note("link handed to the page: " + path);
+            return path;
         }
 
         /// <summary>The page's public key, which goes into the user agent.</summary>
@@ -74,6 +76,31 @@ namespace CloudAtlasOS
             Font = new Font("Segoe UI", 12f),
         };
         readonly ProgressBar noticeBar = new ProgressBar { Dock = DockStyle.Bottom, Height = 8, Maximum = 100 };
+        /// <summary>The diagnosis list over everything, see ShowDiagnosis.</summary>
+        readonly Panel diagnosis = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black, Visible = false };
+        readonly Label diagnosisTitle = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 36,
+            ForeColor = Color.White,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Segoe UI", 12f),
+        };
+        readonly TextBox diagnosisText = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            WordWrap = false,
+            ScrollBars = ScrollBars.Both,
+            BorderStyle = BorderStyle.None,
+            BackColor = Color.Black,
+            ForeColor = Color.LightGray,
+            Font = new Font("Consolas", 9f),
+        };
+        readonly Panel diagnosisButtons = new Panel { Dock = DockStyle.Bottom, Height = 44 };
+        readonly Button diagnosisCopy = new Button { Text = "Copy", Location = new Point(8, 8), Size = new Size(90, 28) };
+        readonly Button diagnosisClose = new Button { Text = "Close", Location = new Point(106, 8), Size = new Size(90, 28) };
         readonly NotifyIcon tray = new NotifyIcon { Visible = true };
         readonly Shell shell = new Shell();
         readonly string pubkeyFile = Path.Combine(Updater.Data, "pubkey");
@@ -82,6 +109,7 @@ namespace CloudAtlasOS
         string shownFolder;
         bool checking;
         bool ready;
+        bool diagnosisClosable;
 
         public MainForm(string link)
         {
@@ -92,10 +120,30 @@ namespace CloudAtlasOS
             StartPosition = FormStartPosition.CenterScreen;
             notice.Controls.Add(noticeText);
             notice.Controls.Add(noticeBar);
+            diagnosisButtons.Controls.Add(diagnosisCopy);
+            diagnosisButtons.Controls.Add(diagnosisClose);
+            diagnosis.Controls.Add(diagnosisText);
+            diagnosis.Controls.Add(diagnosisTitle);
+            diagnosis.Controls.Add(diagnosisButtons);
             Controls.Add(notice);
             Controls.Add(web);
+            Controls.Add(diagnosis);
             notice.BringToFront();
+            diagnosisCopy.Click += (s, e) => Clipboard.SetText(diagnosisText.Text);
+            diagnosisClose.Click += (s, e) => diagnosis.Visible = false;
 
+            // Ctrl+Shift+D opens the diagnosis list. Here when the window has the keys; from the page, see Setup.
+            KeyPreview = true;
+            KeyDown += (s, e) =>
+            {
+                if (e.Control && e.Shift && e.KeyCode == Keys.D)
+                {
+                    e.Handled = true;
+                    ShowDiagnosis("Diagnosis", true);
+                }
+            };
+
+            if (link != "") Updater.Note("link received: " + link);
             shell.PendingLink = link == "" ? null : link;
             shell.Hidden = () => WindowState == FormWindowState.Minimized;
             shell.Alert = () => tray.ShowBalloonTip(5000, "Cloud Atlas OS", "LIVE update", ToolTipIcon.None);
@@ -154,6 +202,20 @@ namespace CloudAtlasOS
                     || e.PermissionKind == CoreWebView2PermissionKind.Notifications;
                 e.State = wanted && IsOurs(e.Uri) ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             };
+            core.ProcessFailed += (s, e) => Updater.Note("page process failed: " + e.ProcessFailedKind);
+            core.WebResourceResponseReceived += (s, e) =>
+            {
+                if (e.Response.StatusCode >= 400 && IsOurs(e.Request.Uri)) Updater.Note(e.Response.StatusCode + " " + e.Request.Uri);
+            };
+            web.CoreWebView2Controller.AcceleratorKeyPressed += (s, e) =>
+            {
+                if (e.KeyEventKind == CoreWebView2KeyEventKind.KeyDown && e.VirtualKey == (uint)Keys.D
+                    && ModifierKeys == (Keys.Control | Keys.Shift))
+                {
+                    e.Handled = true;
+                    ShowDiagnosis("Diagnosis", true);
+                }
+            };
             core.NewWindowRequested += (s, e) =>
             {
                 e.Handled = true;
@@ -187,7 +249,11 @@ namespace CloudAtlasOS
         {
             if (checking) return;
             checking = true;
-            if (!shell.Live)
+            if (shell.Live)
+            {
+                Updater.Note("update skipped: a LIVE ride is running");
+            }
+            else
             {
                 await Task.Run(() => Updater.RefreshAsync(percent =>
                     BeginInvoke(new Action(() => ShowNotice("Updating Cloud Atlas OS… " + percent + " %", percent)))));
@@ -196,10 +262,11 @@ namespace CloudAtlasOS
             string folder = Updater.Current();
             if (folder == null)
             {
-                ShowNotice("Cloud Atlas OS needs an internet connection the first time you open it.", -1);
+                ShowDiagnosis("Cloud Atlas OS needs an internet connection the first time you open it.", false);
                 return;
             }
             notice.Visible = false;
+            if (!diagnosisClosable) diagnosis.Visible = false;
             await ShowPage(folder);
         }
 
@@ -210,6 +277,21 @@ namespace CloudAtlasOS
             noticeBar.Value = Math.Max(percent, 0);
             notice.Visible = true;
             notice.BringToFront();
+        }
+
+        /// <summary>
+        /// The diagnosis list with a button that copies it. `closable`: it was asked for and can be closed again;
+        /// if not, it takes the place of the page that cannot be shown yet.
+        /// </summary>
+        void ShowDiagnosis(string title, bool closable)
+        {
+            diagnosisTitle.Text = title;
+            diagnosisText.Text = Updater.Report(shell.Live);
+            diagnosisText.Select(0, 0);
+            diagnosisClose.Visible = closable;
+            diagnosisClosable = closable;
+            diagnosis.Visible = true;
+            diagnosis.BringToFront();
         }
 
         /// <summary>A new version has a folder of its own: the name then points there and the page starts again.</summary>
@@ -250,7 +332,11 @@ namespace CloudAtlasOS
         void Receive(string path)
         {
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            if (path != "") shell.PendingLink = path;
+            if (path != "")
+            {
+                Updater.Note("link received: " + path);
+                shell.PendingLink = path;
+            }
             Activate();
             Wake();
         }

@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
@@ -10,13 +13,14 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Web.WebView2.Core;
 
 namespace CloudAtlasOS
 {
     /// <summary>
     /// Brings the newest web app onto the device: reads latest.json, checks the signature, downloads the archive,
     /// checks its hash and unpacks it. The page is served from there. Runs without the page, so a broken page
-    /// cannot hold an update back.
+    /// cannot hold an update back. It also keeps the diagnosis list, because every other part already knows it.
     /// </summary>
     static class Updater
     {
@@ -28,11 +32,18 @@ namespace CloudAtlasOS
 
         static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
 
+        const int DiagnosisLines = 200;
+        const string TimeFormat = "yyyy-MM-dd HH:mm:ss";
+        /// <summary>Every line of the diagnosis list starts with the time and two spaces.</summary>
+        const int TimePrefix = 21;
+        static readonly object DiagnosisLock = new object();
+
         /// <summary>Everything the app keeps on this computer.</summary>
         public static readonly string Data = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CloudAtlasOS");
 
         static readonly string AppRoot = Path.Combine(Data, "app");
+        static readonly string DiagnosisFile = Path.Combine(Data, "diagnose.txt");
 
         [DataContract]
         sealed class Manifest
@@ -81,7 +92,11 @@ namespace CloudAtlasOS
                     }
                     Manifest manifest = (Manifest)new DataContractJsonSerializer(typeof(Manifest))
                         .ReadObject(new MemoryStream(Encoding.UTF8.GetBytes(text)));
-                    if (manifest.Version <= stored) return false;
+                    if (manifest.Version <= stored)
+                    {
+                        Note("no newer version at " + source + " (there " + manifest.Version + ", here " + stored + ")");
+                        return false;
+                    }
                     if (!Regex.IsMatch(manifest.FileName, "^app-[0-9a-f]{12}\\.zip$") || !Regex.IsMatch(manifest.Sha256, "^[0-9a-f]{64}$"))
                     {
                         throw new InvalidDataException("Unexpected manifest");
@@ -90,11 +105,13 @@ namespace CloudAtlasOS
                     Directory.CreateDirectory(AppRoot);
                     await DownloadAsync(source + manifest.FileName, manifest.Sha256, download, progress).ConfigureAwait(false);
                     Install(download, manifest.Version);
+                    Note("installed version " + manifest.Version + " from " + source);
                     return true;
                 }
-                catch (Exception)
+                catch (Exception e)
                 {
                     // This source gave nothing usable; the next one may.
+                    Note("update failed from " + source + ": " + e.GetType().Name + ": " + e.Message);
                 }
                 finally
                 {
@@ -102,6 +119,75 @@ namespace CloudAtlasOS
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// Adds a line to the diagnosis list, which keeps the last DiagnosisLines lines in a file. The same text
+        /// twice in a row only moves the time of the last line, so a check at every start does not push out the rest.
+        /// </summary>
+        public static void Note(string text)
+        {
+            lock (DiagnosisLock)
+            {
+                try
+                {
+                    Directory.CreateDirectory(Data);
+                    var lines = File.Exists(DiagnosisFile) ? new List<string>(File.ReadAllLines(DiagnosisFile)) : new List<string>();
+                    string line = DateTime.Now.ToString(TimeFormat, CultureInfo.InvariantCulture) + "  "
+                        + text.Replace('\r', ' ').Replace('\n', ' ');
+                    int last = lines.Count - 1;
+                    if (last >= 0 && lines[last].Length >= TimePrefix && lines[last].Substring(TimePrefix) == line.Substring(TimePrefix))
+                    {
+                        lines[last] = line;
+                    }
+                    else
+                    {
+                        lines.Add(line);
+                    }
+                    while (lines.Count > DiagnosisLines) lines.RemoveAt(0);
+                    File.WriteAllLines(DiagnosisFile, lines);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    // The list only helps to find faults; losing a line must never cause one.
+                }
+            }
+        }
+
+        /// <summary>What "Diagnose" shows: the computer and the app, then the list, newest line first.</summary>
+        public static string Report(bool live)
+        {
+            string web;
+            try
+            {
+                web = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            }
+            catch (Exception)
+            {
+                web = "not found";
+            }
+            var text = new StringBuilder();
+            text.AppendLine("Cloud Atlas OS " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
+            text.AppendLine(RuntimeInformation.OSDescription + (Environment.Is64BitOperatingSystem ? " (64 bit)" : " (32 bit)"));
+            text.AppendLine("WebView2 " + web);
+            text.AppendLine("Web app version here: " + StoredVersion());
+            text.AppendLine("LIVE ride running: " + (live ? "yes" : "no"));
+            text.AppendLine();
+            text.AppendLine("Events, newest first:");
+            lock (DiagnosisLock)
+            {
+                try
+                {
+                    string[] lines = File.Exists(DiagnosisFile) ? File.ReadAllLines(DiagnosisFile) : new string[0];
+                    for (int i = lines.Length - 1; i >= 0; i--) text.AppendLine(lines[i]);
+                    if (lines.Length == 0) text.AppendLine("(none yet)");
+                }
+                catch (IOException e)
+                {
+                    text.AppendLine("(cannot read the list: " + e.Message + ")");
+                }
+            }
+            return text.ToString();
         }
 
         /// <summary>The public key is the embedded update-key.pub: {"n": ..., "e": ...}, both base64url.</summary>

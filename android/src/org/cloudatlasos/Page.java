@@ -84,7 +84,9 @@ final class Page {
         public String takeLink() {
             String path = Page.link;
             Page.link = null;
-            return path == null ? "" : path;
+            if (path == null) return "";
+            Updater.note(app, "link handed to the page: " + path);
+            return path;
         }
 
         /** The page's public key, which goes into the user agent. */
@@ -148,6 +150,7 @@ final class Page {
             /** Android can end the page's process to free memory. Load it again instead of crashing. */
             @Override
             public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
+                Updater.note(app, "page process ended (crashed: " + detail.didCrash() + ")");
                 ViewGroup parent = (ViewGroup) v.getParent();
                 Context base = ((MutableContextWrapper) v.getContext()).getBaseContext();
                 destroy();
@@ -202,6 +205,7 @@ final class Page {
         try {
             File file = root == null ? null : new File(root, "/".equals(path) ? "index.html" : path);
             if (file == null || !file.getCanonicalPath().startsWith(root.getCanonicalPath() + File.separator) || !file.isFile()) {
+                Updater.note(app, "404 " + path);
                 return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", headers, new ByteArrayInputStream(new byte[0]));
             }
             long length = file.length();
@@ -245,6 +249,7 @@ final class Page {
             return new WebResourceResponse(type, type.startsWith("text/") || type.endsWith("json") || type.endsWith("javascript") ? "utf-8" : null,
                 status, status == 206 ? "Partial Content" : "OK", headers, body);
         } catch (IOException e) {
+            Updater.note(app, "500 " + path + ": " + e);
             return new WebResourceResponse("text/plain", "utf-8", 500, "Error", headers, new ByteArrayInputStream(new byte[0]));
         }
     }

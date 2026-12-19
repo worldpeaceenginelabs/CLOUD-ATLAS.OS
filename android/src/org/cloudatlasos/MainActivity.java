@@ -3,9 +3,12 @@ package org.cloudatlasos;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -15,9 +18,11 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.WebView;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** Asks for the permissions, brings the newest web app onto the device and shows it. */
@@ -27,6 +32,12 @@ public class MainActivity extends Activity {
     private LinearLayout notice;
     private TextView noticeText;
     private ProgressBar noticeBar;
+    /** The diagnosis list over everything, see showDiagnosis. */
+    private LinearLayout diagnosis;
+    private TextView diagnosisTitle;
+    private TextView diagnosisText;
+    private Button diagnosisClose;
+    private boolean diagnosisClosable;
     private WebView page;
     private boolean started;
     private boolean checking;
@@ -102,7 +113,9 @@ public class MainActivity extends Activity {
         if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null
                 && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
             Page.link = intent.getData().getPath();
+            Updater.note(this, "link received: " + Page.link);
         }
+        if (KeepService.DIAGNOSE.equals(intent.getAction())) showDiagnosis("Diagnosis", true);
         setIntent(new Intent(this, MainActivity.class));
     }
 
@@ -118,6 +131,7 @@ public class MainActivity extends Activity {
         if (checking) return;
         checking = true;
         Handler ui = new Handler(Looper.getMainLooper());
+        if (Page.live) Updater.note(this, "update skipped: a LIVE ride is running");
         new Thread(() -> {
             boolean installed = !Page.live && Updater.refresh(this, percent ->
                 ui.post(() -> showNotice("Updating Cloud Atlas OS… " + percent + " %", percent)));
@@ -125,10 +139,11 @@ public class MainActivity extends Activity {
                 checking = false;
                 if (isDestroyed()) return;
                 if (Updater.current(this) == null) {
-                    showNotice("Cloud Atlas OS needs an internet connection the first time you open it.", -1);
+                    showDiagnosis("Cloud Atlas OS needs an internet connection the first time you open it.", false);
                     return;
                 }
                 if (notice != null && notice.getParent() != null) root.removeView(notice);
+                if (diagnosis != null && !diagnosisClosable) root.removeView(diagnosis);
                 showPage(installed);
             });
         }).start();
@@ -158,6 +173,48 @@ public class MainActivity extends Activity {
         if (notice.getParent() == null) root.addView(notice);
     }
 
+    /**
+     * The diagnosis list with a button that copies it. `closable`: it was asked for and can be closed again;
+     * if not, it takes the place of the page that cannot be shown yet.
+     */
+    private void showDiagnosis(String title, boolean closable) {
+        if (diagnosis == null) {
+            diagnosis = new LinearLayout(this);
+            diagnosis.setOrientation(LinearLayout.VERTICAL);
+            diagnosis.setBackgroundColor(Color.BLACK);
+            int pad = (int) (16 * getResources().getDisplayMetrics().density);
+            diagnosis.setPadding(pad, pad, pad, pad);
+            diagnosisTitle = new TextView(this);
+            diagnosisTitle.setTextColor(Color.WHITE);
+            diagnosisTitle.setTextSize(16);
+            diagnosisText = new TextView(this);
+            diagnosisText.setTextColor(Color.LTGRAY);
+            diagnosisText.setTextSize(11);
+            diagnosisText.setTypeface(Typeface.MONOSPACE);
+            diagnosisText.setTextIsSelectable(true);
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(diagnosisText);
+            Button copy = new Button(this);
+            copy.setText("Copy");
+            copy.setOnClickListener(v -> getSystemService(ClipboardManager.class)
+                .setPrimaryClip(ClipData.newPlainText("Cloud Atlas OS", diagnosisText.getText())));
+            diagnosisClose = new Button(this);
+            diagnosisClose.setText("Close");
+            diagnosisClose.setOnClickListener(v -> root.removeView(diagnosis));
+            LinearLayout buttons = new LinearLayout(this);
+            buttons.addView(copy);
+            buttons.addView(diagnosisClose);
+            diagnosis.addView(diagnosisTitle);
+            diagnosis.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+            diagnosis.addView(buttons);
+        }
+        diagnosisTitle.setText(title);
+        diagnosisText.setText(Updater.report(this));
+        diagnosisClosable = closable;
+        diagnosisClose.setVisibility(closable ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (diagnosis.getParent() == null) root.addView(diagnosis);
+    }
+
     /** `reload`: a new version was installed, so the page starts again from the files that are there now. */
     private void showPage(boolean reload) {
         page = Page.get(this);
@@ -184,7 +241,8 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         // Back must not destroy the page: go back inside it, else just leave the screen.
-        if (page != null && page.canGoBack()) page.goBack();
+        if (diagnosis != null && diagnosis.getParent() != null && diagnosisClosable) root.removeView(diagnosis);
+        else if (page != null && page.canGoBack()) page.goBack();
         else moveTaskToBack(true);
     }
 

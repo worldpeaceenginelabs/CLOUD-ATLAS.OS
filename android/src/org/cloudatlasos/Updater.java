@@ -1,7 +1,11 @@
 package org.cloudatlasos;
 
 import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.util.Base64;
+import android.webkit.WebView;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -18,12 +22,17 @@ import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.RSAPublicKeySpec;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -31,7 +40,7 @@ import java.util.zip.ZipInputStream;
 /**
  * Brings the newest web app onto the device: reads latest.json, checks the signature, downloads the archive,
  * checks its hash and unpacks it. Page serves the files from there. Runs without the page, so a broken page
- * cannot hold an update back.
+ * cannot hold an update back. It also keeps the diagnosis list, because every other part already knows it.
  */
 final class Updater {
     /** Where the signed archives are published, tried in this order. Each ends with a slash. */
@@ -39,6 +48,10 @@ final class Updater {
         "https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download/",
     };
     private static final int TIMEOUT_MS = 5_000;
+    private static final int DIAGNOSIS_LINES = 200;
+    private static final String TIME_FORMAT = "yyyy-MM-dd HH:mm:ss";
+    /** Every line of the diagnosis list starts with the time and two spaces. */
+    private static final int TIME_PREFIX = TIME_FORMAT.length() + 2;
 
     /** Reports the download in percent. */
     interface Progress {
@@ -74,7 +87,10 @@ final class Updater {
             try {
                 JSONObject manifest = new JSONObject(readText(open(source + "latest.json?t=" + System.currentTimeMillis())));
                 long version = manifest.getLong("version");
-                if (version <= stored) return false;
+                if (version <= stored) {
+                    note(context, "no newer version at " + source + " (there " + version + ", here " + stored + ")");
+                    return false;
+                }
                 String file = manifest.getString("file");
                 String sha256 = manifest.getString("sha256");
                 if (!file.matches("app-[0-9a-f]{12}\\.zip") || !sha256.matches("[0-9a-f]{64}")) {
@@ -84,14 +100,67 @@ final class Updater {
                 root.mkdirs();
                 File archive = download(source + file, sha256, new File(root, "download.tmp"), progress);
                 install(archive, root, version);
+                note(context, "installed version " + version + " from " + source);
                 return true;
             } catch (IOException | GeneralSecurityException | JSONException e) {
                 // This source gave nothing usable; the next one may.
+                note(context, "update failed from " + source + ": " + e);
             } finally {
                 new File(root, "download.tmp").delete();
             }
         }
         return false;
+    }
+
+    /**
+     * Adds a line to the diagnosis list, which keeps the last DIAGNOSIS_LINES lines in a file. The same text
+     * twice in a row only moves the time of the last line, so a check at every start does not push out the rest.
+     */
+    static synchronized void note(Context context, String text) {
+        File file = new File(context.getFilesDir(), "diagnose.txt");
+        List<String> lines = new ArrayList<>();
+        try {
+            if (file.isFile()) lines.addAll(Files.readAllLines(file.toPath(), StandardCharsets.UTF_8));
+            String line = new SimpleDateFormat(TIME_FORMAT, Locale.ROOT).format(new Date()) + "  " + text.replace('\n', ' ');
+            int last = lines.size() - 1;
+            if (last >= 0 && lines.get(last).length() >= TIME_PREFIX
+                    && lines.get(last).substring(TIME_PREFIX).equals(line.substring(TIME_PREFIX))) {
+                lines.set(last, line);
+            } else {
+                lines.add(line);
+            }
+            while (lines.size() > DIAGNOSIS_LINES) lines.remove(0);
+            Files.write(file.toPath(), lines, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            // The list only helps to find faults; losing a line must never cause one.
+        }
+    }
+
+    /** What "Diagnose" shows: the device and the app, then the list, newest line first. */
+    static synchronized String report(Context context) {
+        StringBuilder text = new StringBuilder();
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            text.append("Cloud Atlas OS ").append(info.versionName).append(" (").append(info.getLongVersionCode()).append(")\n");
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+        text.append("Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append("), ")
+            .append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
+        PackageInfo web = WebView.getCurrentWebViewPackage();
+        text.append("WebView ").append(web == null ? "none" : web.packageName + " " + web.versionName).append('\n');
+        text.append("Web app version here: ").append(storedVersion(root(context))).append('\n');
+        text.append("LIVE ride running: ").append(Page.live ? "yes" : "no").append("\n\n");
+        text.append("Events, newest first:\n");
+        try {
+            File file = new File(context.getFilesDir(), "diagnose.txt");
+            List<String> lines = file.isFile() ? Files.readAllLines(file.toPath(), StandardCharsets.UTF_8) : new ArrayList<>();
+            for (int i = lines.size() - 1; i >= 0; i--) text.append(lines.get(i)).append('\n');
+            if (lines.isEmpty()) text.append("(none yet)\n");
+        } catch (IOException e) {
+            text.append("(cannot read the list: ").append(e).append(")\n");
+        }
+        return text.toString();
     }
 
     private static InputStream open(String address) throws IOException {

@@ -22,6 +22,8 @@ import android.os.PowerManager;
 /** Keeps the process, the CPU and the position source awake until "Exit" is tapped in the notification. */
 public class KeepService extends Service implements LocationListener {
     private static final String EXIT = "org.cloudatlasos.EXIT";
+    /** Sent to MainActivity by the "Diagnose" button of the notification. */
+    static final String DIAGNOSE = "org.cloudatlasos.DIAGNOSE";
 
     private PowerManager.WakeLock wakeLock;
     private boolean running;
@@ -64,12 +66,16 @@ public class KeepService extends Service implements LocationListener {
             new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent exit = PendingIntent.getService(this, 1,
             new Intent(this, KeepService.class).setAction(EXIT), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent diagnose = PendingIntent.getActivity(this, 2,
+            new Intent(this, MainActivity.class).setAction(DIAGNOSE), PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(this, "keep")
             .setSmallIcon(R.drawable.ic_status)
             .setContentTitle("Cloud Atlas OS is running")
             .setContentIntent(open)
             .addAction(new Notification.Action.Builder(
                 Icon.createWithResource(this, R.drawable.ic_status), "Exit", exit).build())
+            .addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_status), "Diagnose", diagnose).build())
             .setOngoing(true)
             .build();
         startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
