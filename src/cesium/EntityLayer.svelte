@@ -60,6 +60,9 @@
   /** Set by App.svelte from the current URL (see its own header comment) — the resource (author + d-tag) this deep link should open, once it's known locally. */
   export let deepLink: DeepLink | null = null;
 
+  /** The page runs in a browser, not in an app: handed to EntityDetails, whose Edit and Delete then only say that they need the app. */
+  export let inBrowser = false;
+
   /** Hands the secret key (`nsec…`) to the profile panel on click — supplied by App.svelte, this component never touches the key store. */
   export let loadNsec: () => Promise<string>;
 
@@ -458,6 +461,8 @@
 record={selectedRecord}
 ownPubkey={$appStore.ownPubkey}
 busy={$appStore.inFlight}
+{inBrowser}
+on:appOnly={() => dispatch('appOnly')}
 on:close={() => {
 selectedId = null;
 closeTemporary();

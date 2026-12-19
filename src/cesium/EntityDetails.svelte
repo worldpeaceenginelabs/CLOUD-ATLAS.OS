@@ -104,6 +104,8 @@
    * that far: every owner action below is disabled while it's true.
    */
   export let busy = false;
+  /** The page runs in a browser, not in an app: Edit and Delete only say that they need the app (`appOnly`). */
+  export let inBrowser = false;
 
   const dispatch = createEventDispatcher();
 
@@ -299,6 +301,7 @@
   }
 
   function startEdit() {
+    if (inBrowser) return void dispatch('appOnly');
     if (locked || !record || record.kind !== 'mission') return;
     loadFormFrom(record);
     editing = true;
@@ -350,6 +353,7 @@
   }
 
   function requestDelete() {
+    if (inBrowser) return void dispatch('appOnly');
     if (locked || !record) return;
     dispatch('delete', record);
     close(); // optimistic — the record disappears from the map once the tombstone round-trips; no reason to keep showing it now

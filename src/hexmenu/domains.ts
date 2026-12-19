@@ -794,7 +794,16 @@ export const DOMAINS: DomainConfig[] = [
 // same hex-menu engine redefines DOMAINS above plus this section —
 // HexMenu.svelte itself stays untouched.
 
-export interface ModeConfig {
+// What a hex of any kind (mode, action or placeholder hex) can carry. HexMenu only asks for these flags, it never
+// knows which hex is which.
+export interface HexFlags {
+  // The first click ever, in an app, opens OperatorAgreement instead (today: LIVE, OFFER, mission 2).
+  requiresOperatorAgreement?: true;
+  // In a browser a click opens the "Get the full app" window with this text instead (today: LIVE, OFFER, missions).
+  requiresApp?: string;
+}
+
+export interface ModeConfig extends HexFlags {
   id: string;
   label: string;
   noop?: true; // inert placeholder hex (today: BBQ) — renders, does nothing on click
@@ -803,22 +812,24 @@ export interface ModeConfig {
   // HexMenu checks this flag rather than any mode's id, so renaming or
   // replacing 'listings' in a different app needs no HexMenu.svelte edit.
   genericFlow?: true;
-  // Clicking this mode for the first time ever opens OperatorAgreement
-  // instead (today: LIVE, LISTINGS) — see HexMenu's requiresOperatorAgreement().
-  requiresOperatorAgreement?: true;
   // For a mode that's neither genericFlow nor a SHORTCUT_MODES entry —
   // a reserved placeholder with no flow wired up yet (today: 'next').
   // Its hexagons render at row 1 and go nowhere.
-  placeholderNodes?: { id: string; label: string }[];
+  placeholderNodes?: (HexFlags & { id: string; label: string })[];
 }
+
+const MISSIONS_NEED_APP = 'Missions can only be created in the Cloud Atlas OS app. This helps keep spam out.';
 
 // Row 0 (header). 'listings' is the one mode that drives the generic
 // ACTION → DOMAIN → MODEL flow below (see `genericFlow`); every other
 // mode is either a SHORTCUT_MODES entry (bound to one fixed
 // domain/model) or, like 'next', just shows its own placeholderNodes.
 export const MODES: ModeConfig[] = [
-  { id: 'live', label: 'LIVE', requiresOperatorAgreement: true },
-  { id: 'listings', label: 'LISTINGS', genericFlow: true, requiresOperatorAgreement: true },
+  {
+    id: 'live', label: 'LIVE', requiresOperatorAgreement: true,
+    requiresApp: 'LIVE is available only in the Cloud Atlas OS app, with alerts and location updates even when your screen is off.',
+  },
+  { id: 'listings', label: 'LISTINGS', genericFlow: true },
   {
     id: 'next', label: 'NEXT',
     placeholderNodes: [
@@ -826,10 +837,10 @@ export const MODES: ModeConfig[] = [
       // HexMenu, and three lines is the most a hex holds. The mission
       // numbers are implicit (hex order + locks); m1..m4 are the ids
       // HexMenu's MISSION_MODALS keys on, not something shown.
-      { id: 'm1', label: 'FREE YOUR\nWORK' },
-      { id: 'm2', label: 'FREE YOUR\nWORLD' },
+      { id: 'm1', label: 'FREE YOUR\nWORK', requiresApp: MISSIONS_NEED_APP },
+      { id: 'm2', label: 'FREE YOUR\nWORLD', requiresApp: MISSIONS_NEED_APP, requiresOperatorAgreement: true },
       { id: 'm3', label: 'UNDERSTAND\nYOUR WORLD' },
-      { id: 'm4', label: 'INHABIT IT\nDIFFERENTLY' },
+      { id: 'm4', label: 'INHABIT IT\nDIFFERENTLY', requiresApp: MISSIONS_NEED_APP },
     ],
   },
   { id: 'bbq', label: 'BBQ', noop: true },
@@ -866,7 +877,7 @@ export const SHORTCUT_MODES: ShortcutModeConfig[] = [
   },
 ];
 
-export interface ActionConfig {
+export interface ActionConfig extends HexFlags {
   id: 'offer' | 'search'; // the value stored as selAction; also the row-1 hex id under 'listings'
   label: string;          // row-1 hex label under 'listings'
   submitNodeId: string;   // hex id for the final form-row button
@@ -879,7 +890,11 @@ export interface ActionConfig {
 // same `action` values from their own buttons instead of showing this
 // row (see shortcutNodes/actionNodes in HexMenu.svelte).
 export const ACTIONS: ActionConfig[] = [
-  { id: 'offer', label: 'OFFER', submitNodeId: 'submit', submitLabel: 'SUBMIT', submitEvent: 'offerSubmit' },
+  {
+    id: 'offer', label: 'OFFER', submitNodeId: 'submit', submitLabel: 'SUBMIT', submitEvent: 'offerSubmit',
+    requiresOperatorAgreement: true,
+    requiresApp: 'Offers can only be created in the Cloud Atlas OS app. This helps keep spam off the map.',
+  },
   { id: 'search', label: 'SEARCH', submitNodeId: 'gosearch', submitLabel: 'SEARCH', submitEvent: 'searchSubmit' },
 ];
 

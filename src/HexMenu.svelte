@@ -210,6 +210,8 @@
 
   // The first-run tour opens rows just to point at them: no click, so no agreement and no events.
   export let tour = null;
+  // The page runs in a browser, not in an app: the hexes that need the app only say so (`requiresApp` in domains.ts).
+  export let inBrowser = false;
   let touring = false;
   $: applyTour(tour);
 
@@ -265,24 +267,29 @@
     missionModal = null;
   }
 
+  // ─── FLAGS OF A HEX ───
+  // `requiresOperatorAgreement` and `requiresApp` sit in domains.ts on a mode, an action or a placeholder hex of a
+  // mode; HexMenu only asks by id, whatever kind of hex it is.
+  const HEXES = [...MODES, ...ACTIONS, ...MODES.flatMap(m => m.placeholderNodes ?? [])];
+  const appTextOf = (id: string) => HEXES.find(h => h.id === id)?.requiresApp;
+
   // ─── OPERATOR AGREEMENT ───
-  // The first-ever click on a gated hex (LIVE, LISTINGS) opens
+  // The first-ever click on a gated hex (LIVE, OFFER, mission 2) opens
   // OperatorAgreement instead of doing what the click would normally do.
-  // Which hexes are gated is data, not a literal here: a MODES entry in
-  // domains.ts carries `requiresOperatorAgreement: true`, same
-  // "domains.ts owns the ids, HexMenu only asks a flag" split as
-  // noop/genericFlow. Accepting persists one boolean (same pattern as
+  // Which hexes are gated is data, not a literal here: `requiresOperatorAgreement: true`
+  // in domains.ts, same "domains.ts owns the ids, HexMenu only asks a flag"
+  // split as noop/genericFlow. Accepting persists one boolean (same pattern as
   // MISSIONS_UNLOCK_KEY — no store) and replays the click that triggered
   // it; closing without accepting leaves everything untouched, so the
-  // next click on a gated hex asks again. Every other hex (OFFER,
-  // SEARCH, missions, ...) never reaches this check.
+  // next click on a gated hex asks again. Every other hex (SEARCH,
+  // the other missions, ...) never reaches this check.
   const OPERATOR_ACCEPT_KEY = 'cloud-atlas-operator-accepted';
   let operatorAccepted = false;
   let operatorAgreementOpen = false;
   let pendingGatedId: string | null = null;
 
   function requiresOperatorAgreement(id) {
-    return MODES.some(m => m.id === id && m.requiresOperatorAgreement);
+    return HEXES.some(h => h.id === id && h.requiresOperatorAgreement);
   }
 
   function closeOperatorAgreement() {
@@ -404,9 +411,16 @@
 
     // Same scoping for an open OperatorAgreement: any new HexMenu
     // interaction dismisses it (and drops the held-back click). A gated
-    // click below simply reopens it, so re-clicking LIVE/LISTINGS is exactly
+    // click below simply reopens it, so re-clicking LIVE/OFFER is exactly
     // how a person who closed it without accepting gets asked again.
     if (operatorAgreementOpen) closeOperatorAgreement();
+
+    // In a browser a hex that needs the app opens nothing; the text goes up.
+    const appText = inBrowser ? appTextOf(id) : undefined;
+    if (appText) {
+      dispatch('needApp', appText);
+      return;
+    }
 
     if (!operatorAccepted && requiresOperatorAgreement(id)) {
       pendingGatedId = id;
@@ -560,8 +574,10 @@
   // that's why there is no extra "Coming Soon" line anymore; the lock
   // already says it. Every other placeholder hex is unaffected
   // (m.id === 'm1' ? false : ... only ever matches m1–m4's own ids).
+  // In a browser every hex that needs the app looks locked, but stays clickable: the click says why.
   $: placeholderNodes = activeMode?.placeholderNodes ? activeMode.placeholderNodes.map((m, i) => {
-    const locked = m.id === 'm1' ? false : m.id === 'm2' ? !missionsUnlocked : true;
+    const needsApp = inBrowser && !!m.requiresApp;
+    const locked = needsApp || (m.id === 'm1' ? false : m.id === 'm2' ? !missionsUnlocked : true);
     const label = locked ? `🔒\n${m.label}` : m.label;
     // `locked` alone still drives the lock icon/label/dimmed opacity
     // below, unchanged. `blockClicks` is the separate, click-specific
@@ -571,7 +587,7 @@
     // but clickable, since it opens Omnipedia's own teaser rather than
     // an actual unlocked mission. m4 has no teaser, so it stays fully
     // inert like before.
-    const blockClicks = locked && m.id !== 'm3';
+    const blockClicks = locked && m.id !== 'm3' && !needsApp;
     return { id: m.id, label, col: i, lrow: 1, locked, blockClicks };
   }) : [];
 

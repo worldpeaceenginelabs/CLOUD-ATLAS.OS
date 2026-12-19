@@ -14,6 +14,7 @@
   import type { DeepLink } from "./orchestrator/appStore";
   import MissionTV from "./missions/MissionTV.svelte";
   import About from "./shared/About.svelte";
+  import ModalHeader from "./shared/ModalHeader.svelte";
   import ProgressBar from "./shared/ProgressBar.svelte";
   import Onboarding from "./onboarding/Onboarding.svelte";
   import type { TourView, TourMenu } from "./onboarding/steps";
@@ -122,7 +123,12 @@
   const LINK_HANDED_OVER = 'The link will open in your other window. You can close this one and go back there.';
   const NO_LINKS = 'You can’t open links while live.';
   const NOT_A_LINK = 'That is not a Cloud Atlas OS link.';
+  const APP_ONLY = 'This works only in the Cloud Atlas OS app.';
   const TOAST_MS = 6000;
+  // The newest release carries both files under these names.
+  const RELEASE = 'https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download';
+  const ANDROID_FILE = `${RELEASE}/CloudAtlasOS.apk`;
+  const WINDOWS_FILE = `${RELEASE}/CloudAtlasOS-Setup.exe`;
 
   /** Live: from searching or offering until the ride is over. */
   const isLive = (status: string | undefined) => status === 'searching' || status === 'confirming' || status === 'matched';
@@ -147,6 +153,8 @@
   let pendingLink: DeepLink | null = null;
   /** A link a second window has left, waiting for Yes or No. */
   let offeredLink: DeepLink | null = null;
+  /** The text of the "Get the full app" window; null while it is closed. */
+  let needApp: string | null = null;
   let toast = '';
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -386,6 +394,8 @@
     <div class="background-layer" class:hidden={fullGlobe}>
       <HexMenu
         tour={tourMenu}
+        inBrowser={!shell()}
+        on:needApp={(e) => (needApp = e.detail)}
         locked={$appStore.submitting || $appStore.inFlight || !!$appStore.live || !!$appStore.liveStart}
         liveOpen={!!$appStore.live}
         repick={$appStore.repick}
@@ -421,6 +431,8 @@
       <EntityLayer
         bind:this={entityLayer}
         {deepLink}
+        inBrowser={!shell()}
+        on:appOnly={() => showToast(APP_ONLY)}
         on:delete={handleDeleteRequest}
         on:missionSubmit={handleMissionSubmit}
         on:importKey={handleImportKey}
@@ -494,6 +506,21 @@
       <div class="link-actions">
         <button on:click={() => (offeredLink = null)}>No</button>
         <button class="yes" on:click={openOfferedLink}>Yes</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if needApp}
+  <div class="link-backdrop">
+    <div class="link-dialog app-dialog glass-window" role="dialog" aria-modal="true" aria-label="Get the full app">
+      <ModalHeader title="Get the full app" onClose={() => (needApp = null)} />
+      <div class="app-body">
+        <p>{needApp}</p>
+        <div class="link-actions">
+          <a href={ANDROID_FILE}>Android</a>
+          <a href={WINDOWS_FILE}>Windows</a>
+        </div>
       </div>
     </div>
   </div>
@@ -640,6 +667,27 @@
     font: inherit;
     font-weight: 600;
     cursor: pointer;
+  }
+
+  .link-actions a {
+    flex: 1;
+    padding: 0.55em 1em;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
+    color: #0b0b0d;
+    font-weight: 600;
+    text-align: center;
+    text-decoration: none;
+  }
+
+  /* The header bar sits flush with the edge of the window. */
+  .app-dialog {
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .app-body {
+    padding: 1.4em;
   }
 
   .link-actions button.yes {
