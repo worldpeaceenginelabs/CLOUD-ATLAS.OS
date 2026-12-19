@@ -33,10 +33,6 @@ Source: "..\out\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 Name: "{autoprograms}\Cloud Atlas OS"; Filename: "{app}\CloudAtlasOS.exe"
 Name: "{autodesktop}\Cloud Atlas OS"; Filename: "{app}\CloudAtlasOS.exe"; Tasks: desktopicon
 
-; The app writes the cloudatlasos:// link itself at every start; this entry only makes the uninstaller remove it.
-[Registry]
-Root: HKCU; Subkey: "Software\Classes\cloudatlasos"; Flags: uninsdeletekey
-
 [Run]
 Filename: "{app}\CloudAtlasOS.exe"; Description: "{cm:LaunchProgram,Cloud Atlas OS}"; Flags: nowait postinstall skipifsilent
 

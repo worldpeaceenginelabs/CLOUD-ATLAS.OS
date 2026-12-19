@@ -4,7 +4,6 @@ using System.Drawing;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,8 +21,6 @@ namespace CloudAtlasOS
         internal Func<bool> Hidden;
         internal Action Alert;
         internal Action<string> Identified;
-        /// <summary>The path of a link that was tapped outside and waits for the page.</summary>
-        internal string PendingLink;
         /// <summary>A LIVE ride is running: no update is taken then.</summary>
         internal bool Live;
 
@@ -35,16 +32,6 @@ namespace CloudAtlasOS
         public bool hidden()
         {
             return Hidden();
-        }
-
-        /// <summary>The link that waits for the page, once; empty if there is none.</summary>
-        public string takeLink()
-        {
-            string path = PendingLink;
-            PendingLink = null;
-            if (path == null) return "";
-            Updater.Note("link handed to the page: " + path);
-            return path;
         }
 
         /// <summary>The page's public key, which goes into the user agent.</summary>
@@ -111,7 +98,7 @@ namespace CloudAtlasOS
         bool ready;
         bool diagnosisClosable;
 
-        public MainForm(string link)
+        public MainForm()
         {
             Text = "Cloud Atlas OS";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -143,8 +130,6 @@ namespace CloudAtlasOS
                 }
             };
 
-            if (link != "") Updater.Note("link received: " + link);
-            shell.PendingLink = link == "" ? null : link;
             shell.Hidden = () => WindowState == FormWindowState.Minimized;
             shell.Alert = () => tray.ShowBalloonTip(5000, "Cloud Atlas OS", "LIVE update", ToolTipIcon.None);
             shell.Identified = pubkey =>
@@ -182,7 +167,7 @@ namespace CloudAtlasOS
                 return;
             }
             await Setup(web.CoreWebView2);
-            ListenForLinks();
+            ListenForSecondStart();
             ready = true;
             await UpdateAsync();
         }
@@ -314,8 +299,8 @@ namespace CloudAtlasOS
             web.CoreWebView2?.ExecuteScriptAsync("document.dispatchEvent(new Event('visibilitychange'))");
         }
 
-        /// <summary>A second start hands its link to this window through a named pipe.</summary>
-        void ListenForLinks()
+        /// <summary>A second start calls this window through a named pipe.</summary>
+        void ListenForSecondStart()
         {
             new Thread(() =>
             {
@@ -324,22 +309,16 @@ namespace CloudAtlasOS
                     using (var server = new NamedPipeServerStream(Program.PipeName, PipeDirection.In))
                     {
                         server.WaitForConnection();
-                        string text = new StreamReader(server, Encoding.UTF8).ReadToEnd();
                         if (IsDisposed) return;
-                        BeginInvoke(new Action(() => Receive(Program.LinkPath(text))));
+                        BeginInvoke(new Action(BringForward));
                     }
                 }
             }) { IsBackground = true }.Start();
         }
 
-        void Receive(string path)
+        void BringForward()
         {
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            if (path != "")
-            {
-                Updater.Note("link received: " + path);
-                shell.PendingLink = path;
-            }
             Activate();
             Wake();
         }

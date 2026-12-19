@@ -2,7 +2,7 @@
  * windowLock.ts — One window of this browser runs the app (Web Locks API).
  * A second one only shows where to go: it starts nothing and never takes the
  * first one's place. A link it was opened with can be left for the first one.
- * A link tapped outside the app (Android, Windows) arrives the same way, through the shell.
+ * A link tapped outside the app (Android) arrives the same way, through the shell.
  */
 
 import { shell } from './shell';
@@ -56,7 +56,7 @@ export function handLinkOver(path: string): void {
  * it later.
  */
 export function takeHandedLink(): string | null {
-  const fromShell = shell()?.takeLink();
+  const fromShell = shell()?.takeLink?.();
   if (fromShell) return fromShell;
   const left = localStorage.getItem(LINK_KEY);
   if (left === null) return null;

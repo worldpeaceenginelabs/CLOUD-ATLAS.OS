@@ -175,12 +175,15 @@
   function openOfferedLink() {
     pendingLink = offeredLink;
     offeredLink = null;
-    enterApp();
   }
 
-  /** A link pasted into the app: the whole https link, the path or cloudatlasos://…; only the path counts. */
+  // The question about a link is asked only when the app is open: key question done, splash left, tour closed.
+  // Until then the link waits.
+  $: appOpen = !firstStart && !showPicture && !onboardingOpen;
+
+  /** A link pasted into the app: the whole https link or the path; only the path counts. */
   function openPastedLink(e: CustomEvent<string>) {
-    const link = parseDeepLinkPath(e.detail.trim().replace(/^(https?:\/\/[^/]+|cloudatlasos:\/\/)/i, '').split(/[?#]/)[0]);
+    const link = parseDeepLinkPath(e.detail.trim().replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0]);
     if (!link) {
       showToast(NOT_A_LINK);
       return;
@@ -188,9 +191,6 @@
     aboutOpen = false;
     pendingLink = link;
   }
-
-  // Browser on Windows, on a link to a post: the desktop app opens it (cloudatlasos://<path>).
-  let desktopLink = '';
 
   const shortLink = (link: DeepLink) => `…/${link.domain}/${link.author.slice(0, 4)}…${link.author.slice(-4)}/…`;
 
@@ -326,7 +326,6 @@
     }
     if (shell()) firstStart = await firstStartStep();
     role = 'main';
-    if (link && !shell() && /Windows/i.test(navigator.userAgent)) desktopLink = `cloudatlasos://${window.location.pathname.replace(/^\//, '')}`;
     // A link left before this page was (re)loaded, then the one in the URL.
     collectHandedLink();
     pendingLink = link;
@@ -488,7 +487,7 @@
 {/if}
 </div>
 
-{#if offeredLink}
+{#if offeredLink && appOpen}
   <div class="link-backdrop">
     <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Open link">
       <p>Open <b>{shortLink(offeredLink)}</b> here? Unsaved changes will be lost.</p>
@@ -502,10 +501,6 @@
 
 {#if toast}
   <button class="toast" aria-live="polite" on:click={() => (toast = '')}>{toast}</button>
-{/if}
-
-{#if desktopLink}
-  <a class="desktop-link" href={desktopLink} on:click={() => (desktopLink = '')}>Open in the desktop app</a>
 {/if}
 
 <!-- DIAG -->
@@ -670,25 +665,6 @@
     color: #fff;
     font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     cursor: pointer;
-  }
-
-  .desktop-link {
-    position: fixed;
-    left: 50%;
-    top: 1em;
-    transform: translateX(-50%);
-    z-index: 1100;
-    width: max-content;
-    max-width: calc(100vw - 2em);
-    padding: 0.7em 1.2em;
-    border-radius: 999px;
-    border: var(--glass-border);
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    color: #fff;
-    text-decoration: none;
-    font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
   /* Round-cornered glass buttons (MissionTV, About, Fullscreen/Split View)
