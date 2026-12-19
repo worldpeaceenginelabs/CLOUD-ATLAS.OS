@@ -19,6 +19,7 @@
   import type { TourView, TourMenu } from "./onboarding/steps";
     import { exportNsec } from "./orchestrator/keyManager";
   import { claimWindow, handLinkOver, takeHandedLink } from "./shared/windowLock";
+  import { shell } from "./shared/shell";
   import { loadLiveSession } from "./live/liveSessionStore";
 
   import {
@@ -98,10 +99,15 @@
   const NO_LINKS_ELSEWHERE = 'Cloud Atlas OS is already open in another window. You can’t open links while live.';
   const LINK_HANDED_OVER = 'The link will open in your other window. You can close this one and go back there.';
   const NO_LINKS = 'You can’t open links while live.';
+  const NOT_A_LINK = 'That is not a Cloud Atlas OS link.';
   const TOAST_MS = 6000;
 
   /** Live: from searching or offering until the ride is over. */
   const isLive = (status: string | undefined) => status === 'searching' || status === 'confirming' || status === 'matched';
+
+  // The app around the page learns who this is and when a LIVE ride runs (no update is taken then).
+  $: if ($appStore.ownPubkey) shell()?.identify($appStore.ownPubkey);
+  $: shell()?.live(isLive($appStore.live?.status));
 
   async function startAsSecondWindow(link: DeepLink | null) {
     // The running window stores its ride: asked there, not at the window, which may be asleep.
@@ -148,6 +154,20 @@
     offeredLink = null;
     enterApp();
   }
+
+  /** A link pasted into the app: the whole https link, the path or cloudatlasos://…; only the path counts. */
+  function openPastedLink(e: CustomEvent<string>) {
+    const link = parseDeepLinkPath(e.detail.trim().replace(/^(https?:\/\/[^/]+|cloudatlasos:\/\/)/i, '').split(/[?#]/)[0]);
+    if (!link) {
+      showToast(NOT_A_LINK);
+      return;
+    }
+    aboutOpen = false;
+    pendingLink = link;
+  }
+
+  // Browser on Windows, on a link to a post: the desktop app opens it (cloudatlasos://<path>).
+  let desktopLink = '';
 
   const shortLink = (link: DeepLink) => `…/${link.domain}/${link.author.slice(0, 4)}…${link.author.slice(-4)}/…`;
 
@@ -282,6 +302,7 @@
       return;
     }
     role = 'main';
+    if (link && !shell() && /Windows/i.test(navigator.userAgent)) desktopLink = `cloudatlasos://${window.location.pathname.replace(/^\//, '')}`;
     // A link left before this page was (re)loaded, then the one in the URL.
     collectHandedLink();
     pendingLink = link;
@@ -405,7 +426,7 @@
     </button>
 
     {#if aboutOpen}
-      <About on:close={() => (aboutOpen = false)} />
+      <About on:close={() => (aboutOpen = false)} on:openLink={openPastedLink} />
     {/if}
 
     {#if $appStore.liveRestored}
@@ -447,6 +468,10 @@
 
 {#if toast}
   <button class="toast" aria-live="polite" on:click={() => (toast = '')}>{toast}</button>
+{/if}
+
+{#if desktopLink}
+  <a class="desktop-link" href={desktopLink} on:click={() => (desktopLink = '')}>Open in the desktop app</a>
 {/if}
 
 <!-- DIAG -->
@@ -611,6 +636,25 @@
     color: #fff;
     font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     cursor: pointer;
+  }
+
+  .desktop-link {
+    position: fixed;
+    left: 50%;
+    top: 1em;
+    transform: translateX(-50%);
+    z-index: 1100;
+    width: max-content;
+    max-width: calc(100vw - 2em);
+    padding: 0.7em 1.2em;
+    border-radius: 999px;
+    border: var(--glass-border);
+    background: var(--glass-bg);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    color: #fff;
+    text-decoration: none;
+    font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
   /* Round-cornered glass buttons (MissionTV, About, Fullscreen/Split View)

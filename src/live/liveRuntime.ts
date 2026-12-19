@@ -77,6 +77,7 @@ import {
   type StoredOrder,
 } from './liveSessionStore';
 import { createLiveWakeLock } from './wakeLock';
+import { shell } from '../shared/shell';
 import { diagReset, diagInfo, diagClock, diagLine, diagConnected, diagFrame, diagLink } from './liveDiag'; // DIAG
 
 /** The hooks the pipeline's results go to. */
@@ -110,9 +111,6 @@ export type LiveRuntimeApi = ReturnType<typeof createLiveRuntime>;
  * steps looks at it. What they send waits in the outbox for one.
  */
 const WITHOUT_TIME: ReadonlySet<LiveInput['type']> = new Set(['dismiss', 'cancel', 'userEnd', 'userAccept', 'userReject', 'userPill', 'partnerBlocked', 'acceptTimeout']);
-
-/** The Android app around the page (the WebView has no notifications of its own). */
-const shell = () => (globalThis as { CaosShell?: { alert(): void; hidden(): boolean } }).CaosShell;
 
 const appHidden = (): boolean => shell()?.hidden() ?? (typeof document !== 'undefined' && document.visibilityState === 'hidden');
 

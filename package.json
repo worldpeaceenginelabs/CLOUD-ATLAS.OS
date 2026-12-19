@@ -11,7 +11,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node tests/run.mjs"
+    "test": "node tests/run.mjs",
+    "release": "node scripts/pack-app.mjs release"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^3.1.1",

@@ -1,0 +1,21 @@
+name: Windows app
+
+# Builds windows/ on a Windows machine of GitHub. The result is under "Artifacts" of the run in the Actions tab.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'windows/**'
+      - 'update-key.pub'
+      - '.github/workflows/windows.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: dotnet build windows/CloudAtlasOS.csproj -c Release -o out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CloudAtlasOS-windows
+          path: out

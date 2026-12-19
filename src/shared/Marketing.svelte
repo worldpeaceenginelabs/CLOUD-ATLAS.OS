@@ -14,6 +14,7 @@
   // -----------------------------------------------------------------------
   import { createEventDispatcher } from 'svelte';
   import ModalHeader from './ModalHeader.svelte';
+  import { shell } from './shell';
 
   export let domain = '';
   export let author = '';
@@ -39,6 +40,8 @@
 
   // Always the real domain, whichever copy of the app the link is shared from.
   const shareUrl = url || `https://cloudatlasos.org/${domain}/${author}/${dTag}`;
+  // In the apps also the link without the domain: they open it from the "Paste a link" field if the domain is gone.
+  const appLink = `${domain}/${author}/${dTag}`;
   const encodedText = encodeURIComponent(text);
   const encodedUrl = encodeURIComponent(shareUrl);
 
@@ -56,6 +59,7 @@
   ];
 
   let linkCopied = false;
+  let appLinkCopied = false;
   let textCopied = false;
 
   async function copy(value: string): Promise<boolean> {
@@ -71,6 +75,12 @@
     if (!(await copy(shareUrl))) return;
     linkCopied = true;
     setTimeout(() => (linkCopied = false), 2000);
+  }
+
+  async function copyAppLink() {
+    if (!(await copy(appLink))) return;
+    appLinkCopied = true;
+    setTimeout(() => (appLinkCopied = false), 2000);
   }
 
   /** For the networks that take no text: the whole message, to paste by hand. */
@@ -100,6 +110,13 @@
         <input class="link-input" type="text" readonly value={shareUrl} on:click={(e) => e.currentTarget.select()} />
         <button class="copy-btn" on:click={copyLink}>{linkCopied ? 'Copied!' : 'Copy'}</button>
       </div>
+
+      {#if shell() && !url}
+        <div class="link-row">
+          <input class="link-input" type="text" readonly value={appLink} on:click={(e) => e.currentTarget.select()} />
+          <button class="copy-btn" on:click={copyAppLink}>{appLinkCopied ? 'Copied!' : 'Copy'}</button>
+        </div>
+      {/if}
     {/if}
 
     <div class="share-row">

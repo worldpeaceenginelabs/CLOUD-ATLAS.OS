@@ -8,15 +8,28 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 
-/** Asks for the permissions and shows the page. */
+/** Asks for the permissions, brings the newest web app onto the device and shows it. */
 public class MainActivity extends Activity {
     private FrameLayout root;
+    /** Shown instead of the page while an update loads, or when there is nothing to show yet. */
+    private LinearLayout notice;
+    private TextView noticeText;
+    private ProgressBar noticeBar;
+    private WebView page;
+    private boolean started;
+    private boolean checking;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -37,6 +50,7 @@ public class MainActivity extends Activity {
             root.setFitsSystemWindows(true);
         }
         setContentView(root);
+        receive(getIntent());
 
         if (granted()) {
             start();
@@ -79,9 +93,78 @@ public class MainActivity extends Activity {
 
     private void start() {
         startForegroundService(new Intent(this, KeepService.class));
-        WebView page = Page.get(this);
-        if (page.getParent() != null) ((ViewGroup) page.getParent()).removeView(page);
-        root.addView(page);
+        started = true;
+        update();
+    }
+
+    /** A link that was tapped outside (App Links) waits for the page to take it. */
+    private void receive(Intent intent) {
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null
+                && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            Page.link = intent.getData().getPath();
+        }
+        setIntent(new Intent(this, MainActivity.class));
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        receive(intent);
+        Page.wake();
+    }
+
+    /** At every start and every return to the screen, except while a LIVE ride runs. */
+    private void update() {
+        if (checking) return;
+        checking = true;
+        Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            boolean installed = !Page.live && Updater.refresh(this, percent ->
+                ui.post(() -> showNotice("Updating Cloud Atlas OS… " + percent + " %", percent)));
+            ui.post(() -> {
+                checking = false;
+                if (isDestroyed()) return;
+                if (Updater.current(this) == null) {
+                    showNotice("Cloud Atlas OS needs an internet connection the first time you open it.", -1);
+                    return;
+                }
+                if (notice != null && notice.getParent() != null) root.removeView(notice);
+                showPage(installed);
+            });
+        }).start();
+    }
+
+    private void showNotice(String text, int percent) {
+        if (notice == null) {
+            notice = new LinearLayout(this);
+            notice.setOrientation(LinearLayout.VERTICAL);
+            notice.setGravity(Gravity.CENTER);
+            notice.setBackgroundColor(Color.BLACK);
+            int pad = (int) (32 * getResources().getDisplayMetrics().density);
+            notice.setPadding(pad, pad, pad, pad);
+            noticeText = new TextView(this);
+            noticeText.setTextColor(Color.WHITE);
+            noticeText.setTextSize(16);
+            noticeText.setGravity(Gravity.CENTER);
+            noticeBar = new ProgressBar(this, null, android.R.style.Widget_ProgressBar_Horizontal);
+            noticeBar.setMax(100);
+            notice.addView(noticeText);
+            notice.addView(noticeBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        noticeText.setText(text);
+        noticeBar.setVisibility(percent < 0 ? android.view.View.GONE : android.view.View.VISIBLE);
+        noticeBar.setProgress(Math.max(percent, 0));
+        if (notice.getParent() == null) root.addView(notice);
+    }
+
+    /** `reload`: a new version was installed, so the page starts again from the files that are there now. */
+    private void showPage(boolean reload) {
+        page = Page.get(this);
+        boolean first = page.getUrl() == null;
+        if (page.getParent() != null && page.getParent() != root) ((ViewGroup) page.getParent()).removeView(page);
+        if (page.getParent() == null) root.addView(page, 0);
+        if (first || reload) Page.load();
     }
 
     @Override
@@ -89,6 +172,7 @@ public class MainActivity extends Activity {
         super.onResume();
         Page.hidden = false;
         Page.wake();
+        if (started) update();
     }
 
     @Override
@@ -100,14 +184,13 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         // Back must not destroy the page: go back inside it, else just leave the screen.
-        WebView current = root.getChildCount() > 0 ? (WebView) root.getChildAt(0) : null;
-        if (current != null && current.canGoBack()) current.goBack();
+        if (page != null && page.canGoBack()) page.goBack();
         else moveTaskToBack(true);
     }
 
     @Override
     protected void onDestroy() {
-        if (root.getChildCount() > 0) {
+        if (page != null) {
             root.removeAllViews();
             Page.detach(getApplicationContext());
         }

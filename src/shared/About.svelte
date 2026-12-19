@@ -9,8 +9,18 @@
 
   import { createEventDispatcher } from 'svelte';
   import ModalHeader from './ModalHeader.svelte';
+  import { shell } from './shell';
 
   const dispatch = createEventDispatcher();
+
+  /** The apps have no address bar: a link is pasted here. */
+  let pasted = '';
+
+  function openLink() {
+    if (!pasted.trim()) return;
+    dispatch('openLink', pasted);
+    pasted = '';
+  }
 
   function close() {
     dispatch('close');
@@ -196,6 +206,13 @@
     </div>
   </div>
 
+  {#if shell()}
+    <form class="open-link" on:submit|preventDefault={openLink}>
+      <input class="open-input" type="text" placeholder="Paste a link" bind:value={pasted} />
+      <button class="open-btn" type="submit">Open</button>
+    </form>
+  {/if}
+
   <div class="utility-links">
     <a href="https://worldpeaceenginelabs.org/" rel="noopener" on:click|preventDefault={() => openExternal('https://worldpeaceenginelabs.org/')}>
       <img class="bottomicon" style="background-color: white;" src="./icons/tree-icon.gif" alt="" title="World Peace Engine Labs" height="30" width="30">
@@ -313,6 +330,39 @@
     padding-top: 16px;
     border-top: 1px solid rgba(255, 215, 0, 0.15);
     line-height: 1.5;
+  }
+
+  /* Apps only: where a pasted link is opened */
+  .open-link {
+    flex: 0 0 auto;
+    display: flex;
+    gap: 8px;
+    padding: 12px 1.5rem 0;
+  }
+
+  .open-input {
+    flex: 1;
+    min-width: 0;
+    box-sizing: border-box;
+    min-height: 44px;
+    background: rgba(255, 255, 255, 0.1);
+    border: none;
+    border-radius: 16px;
+    padding: 10px 14px;
+    color: #fff;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .open-btn {
+    flex-shrink: 0;
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
+    border: none;
+    color: #06080c;
+    font-weight: 600;
+    padding: 0 18px;
+    border-radius: 16px;
+    cursor: pointer;
+    font-size: 16px;
   }
 
   /* Fixed icon bar at the bottom of the card – does not scroll along */

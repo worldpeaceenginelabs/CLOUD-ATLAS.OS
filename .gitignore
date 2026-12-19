@@ -29,3 +29,4 @@ cloud-atlas-os-release.keystore
 
 .env
 tests/.build/
+release

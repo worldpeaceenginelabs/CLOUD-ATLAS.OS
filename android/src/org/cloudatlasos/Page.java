@@ -15,20 +15,37 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
 /** The one WebView. It belongs to the process, not to the screen, so the page keeps living. */
 final class Page {
-    private static final String HOST = "cloudatlasos.org";
+    /** The page is served from the device under this name. It never resolves, so no request ever leaves for it. */
+    private static final String HOST = "app.cloudatlasos.invalid";
 
     private static WebView view;
     /** The screen is not showing the app. The page itself cannot tell, see AwakeWebView. */
     static volatile boolean hidden;
+    /** A LIVE ride is running: no update is taken then. */
+    static volatile boolean live;
+    /** The path of a link that was tapped outside and waits for the page. */
+    static volatile String link;
 
     private Page() {}
 
@@ -61,6 +78,38 @@ final class Page {
         public boolean hidden() {
             return Page.hidden;
         }
+
+        /** The link that waits for the page, once; empty if there is none. */
+        @JavascriptInterface
+        public String takeLink() {
+            String path = Page.link;
+            Page.link = null;
+            return path == null ? "" : path;
+        }
+
+        /** The page's public key, which goes into the user agent. */
+        @JavascriptInterface
+        public void identify(String pubkey) {
+            if (pubkey.matches("[0-9a-f]{64}")) Page.identify(app, pubkey);
+        }
+
+        /** The page says that a LIVE ride starts or ends. */
+        @JavascriptInterface
+        public void live(boolean busy) {
+            Page.live = busy;
+        }
+    }
+
+    private static String agent(Context app, String pubkey) {
+        return WebSettings.getDefaultUserAgent(app) + " " + pubkey;
+    }
+
+    private static void identify(Context app, String pubkey) {
+        app.getSharedPreferences("caos", Context.MODE_PRIVATE).edit().putString("pubkey", pubkey).apply();
+        // JavaScript calls arrive on another thread; WebView settings belong to the main one.
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (view != null) view.getSettings().setUserAgentString(agent(app, pubkey));
+        });
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -80,6 +129,8 @@ final class Page {
         // Without this, a link for a new window loads over the page: the page gets "beforeunload" and the
         // app tears itself down, although the link then opens somewhere else.
         settings.setSupportMultipleWindows(true);
+        String pubkey = app.getSharedPreferences("caos", Context.MODE_PRIVATE).getString("pubkey", null);
+        if (pubkey != null) settings.setUserAgentString(agent(app, pubkey));
         view.addJavascriptInterface(new Shell(app), "CaosShell");
         view.setWebViewClient(new WebViewClient() {
             @Override
@@ -87,6 +138,11 @@ final class Page {
                 if (ours(request.getUrl())) return false;
                 openOutside(v.getContext(), request.getUrl());
                 return true;
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
+                return ours(request.getUrl()) ? serve(app, request) : null;
             }
 
             /** Android can end the page's process to free memory. Load it again instead of crashing. */
@@ -97,6 +153,7 @@ final class Page {
                 destroy();
                 WebView fresh = get(base);
                 if (parent != null) parent.addView(fresh);
+                load();
                 return true;
             }
         });
@@ -126,8 +183,89 @@ final class Page {
                 callback.invoke(origin, granted && ours(Uri.parse(origin)), false);
             }
         });
-        view.loadUrl("https://" + HOST + "/");
         return view;
+    }
+
+    /** Shows the web app that is on the device, from its first page. */
+    static void load() {
+        view.clearCache(true);
+        view.loadUrl("https://" + HOST + "/");
+    }
+
+    /** One file of the web app, with the range that a video asks for. */
+    private static WebResourceResponse serve(Context app, WebResourceRequest request) {
+        File root = Updater.current(app);
+        String path = request.getUrl().getPath();
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("Accept-Ranges", "bytes");
+        try {
+            File file = root == null ? null : new File(root, "/".equals(path) ? "index.html" : path);
+            if (file == null || !file.getCanonicalPath().startsWith(root.getCanonicalPath() + File.separator) || !file.isFile()) {
+                return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", headers, new ByteArrayInputStream(new byte[0]));
+            }
+            long length = file.length();
+            long from = 0;
+            long to = length - 1;
+            int status = 200;
+            String range = request.getRequestHeaders().get("Range");
+            if (range != null && range.matches("bytes=\\d+-\\d*")) {
+                String[] bounds = range.substring(6).split("-");
+                from = Long.parseLong(bounds[0]);
+                if (bounds.length > 1) to = Math.min(Long.parseLong(bounds[1]), length - 1);
+                if (from > to) {
+                    headers.put("Content-Range", "bytes */" + length);
+                    return new WebResourceResponse("text/plain", "utf-8", 416, "Range Not Satisfiable", headers, new ByteArrayInputStream(new byte[0]));
+                }
+                status = 206;
+                headers.put("Content-Range", "bytes " + from + "-" + to + "/" + length);
+            }
+            headers.put("Content-Length", Long.toString(to - from + 1));
+            FileInputStream in = new FileInputStream(file);
+            in.getChannel().position(from);
+            final long[] left = {to - from + 1};
+            InputStream body = new FilterInputStream(in) {
+                @Override
+                public int read() throws IOException {
+                    if (left[0] <= 0) return -1;
+                    int b = super.read();
+                    if (b >= 0) left[0]--;
+                    return b;
+                }
+
+                @Override
+                public int read(byte[] buffer, int offset, int count) throws IOException {
+                    if (left[0] <= 0) return -1;
+                    int n = super.read(buffer, offset, (int) Math.min(count, left[0]));
+                    if (n > 0) left[0] -= n;
+                    return n;
+                }
+            };
+            String type = mime(file.getName());
+            return new WebResourceResponse(type, type.startsWith("text/") || type.endsWith("json") || type.endsWith("javascript") ? "utf-8" : null,
+                status, status == 206 ? "Partial Content" : "OK", headers, body);
+        } catch (IOException e) {
+            return new WebResourceResponse("text/plain", "utf-8", 500, "Error", headers, new ByteArrayInputStream(new byte[0]));
+        }
+    }
+
+    /** There is no web server to say what a file is, so the page gets it from here. */
+    private static String mime(String name) {
+        String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        switch (extension) {
+            case "js":
+            case "mjs":
+                return "text/javascript";
+            case "wasm":
+                return "application/wasm";
+            case "json":
+                return "application/json";
+            case "webmanifest":
+                return "application/manifest+json";
+            default:
+                String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+                return type != null ? type : "application/octet-stream";
+        }
     }
 
     /**
@@ -159,8 +297,6 @@ final class Page {
     }
 
     private static boolean ours(Uri uri) {
-        String host = uri.getHost();
-        return "https".equals(uri.getScheme()) && host != null
-            && (host.equals(HOST) || host.endsWith("." + HOST));
+        return "https".equals(uri.getScheme()) && HOST.equals(uri.getHost());
     }
 }
