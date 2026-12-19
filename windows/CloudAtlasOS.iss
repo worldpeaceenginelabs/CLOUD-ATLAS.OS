@@ -17,6 +17,8 @@ OutputBaseFilename=CloudAtlasOS-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; The app holds this mutex while it runs (Program.cs), so Setup and Uninstall ask to close it first.
+AppMutex=CloudAtlasOS
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -34,3 +36,43 @@ Root: HKCU; Subkey: "Software\Classes\cloudatlasos"; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\CloudAtlasOS.exe"; Description: "{cm:LaunchProgram,Cloud Atlas OS}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+var
+  { True if the person chose to remove the data of the app as well, including the private key. }
+  DeleteAllData: Boolean;
+
+{ Asks before anything is removed. Returning False cancels the uninstall. }
+function InitializeUninstall(): Boolean;
+var
+  Answer: Integer;
+begin
+  Answer := TaskDialogMsgBox(
+    'Did you save your private key?',
+    'You find it in the app: tap your location ring, open Profile, then "Back up private key". ' +
+    'Without it you cannot restore your identity on another device.',
+    mbConfirmation,
+    MB_YESNOCANCEL,
+    ['Yes, delete everything' + #13#10 + 'Program, data and your private key are removed.',
+     'The app does not open' + #13#10 + 'Program and downloaded app are removed; your key and data stay.',
+     'No, I have to go back to the app'],
+    0);
+  DeleteAllData := (Answer = IDYES);
+  Result := (Answer = IDYES) or (Answer = IDNO);
+end;
+
+{ Runs after the program files are gone. The data folder is the one of Updater.cs; the key lives in its folder "webview". }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Data: String;
+begin
+  if CurUninstallStep <> usPostUninstall then Exit;
+  Data := ExpandConstant('{localappdata}\CloudAtlasOS');
+  if DeleteAllData then
+    DelTree(Data, True, True, True)
+  else
+  begin
+    DelTree(Data + '\app', True, True, True);
+    DeleteFile(Data + '\diagnose.txt');
+  end;
+end;
