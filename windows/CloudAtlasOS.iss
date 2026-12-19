@@ -52,8 +52,8 @@ begin
     'You find it in the app: tap your location ring, open Profile, then "Back up private key". ' +
     'Without it you cannot restore your identity on another device.',
     mbConfirmation,
-    MB_YESNOCANCEL,
-    ['Yes, delete everything' + #13#10 + 'Program, data and your private key are removed.',
+    MB_YESNOCANCEL, [
+     'Yes, delete everything' + #13#10 + 'Program, data and your private key are removed.',
      'The app does not open' + #13#10 + 'Program and downloaded app are removed; your key and data stay.',
      'No, I have to go back to the app'],
     0);
