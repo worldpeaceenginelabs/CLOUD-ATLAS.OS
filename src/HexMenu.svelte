@@ -63,7 +63,8 @@
   // split ratio ever changes there, it needs to change here too; short
   // of that, HexMenu no longer needs anything computed or passed in
   // from App.svelte to know its own usable area.
-  $: landscape  = vw >= vh;
+  // Same rule as CSS `orientation`: a square window is portrait.
+  $: landscape  = vw > vh;
   $: menuWidth  = landscape ? vw / 2 : vw;
   $: menuHeight = landscape ? vh : vh / 2;
 

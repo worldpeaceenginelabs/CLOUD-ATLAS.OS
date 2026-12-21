@@ -43,10 +43,6 @@
     showPicture = false;
 
     startOnboardingIfFirstRun();
-
-    requestAnimationFrame(() => {
-      setupWorkspaceObserver();
-    });
   }
 
   // First-run spotlight tour (onboarding/Onboarding.svelte). Same contract as
@@ -283,10 +279,6 @@
     importKeyRequest = { input: e.detail.input };
   }
 
-  let workspaceEl;
-  let resizeObserver;
-  let landscape = true;
-
   // MissionTV: App.svelte only knows whether it's open. The component owns
   // its own chrome (.panel + CloseButton) and dispatches `close` — same
   // contract as the mission components HexMenu mounts (Omnipedia etc.).
@@ -301,20 +293,6 @@
   // About: same contract as MissionTV — App.svelte only knows whether it's
   // open; the component owns its chrome and dispatches `close`.
   let aboutOpen = false;
-
-  function updateLayout() {
-    if (!workspaceEl) return;
-    const ws = workspaceEl.getBoundingClientRect();
-    landscape = ws.width >= ws.height;
-  }
-
-  function setupWorkspaceObserver() {
-    if (!workspaceEl) return;
-
-    resizeObserver = new ResizeObserver(updateLayout);
-    resizeObserver.observe(workspaceEl);
-    updateLayout();
-  }
 
   onMount(async () => {
     const link = parseDeepLinkPath(window.location.pathname);
@@ -337,7 +315,6 @@
     window.removeEventListener('storage', collectHandedLink);
     document.removeEventListener('visibilitychange', collectHandedLink);
     clearTimeout(toastTimer);
-    if (resizeObserver) resizeObserver.disconnect();
   });
 </script>
 
@@ -382,7 +359,7 @@
     {/if}
   </div>
 {:else}
-  <div class="workspace" bind:this={workspaceEl}>
+  <div class="workspace">
 
     <div class="background-layer">
       <HexMenu
@@ -404,16 +381,12 @@
     </div>
 
     <!-- The globe sits between the hex background and the menu hexagons. The loading bar is centred on it. -->
-    <div class="cesium-layer" class:landscape={landscape} class:portrait={!landscape}>
+    <div class="cesium-layer">
       <Cesium />
       <ProgressBar />
     </div>
 
-    <div
-      class="panel-layer"
-      class:landscape={landscape}
-      class:portrait={!landscape}
-    >
+    <div class="panel-layer">
       <LiveLayer
         route={liveOnMap.route}
         partner={liveOnMap.partner}
@@ -558,24 +531,25 @@
     height: 100%;
   }
 
+  /* The half the menu does not take: the right half in landscape, the bottom half in portrait. */
   .panel-layer {
     position: absolute;
     z-index: 20;
-  }
-
-  .panel-layer.landscape {
     top: 0;
     right: 0;
     width: 50%;
     height: 100%;
   }
 
-  .panel-layer.portrait {
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: 100%;
-    height: 50%;
+  @media (orientation: portrait) {
+    .panel-layer {
+      top: auto;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      height: 50%;
+    }
   }
 
   /* The globe is centered in this box, and the box is a third
@@ -588,16 +562,15 @@
     left: 0;
     z-index: 5;
     isolation: isolate;
-  }
-
-  .cesium-layer.landscape {
     width: 133.3333%;
     height: 100%;
   }
 
-  .cesium-layer.portrait {
-    width: 100%;
-    height: 133.3333%;
+  @media (orientation: portrait) {
+    .cesium-layer {
+      width: 100%;
+      height: 133.3333%;
+    }
   }
 
   /* The layer only holds the panels and the tooltip. Its own box must not catch clicks meant for the globe underneath;

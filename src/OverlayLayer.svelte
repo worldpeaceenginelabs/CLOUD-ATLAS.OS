@@ -46,6 +46,14 @@
     box-shadow: 0 10px 30px rgba(0,0,0,.4);
   }
   
+  /* Landscape: on the middle of the globe, two thirds across the screen. This layer is the right half of the
+     screen, so that is a third of its width. */
+  @media (orientation: landscape) {
+    .model-tooltip {
+      left: 33.3333%;
+    }
+  }
+
   .model-tooltip .desc {
     margin: 0 0 6px;
     color: #fff;
