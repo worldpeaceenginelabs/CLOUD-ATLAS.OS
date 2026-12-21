@@ -7,7 +7,7 @@
   // Dumb: it reads the Store, and what the person taps goes back through
   // the named functions of appStore.ts. OverlayLayer.svelte shows it.
   // -----------------------------------------------------------------------
-  import { appStore, closeToast, closeNeedApp, declineLink, acceptOfferedLink, requestAbort } from './orchestrator/appStore';
+  import { appStore, closeToast, closeNeedApp, declineLink, acceptOfferedLink, requestAbort, showTooltip } from './orchestrator/appStore';
   import { shortLink } from './shared/windowLock';
   import ModalHeader from './shared/ModalHeader.svelte';
 
@@ -23,7 +23,8 @@
 </script>
 
 {#if $appStore.tooltip}
-  <div class="model-tooltip">
+  <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
+  <div class="model-tooltip" on:click={() => showTooltip(null)}>
     <p class="desc">{$appStore.tooltip.description}</p>
     <p class="ex">{$appStore.tooltip.examples}</p>
   </div>
@@ -89,11 +90,11 @@
 
 <style>
   /* Tooltip: on the middle of the globe — two thirds across the screen in landscape, in the half below the menu in
-     portrait. It lets every click through to the globe. z-index 21: above the profile (19), below the details' panel (22). */
+     portrait. A tap on it closes it. z-index 21: above the profile (19), below the details' panel (22). */
   .model-tooltip {
     position: absolute;
     z-index: 21;
-    pointer-events: none;
+    pointer-events: auto;
 
     top: calc(50% + max(16px, env(safe-area-inset-top)));
     left: 50%;
