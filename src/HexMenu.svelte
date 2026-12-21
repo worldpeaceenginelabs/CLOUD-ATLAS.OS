@@ -9,13 +9,14 @@
   import SwarmGovernance from './missions/SwarmGovernance.svelte';
   import Omnipedia from './missions/Omnipedia.svelte';
   import {
-    DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, readVehicleDetails, saveVehicleDetails, detailsFor, locationFor, isDetailsComplete, isLocationComplete, isLocationRequired,
+    DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, detailsFor, locationFor, isDetailsComplete, isLocationComplete, isLocationRequired,
     MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS,
     type LocationValue,
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
   import { canOpenLocation, type Draft } from './hexmenu/Location';
   import { LIVE_PICKUP } from './live/liveRoutePick';
+  import { recall, isSet, remember, readVehicleDetails, saveVehicleDetails } from './orchestrator/deviceStore';
   import {
     BASE_COL, BASE_ROW, BASE_R, MIN_COLS_VISIBLE, MIN_ROWS_VISIBLE,
     hexCenter, hexPath, computeNeededBox, computeBgHexes, wrapLabel, fitLabelFont,
@@ -231,9 +232,8 @@
 
   // Mission 1 (Mission1.svelte) is always open; completing it unlocks
   // Mission 2. Mission 3 and 4 stay locked regardless — no unlock
-  // mechanism exists for them yet. Just a single persisted boolean, no
-  // store, no IDB.
-  const MISSIONS_UNLOCK_KEY = 'cloud-atlas-missions-unlocked';
+  // mechanism exists for them yet. Just a single remembered flag
+  // (deviceStore.ts).
   let missionsUnlocked = false;
 
   function isMissionLocked(id) {
@@ -244,7 +244,7 @@
 
   function handleMission1Complete() {
     missionsUnlocked = true;
-    try { localStorage.setItem(MISSIONS_UNLOCK_KEY, 'true'); } catch {}
+    remember('missionsUnlocked', true);
   }
 
   const DOMAIN_IDS = new Set(DOMAINS.map(d => d.id));
@@ -278,12 +278,11 @@
   // OperatorAgreement instead of doing what the click would normally do.
   // Which hexes are gated is data, not a literal here: `requiresOperatorAgreement: true`
   // in domains.ts, same "domains.ts owns the ids, HexMenu only asks a flag"
-  // split as noop/genericFlow. Accepting persists one boolean (same pattern as
-  // MISSIONS_UNLOCK_KEY — no store) and replays the click that triggered
+  // split as noop/genericFlow. Accepting remembers one flag (deviceStore.ts)
+  // and replays the click that triggered
   // it; closing without accepting leaves everything untouched, so the
   // next click on a gated hex asks again. Every other hex (SEARCH,
   // the other missions, ...) never reaches this check.
-  const OPERATOR_ACCEPT_KEY = 'cloud-atlas-operator-accepted';
   let operatorAccepted = false;
   let operatorAgreementOpen = false;
   let pendingGatedId: string | null = null;
@@ -299,7 +298,7 @@
 
   function handleOperatorAccept() {
     operatorAccepted = true;
-    try { localStorage.setItem(OPERATOR_ACCEPT_KEY, 'true'); } catch {}
+    remember('operatorAccepted', true);
     const id = pendingGatedId;
     closeOperatorAgreement();
     if (id) go(id); // replay the click that was held back
@@ -745,22 +744,12 @@
   }
 
   // The driver's vehicle stays on this device.
-  const VEHICLE_KEY = 'live.vehicle.provider';
-
   function readSavedVehicle(): string | null {
-    try {
-      return localStorage.getItem(VEHICLE_KEY);
-    } catch {
-      return null;
-    }
+    return recall('vehicle') ?? null;
   }
 
   function saveVehicle(id: string) {
-    try {
-      localStorage.setItem(VEHICLE_KEY, id);
-    } catch {
-      // Without storage it is asked again next time.
-    }
+    remember('vehicle', id);
   }
 
   let liveWasOpen = false;
@@ -963,17 +952,8 @@
   }
 
   onMount(() => {
-    try {
-      missionsUnlocked = localStorage.getItem(MISSIONS_UNLOCK_KEY) === 'true';
-    } catch {
-      missionsUnlocked = false;
-    }
-
-    try {
-      operatorAccepted = localStorage.getItem(OPERATOR_ACCEPT_KEY) === 'true';
-    } catch {
-      operatorAccepted = false;
-    }
+    missionsUnlocked = isSet('missionsUnlocked');
+    operatorAccepted = isSet('operatorAccepted');
 
     resizeObserver = new ResizeObserver(entries => {
       for (const entry of entries) {

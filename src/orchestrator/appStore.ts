@@ -15,6 +15,7 @@
 
 import { createStore, type Store } from '../store';
 import type { InteractionMode, VehicleDetails } from '../hexmenu/domains';
+import type { DeviceMemos } from './deviceStore';
 
 /** A single LIVE match/claim record, as far as the rest of the app needs to see it. */
 export interface LiveRecord {
@@ -212,6 +213,8 @@ export interface AppState {
   reloadRequired: boolean;
   /** Why the last key import was rejected (not a valid key / could not be saved). Cleared on the next attempt. */
   keyImportError: 'invalid' | 'failed' | null;
+  /** What this device remembers (hints seen, choices made), loaded once at the start; see deviceStore.ts. Empty until then. */
+  device: Partial<DeviceMemos>;
 }
 
 const initialState: AppState = {
@@ -230,6 +233,7 @@ const initialState: AppState = {
   ownPubkey: null,
   reloadRequired: false,
   keyImportError: null,
+  device: {},
 };
 
 export const appStore: Store<AppState> = createStore(initialState);

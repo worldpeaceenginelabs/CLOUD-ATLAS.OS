@@ -23,6 +23,7 @@
   import { claimWindow, handLinkOver, takeHandedLink } from "./shared/windowLock";
   import { shell } from "./shared/shell";
   import { loadLiveSession } from "./live/liveSessionStore";
+  import { isSet, loadDeviceMemos, remember } from "./orchestrator/deviceStore";
 
   import {
     appStore,
@@ -51,12 +52,11 @@
   // First-run spotlight tour (onboarding/Onboarding.svelte). Same contract as
   // About / MissionTV — App.svelte only knows whether it's open; the
   // component owns its chrome and dispatches `close`. "Let's go" and
-  // "Skip" both close it, and both count as "seen": one persisted
-  // boolean, same pattern as HexMenu's OPERATOR_ACCEPT_KEY (no store).
+  // "Skip" both close it, and both count as "seen": one remembered
+  // flag (deviceStore.ts).
   //
   // Also shown on a deep link (/move/abc123): the link waits and opens
   // when the tour is closed, so the tour never sits on top of the listing.
-  const ONBOARDING_KEY = 'cloud-atlas-onboarding-done';
   let onboardingOpen = false;
   // What the tour wants HexMenu to show and keep lit; null outside the tour.
   let tourMenu: (TourMenu & { lit: string[] }) | null = null;
@@ -67,9 +67,7 @@
   }
 
   function startOnboardingIfFirstRun() {
-    let seen = false;
-    try { seen = localStorage.getItem(ONBOARDING_KEY) === 'true'; } catch {}
-    if (!seen) onboardingOpen = true;
+    if (!isSet('onboardingDone')) onboardingOpen = true;
   }
 
   // ─── First start in an app shell (Android, Windows): before the splash ───
@@ -98,7 +96,7 @@
   function closeOnboarding() {
     onboardingOpen = false;
     tourMenu = null;
-    try { localStorage.setItem(ONBOARDING_KEY, 'true'); } catch {}
+    remember('onboardingDone', true);
   }
 
   // Web deep link: the current URL, or the one a second window left for this one,
@@ -332,6 +330,8 @@
       await startAsSecondWindow(link);
       return;
     }
+    // Before `role` is 'main': ENTER does nothing until then, so no hint can ask for a memo that is not loaded yet.
+    await loadDeviceMemos();
     if (shell()) firstStart = await firstStartStep();
     role = 'main';
     // A link left before this page was (re)loaded, then the one in the URL.

@@ -22,6 +22,7 @@
   import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
   import { liveView } from './liveView';
   import ModalHeader from '../shared/ModalHeader.svelte';
+  import { isSet, remember } from '../orchestrator/deviceStore';
 
   /** Null while a ride from the menu has not started yet. */
   export let record: LiveRecord | null;
@@ -42,7 +43,6 @@
   // Before the first trip to Maps a driver on Android is told how to keep this
   // app in front: in the background his position may stop being shared.
   // Remembered per device.
-  const GUIDE_SEEN = 'live.mapsGuideSeen';
   // A tablet that asks for desktop sites calls itself Linux, with a touch screen.
   const isAndroid =
     /Android/i.test(navigator.userAgent) || (/Linux/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -58,27 +58,15 @@
   let guideFor: string | null = null;
   $: if (record?.status !== 'matched') guideFor = null;
 
-  function guideSeen(): boolean {
-    try {
-      return localStorage.getItem(GUIDE_SEEN) === '1';
-    } catch {
-      return false;
-    }
-  }
-
   function openMaps(event: MouseEvent, url: string) {
     // Only while the match stands is there a position to keep shared.
-    if (!isAndroid || record?.status !== 'matched' || guideSeen()) return;
+    if (!isAndroid || record?.status !== 'matched' || isSet('mapsGuideSeen')) return;
     event.preventDefault();
     guideFor = url;
   }
 
   function guideDone() {
-    try {
-      localStorage.setItem(GUIDE_SEEN, '1');
-    } catch {
-      // Without storage the guide simply comes again.
-    }
+    remember('mapsGuideSeen', true);
     // Closed a moment later, so that the tapped link is still there to be followed.
     setTimeout(() => (guideFor = null));
   }

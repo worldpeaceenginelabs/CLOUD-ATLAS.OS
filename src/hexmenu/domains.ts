@@ -471,28 +471,6 @@ export interface VehicleDetails {
 }
 export const VEHICLE_DETAIL_MAX: Record<keyof VehicleDetails, number> = { plate: 16, color: 24 };
 
-const vehicleDetailsKey = (vehicleId: string) => `live.vehicle.details.${vehicleId}`;
-
-/** What this device remembers for one vehicle: null if nothing (or no storage). */
-export function readVehicleDetails(vehicleId: string): VehicleDetails | null {
-  try {
-    const raw = localStorage.getItem(vehicleDetailsKey(vehicleId));
-    if (!raw) return null;
-    const v = JSON.parse(raw);
-    return { plate: String(v.plate ?? ''), color: String(v.color ?? '') };
-  } catch {
-    return null;
-  }
-}
-
-export function saveVehicleDetails(vehicleId: string, details: VehicleDetails): void {
-  try {
-    localStorage.setItem(vehicleDetailsKey(vehicleId), JSON.stringify(details));
-  } catch {
-    // Without storage it is asked again next time.
-  }
-}
-
 /** The vehicles a choice stands for: "both" is all of them. Empty for no or an unknown choice. */
 export function vehicleIdsOf(choice: unknown): string[] {
   if (choice === RIDE_VEHICLE_BOTH.id) return RIDE_VEHICLES.map((v) => v.id);

@@ -117,14 +117,10 @@ async function loadDatabases(dbs: Awaited<ReturnType<typeof dumpDatabases>>) {
   }
 }
 
-// The driver's vehicle as the device remembers it: without a plate there is nothing to confirm.
-localStorage.setItem('live.vehicle.details.motorbike', JSON.stringify({ plate: 'ABC 123', color: 'red' }));
-
 let timings: Record<string, number> = {};
 const before = process.env.STATE_FILE ? deserialize(readFileSync(process.env.STATE_FILE)) : null;
 if (before) {
   await loadDatabases(before.databases);
-  for (const [key, value] of before.storage) dom.window.localStorage.setItem(key, value);
   ({ devicePos, timings, timeDown, deviceShiftMs } = before);
 }
 
@@ -132,6 +128,10 @@ const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
 const { appStore } = await import('../../src/orchestrator/appStore');
 const { setLiveTimings } = await import('../../src/live/liveTimings');
 const { devicePosition } = await import('../../src/cesium/location');
+const { loadDeviceMemos, remember } = await import('../../src/orchestrator/deviceStore');
+// What the device remembers is loaded as at the start of the app. The driver's vehicle: without a plate there is nothing to confirm.
+await loadDeviceMemos();
+remember('vehicleDetails.motorbike', { plate: 'ABC 123', color: 'red' });
 // The open menu form holds the position watch, as in the app.
 devicePosition.retain();
 setLiveTimings(timings);
@@ -184,11 +184,10 @@ rl.on('line', async (line) => {
   }
   if (cmd.cmd === 'reload') {
     // The page goes away: this process ends, and a new one starts with what is on disk.
-    const storage = Array.from({ length: dom.window.localStorage.length }, (_, i) => dom.window.localStorage.key(i)!).map((k) => [k, dom.window.localStorage.getItem(k)!]);
     const databases = await dumpDatabases();
     // A device that does not have these records (any more): the key and everything else stays.
     for (const db of databases) for (const store of db.stores) if (cmd.forget?.includes(store.name)) (store.keys = []), (store.values = []);
-    writeFileSync(cmd.file, serialize({ databases, storage, devicePos, timings, timeDown, deviceShiftMs }));
+    writeFileSync(cmd.file, serialize({ databases, devicePos, timings, timeDown, deviceShiftMs }));
     process.exit(0);
   }
   if (cmd.cmd === 'submitAgain') component.$set({ submit: { payload: cmd.payload, action: cmd.action } });

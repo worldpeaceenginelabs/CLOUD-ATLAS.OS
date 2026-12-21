@@ -23,6 +23,7 @@
  *   sync-cursors SyncCursorRecord, key `relayUrl`
  *   relay-blocks RelayBlockRecord, key `url` (added in version 2)
  *   live-session LiveSessionRecord, key `id` (added in version 3): the one running LIVE session
+ *   device      DeviceRecord, key `key` (added in version 4): what this device remembers (hints seen, choices made)
  *
  * INDEXES
  *   byEventId    (listings, missions, tombstones; unique) "do we already
@@ -49,10 +50,11 @@ export const DB_NAME = 'cloudatlas';
 /**
  * Version 1: listings, missions, tombstones, blacklist, coverage, sync-cursors.
  * Version 2: relay-blocks.
- * Version 3: live-session. The upgrade only adds what is missing; existing
+ * Version 3: live-session.
+ * Version 4: device. The upgrade only adds what is missing; existing
  * stores and their data stay as they are.
  */
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
 
 export const STORE_LISTINGS = 'listings';
 export const STORE_MISSIONS = 'missions';
@@ -62,6 +64,7 @@ export const STORE_COVERAGE = 'coverage';
 export const STORE_SYNC_CURSORS = 'sync-cursors';
 export const STORE_RELAY_BLOCKS = 'relay-blocks';
 export const STORE_LIVE_SESSION = 'live-session';
+export const STORE_DEVICE = 'device';
 
 export const IDX_EVENT_ID = 'byEventId';
 export const IDX_EXPIRES_AT = 'byExpiresAt';
@@ -119,6 +122,12 @@ export interface LiveSessionRecord {
   state: unknown;
 }
 
+/** One thing this device remembers; `key` names it (see DeviceMemos in deviceStore.ts), `value` is stored as it is. */
+export interface DeviceRecord {
+  key: string;
+  value: unknown;
+}
+
 export interface CoverageRecord {
   segment: string;
   intervals: Interval[];
@@ -160,6 +169,7 @@ const SCHEMA: IdbSchema = {
     { name: STORE_SYNC_CURSORS, keyPath: 'relayUrl' },
     { name: STORE_RELAY_BLOCKS, keyPath: 'url', indexes: [{ name: IDX_EXPIRES_AT, keyPath: 'expiresAt' }] },
     { name: STORE_LIVE_SESSION, keyPath: 'id' },
+    { name: STORE_DEVICE, keyPath: 'key' },
   ],
 };
 

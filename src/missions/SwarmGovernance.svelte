@@ -38,6 +38,7 @@
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION2_STEPS } from '../onboarding/missionSteps';
   import type { MissionLocation } from '../orchestrator/appStore';
+  import { isSet, remember } from '../orchestrator/deviceStore';
 
   const dispatch = createEventDispatcher();
 
@@ -162,29 +163,24 @@
   onDestroy(clearPickerPreview);
 
   // ─── First-time spotlight tour ───
-  // Shown the first time this form is opened on this device, remembered in
-  // localStorage — same pattern as HexMenu's OPERATOR_ACCEPT_KEY. Copy in
+  // Shown the first time this form is opened on this device, remembered as a
+  // flag (deviceStore.ts). Copy in
   // onboarding/missionSteps.ts; the targets are the `data-onboarding`
   // attributes below. The short delay lets the person see the form before
   // the screen dims.
-  const TOUR_KEY = 'cloud-atlas-onboarding-mission2';
   const TOUR_DELAY_MS = 350;
   let tourOpen = false;
 
   onMount(() => {
     const id = setTimeout(() => {
-      let seen = false;
-      try { seen = localStorage.getItem(TOUR_KEY) === 'true'; } catch {}
-      if (!seen) tourOpen = true;
+      if (!isSet('tourMission2')) tourOpen = true;
     }, TOUR_DELAY_MS);
     return () => clearTimeout(id);
   });
 
   function onTourClose(e: CustomEvent<{ completed: boolean }>) {
     // completed=false: no target was found, nothing was shown — try again next time.
-    if (e.detail.completed) {
-      try { localStorage.setItem(TOUR_KEY, 'true'); } catch {}
-    }
+    if (e.detail.completed) remember('tourMission2', true);
     tourOpen = false;
   }
 </script>

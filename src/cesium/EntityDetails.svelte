@@ -36,8 +36,8 @@
   // First-time hints: the first time this device opens a post of its own,
   // a one-step spotlight tour explains the Marketing button; the first
   // time it opens someone else's post, one explains Share (see
-  // onboarding/entitySteps.ts for the copy). Each is remembered in
-  // localStorage — same pattern as HexMenu's OPERATOR_ACCEPT_KEY.
+  // onboarding/entitySteps.ts for the copy). Each is remembered as a
+  // flag (deviceStore.ts).
   //
   // Locking: while a workflow runs (`busy`) or this panel's own Save is
   // still waiting for its outcome (`saving`), every owner action — Edit,
@@ -75,6 +75,7 @@
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { ENTITY_OWNER_STEPS, ENTITY_VISITOR_STEPS } from '../onboarding/entitySteps';
   import type { OnboardingStep } from '../onboarding/steps';
+  import { isSet, remember, type DeviceFlag } from '../orchestrator/deviceStore';
 
   $: interactionModeLabel = record?.kind === 'listing'
     ? INTERACTION_MODE_LABELS[record.content.interactionMode as InteractionMode]
@@ -143,11 +144,9 @@
 
   // ─── First-time spotlight tour (Marketing / Share) ──────────────────────
   const ONBOARDING_DELAY_MS = 350;
-  const OWNER_TOUR_KEY = 'cloud-atlas-onboarding-entity-owner';
-  const VISITOR_TOUR_KEY = 'cloud-atlas-onboarding-entity-visitor';
 
   let tourSteps: OnboardingStep[] | null = null;
-  let tourKey = '';
+  let tourFlag: DeviceFlag | null = null;
 
   function startOnboardingIfFirstTime() {
     // `ownPubkey` still null = we can't tell whose post this is yet; showing
@@ -155,20 +154,16 @@
     // waiting for the next open. `locked` = the Marketing button is
     // disabled right now, don't spotlight a greyed-out button.
     if (!record || !ownPubkey || locked || editing || showMarketing) return;
-    const key = isOwner ? OWNER_TOUR_KEY : VISITOR_TOUR_KEY;
-    let seen = false;
-    try { seen = localStorage.getItem(key) === 'true'; } catch {}
-    if (seen) return;
-    tourKey = key;
+    const flag = isOwner ? 'tourEntityOwner' : 'tourEntityVisitor';
+    if (isSet(flag)) return;
+    tourFlag = flag;
     tourSteps = isOwner ? ENTITY_OWNER_STEPS : ENTITY_VISITOR_STEPS;
   }
 
   function onTourClose(e: CustomEvent<{ completed: boolean }>) {
     // completed=false: the button wasn't found (nothing was shown) — try
     // again on the next open instead of burning the hint.
-    if (e.detail.completed) {
-      try { localStorage.setItem(tourKey, 'true'); } catch {}
-    }
+    if (e.detail.completed && tourFlag) remember(tourFlag, true);
     tourSteps = null;
   }
 

@@ -5,13 +5,13 @@
   import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION1_STEPS } from '../onboarding/missionSteps';
   import { getNow } from '../orchestrator/TimeSync';
+  import { isSet, recall, remember } from '../orchestrator/deviceStore';
 
   const dispatch = createEventDispatcher();
 
   const shareText = 'I keep 100% of what I earn. Do you? #cloudatlasos #keep100 #antimiddlemen';
   const shareUrl = 'https://cloudatlasos.org';
 
-  const STORAGE_KEY = 'cloud-atlas-mission1';
   const DAY = 24 * 60 * 60 * 1000;
 
   const missionTitleMain = 'First Global Mission';
@@ -50,18 +50,11 @@
   })();
 
   onMount(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
+    const saved = recall('mission1');
 
-      if (saved) {
-        const data = JSON.parse(saved);
-
-        stars = Math.min(3, Math.max(0, Number(data.stars) || 0));
-        lastShareAt = Number(data.lastShareAt) || 0;
-      }
-    } catch {
-      stars = 0;
-      lastShareAt = 0;
+    if (saved) {
+      stars = Math.min(3, Math.max(0, Number(saved.stars) || 0));
+      lastShareAt = Number(saved.lastShareAt) || 0;
     }
 
     void updateCountdown();
@@ -76,10 +69,9 @@
   });
 
   // First-time spotlight tour (onboarding/missionSteps.ts): shown the first
-  // time this panel is opened on this device, remembered in localStorage —
-  // same pattern as HexMenu's OPERATOR_ACCEPT_KEY. The short delay lets the
+  // time this panel is opened on this device, remembered as a flag
+  // (deviceStore.ts). The short delay lets the
   // person see the panel before the screen dims.
-  const TOUR_KEY = 'cloud-atlas-onboarding-mission1';
   const TOUR_DELAY_MS = 350;
   let tourOpen = false;
 
@@ -87,27 +79,17 @@
     // Already finished Mission 1 (e.g. earned the stars before this tour
     // existed) — nothing left to explain.
     if (stars >= 3) return;
-    let seen = false;
-    try { seen = localStorage.getItem(TOUR_KEY) === 'true'; } catch {}
-    if (!seen) tourOpen = true;
+    if (!isSet('tourMission1')) tourOpen = true;
   }
 
   function onTourClose(e: CustomEvent<{ completed: boolean }>) {
     // completed=false: no target was found, nothing was shown — try again next time.
-    if (e.detail.completed) {
-      try { localStorage.setItem(TOUR_KEY, 'true'); } catch {}
-    }
+    if (e.detail.completed) remember('tourMission1', true);
     tourOpen = false;
   }
 
   function saveState() {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        stars,
-        lastShareAt
-      })
-    );
+    remember('mission1', { stars, lastShareAt });
   }
 
   async function updateCountdown() {

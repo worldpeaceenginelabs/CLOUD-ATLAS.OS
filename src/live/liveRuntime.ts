@@ -62,7 +62,7 @@ import {
 import { get } from 'svelte/store';
 import { appStore } from '../orchestrator/appStore';
 import { devicePosition } from '../cesium/location';
-import { readVehicleDetails } from '../hexmenu/domains';
+import { readVehicleDetails } from '../orchestrator/deviceStore';
 import { PICKUP_TOO_FAR, pickupAllowed } from './liveRoutePick';
 import { getNow, cachedNow } from '../orchestrator/TimeSync';
 import {
