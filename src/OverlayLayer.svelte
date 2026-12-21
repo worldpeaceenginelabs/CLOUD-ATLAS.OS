@@ -11,12 +11,12 @@
   // always there (the two that sync the globe, the loading bar, the buttons,
   // the notices).
   //
-  // Onboarding, Marketing and Location are widgets that are driven by props
-  // and events; the entries below hand them what the Store holds and write
-  // their answer back.
+  // It mediates nothing: no entry has props or events. The windows of the
+  // menu (Location, Mission 1, Mission 2, Omnipedia, the Operator Agreement)
+  // are shown for `menuWindow`, one at a time; Details and Anypay stay in
+  // the HexMenu.
   // -----------------------------------------------------------------------
-  import { appStore, selectedRecord, closeMarketing, answerLocation, setTourMenu } from './orchestrator/appStore';
-  import { finishAppTour, finishTour } from './orchestrator/deviceStore';
+  import { appStore, selectedRecord } from './orchestrator/appStore';
   import ProgressBar from './shared/ProgressBar.svelte';
   import LiveLayer from './cesium/LiveLayer.svelte';
   import EntityLayer from './cesium/EntityLayer.svelte';
@@ -31,6 +31,10 @@
   import TimeModal from './shared/TimeModal.svelte';
   import Location from './hexmenu/Location.svelte';
   import Onboarding from './onboarding/Onboarding.svelte';
+  import Mission1 from './missions/Mission1.svelte';
+  import SwarmGovernance from './missions/SwarmGovernance.svelte';
+  import Omnipedia from './missions/Omnipedia.svelte';
+  import OperatorAgreement from './hexmenu/OperatorAgreement.svelte';
   import Notices from './Notices.svelte';
   import LiveDiag from './live/LiveDiag.svelte'; // DIAG
 </script>
@@ -47,37 +51,16 @@
 {#if $appStore.missionTVOpen}<MissionTV />{/if}
 {#if $appStore.aboutOpen}<About />{/if}
 
-{#if $appStore.marketing}
-  <Marketing
-    domain={$appStore.marketing.domain}
-    author={$appStore.marketing.author}
-    dTag={$appStore.marketing.dTag}
-    title={$appStore.marketing.title}
-    on:close={closeMarketing}
-  />
-{/if}
+{#if $appStore.menuWindow === 'mission1'}<Mission1 />{/if}
+{#if $appStore.menuWindow === 'mission2'}<SwarmGovernance />{/if}
+{#if $appStore.menuWindow === 'omnipedia'}<Omnipedia />{/if}
+{#if $appStore.menuWindow === 'operatorAgreement'}<OperatorAgreement />{/if}
+{#if $appStore.locationPick}<Location />{/if}
 
+{#if $appStore.marketing}<Marketing />{/if}
 {#if $appStore.timeModal}<TimeModal />{/if}
 
-{#if $appStore.locationPick}
-  <Location
-    geometry={$appStore.locationPick.geometry}
-    on:confirm={(e) => answerLocation(e.detail)}
-    on:cancel={() => answerLocation(null)}
-  />
-{/if}
-
-{#if $appStore.tour}
-  <Onboarding
-    steps={$appStore.tour.steps}
-    align={$appStore.tour.align}
-    on:close={(e) => finishTour(e.detail.completed)}
-  />
-{/if}
-
-{#if $appStore.appTour}
-  <Onboarding on:view={(e) => setTourMenu(e.detail)} on:close={finishAppTour} />
-{/if}
+{#if $appStore.tour || $appStore.appTour}<Onboarding />{/if}
 
 <Notices />
 <LiveDiag />

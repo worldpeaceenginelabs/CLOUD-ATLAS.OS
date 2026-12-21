@@ -6,11 +6,10 @@
   import OverlayLayer from "./OverlayLayer.svelte";
   import Orchestrator from "./Orchestrator.svelte";
   import FirstStart from "./onboarding/FirstStart.svelte";
-  import { exportNsec, firstStartStep, getKeypair, restoreKey } from "./orchestrator/keyManager";
-  import { claimWindow, handLinkOver, takeHandedLink, parseDeepLinkPath } from "./shared/windowLock";
+    import { claimWindow, handLinkOver, takeHandedLink, parseDeepLinkPath } from "./shared/windowLock";
   import { shell } from "./shared/shell";
   import { loadLiveSession } from "./live/liveSessionStore";
-  import { isSet, loadDeviceMemos } from "./orchestrator/deviceStore";
+  import { checkFirstStart, isSet, loadDeviceMemos } from "./orchestrator/deviceStore";
   import { appStore, isLive, offerLink, openAppTour, receiveLink, type DeepLink } from "./orchestrator/appStore";
 
   // App.svelte only starts the app: the splash, the question about the key
@@ -42,28 +41,8 @@
 
   // ─── First start in an app shell (Android, Windows): before the splash ───
   //
-  // What to ask is decided by keyManager.ts: no key yet ('choose'), a key not backed up yet ('backup'), or nothing.
-  // The app (and with it the Orchestrator, which would create a key) starts only after the splash.
-  let firstStart: 'choose' | 'backup' | null = null;
-  let firstStartError: 'invalid' | 'failed' | null = null;
-
-  // Creates the key, then asks the person to back it up. If the key cannot be saved, the question stays and says why.
-  async function startFresh() {
-    try {
-      await getKeypair();
-      firstStartError = null;
-      firstStart = 'backup';
-    } catch (error) {
-      console.warn('[app] Could not create the key:', error);
-      firstStartError = 'failed';
-    }
-  }
-
-  async function useOwnKey(e: CustomEvent<{ input: string }>) {
-    const outcome = await restoreKey(e.detail.input);
-    firstStartError = outcome === 'ok' ? null : outcome;
-    if (outcome === 'ok') firstStart = null;
-  }
+  // FirstStart.svelte asks, decided by keyManager.ts and kept in `$appStore.firstStart`; the app (and with it the
+  // Orchestrator, which would create a key) starts only after the splash.
 
   // ─── One window runs the app (shared/windowLock.ts) ─────────────────
   //
@@ -106,7 +85,7 @@
     }
     // Before `role` is 'main': ENTER does nothing until then, so no hint can ask for a memo that is not loaded yet.
     await loadDeviceMemos();
-    if (shell()) firstStart = await firstStartStep();
+    if (shell()) await checkFirstStart();
     role = 'main';
     // A link left before this page was (re)loaded, then the one in the URL.
     collectHandedLink();
@@ -122,16 +101,8 @@
 </script>
 
 <div class="app-container">
-{#if firstStart}
-  <FirstStart
-    step={firstStart}
-    loadNsec={exportNsec}
-    importError={firstStartError}
-    on:fresh={startFresh}
-    on:restore={useOwnKey}
-    on:done={() => (firstStart = null)}
-    on:reset={() => (firstStartError = null)}
-  />
+{#if $appStore.firstStart}
+  <FirstStart />
 {/if}
 
 {#if showPicture}

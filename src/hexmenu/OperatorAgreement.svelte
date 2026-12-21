@@ -2,33 +2,27 @@
   // hexmenu/OperatorAgreement.svelte
   // -----------------------------------------------------------------------
   // One-time operator agreement, shown the first time the person clicks a
-  // gated hex (LIVE / LISTINGS). Owns its own chrome (.modal-panel + ModalHeader),
-  // same pattern Omnipedia.svelte, SwarmGovernance.svelte and
-  // Mission1.svelte each use independently — HexMenu just decides whether
-  // to mount it and reacts to its events:
-  //   accept — checkbox ticked and the accept button pressed
+  // gated hex (LIVE / LISTINGS). Owns its own chrome (.modal-panel + ModalHeader);
+  // shown by OverlayLayer.svelte while the menu's window is 'operatorAgreement'.
+  //   accept — checkbox ticked and the accept button pressed: remembered on
+  //            the device, and the hex that was held opens (acceptOperatorAgreement)
   //   close  — dismissed via the header's close button (= not accepted)
   // -----------------------------------------------------------------------
 
-  import { createEventDispatcher } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
-
-  const dispatch = createEventDispatcher();
+  import { closeMenuWindow } from '../orchestrator/appStore';
+  import { acceptOperatorAgreement } from '../orchestrator/deviceStore';
 
   let checked = false;
 
-  function close() {
-    dispatch('close');
-  }
-
   function handleAccept() {
     if (!checked) return;
-    dispatch('accept');
+    acceptOperatorAgreement();
   }
 </script>
 
 <div class="modal-panel">
-  <ModalHeader title="Operator Agreement" onClose={close} />
+  <ModalHeader title="Operator Agreement" onClose={closeMenuWindow} />
 
   <div class="scroll">
     <main>

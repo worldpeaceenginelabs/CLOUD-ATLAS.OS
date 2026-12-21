@@ -2,14 +2,12 @@
   // profile/KeyBackup.svelte
   // -----------------------------------------------------------------------
   // The private key to back up: show it, copy it, hide it. Dumb: the secret
-  // key is only fetched, on click, through the `loadNsec` function the parent
-  // hands in, and lives only here, as long as it is shown.
+  // key is only fetched, on click, with `exportNsec` (keyManager.ts), and
+  // lives only here, as long as it is shown. Never in the Store.
   // Used by the profile panel and by the first start (FirstStart.svelte).
   // -----------------------------------------------------------------------
   import { strings } from '../strings';
-
-  /** Resolves with the secret key as `nsec…`. */
-  export let loadNsec: () => Promise<string>;
+  import { exportNsec } from '../orchestrator/keyManager';
 
   let nsec = '';
   let exportFailed = false;
@@ -20,7 +18,7 @@
     exportFailed = false;
 
     try {
-      nsec = await loadNsec();
+      nsec = await exportNsec();
     } catch (error) {
       console.warn('[KeyBackup] Could not load the key:', error);
       exportFailed = true;

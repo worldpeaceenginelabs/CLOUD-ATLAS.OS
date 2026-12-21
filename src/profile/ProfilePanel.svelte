@@ -5,8 +5,8 @@
   // missions, and the means to back up or replace the key. Dumb: it reads
   // the Store and asks it for what the person taps (openRecordById,
   // requestKeyImport, closeProfile); OverlayLayer.svelte shows it. The secret
-  // key is only fetched, on click, through `exportNsec` (shown by
-  // KeyBackup.svelte), and never lives in the Store.
+  // key is only fetched, on click, by KeyBackup.svelte, and never lives in
+  // the Store.
   //
   // In the browser the block with the keys is left out: the key there is of
   // no use to take along or to replace.
@@ -23,7 +23,6 @@
     appStore, ownListings, ownMissions, openRecordById, requestKeyImport, closeProfile,
     type ListingRecord, type MissionRecord,
   } from '../orchestrator/appStore';
-  import { exportNsec } from '../orchestrator/keyManager';
   import { shell } from '../shared/shell';
   import { formatExpiry } from '../shared/formatExpiry';
   import ModalHeader from '../shared/ModalHeader.svelte';
@@ -42,8 +41,6 @@
   $: reloadRequired = $appStore.reloadRequired;
   /** Set when the last import attempt was rejected. */
   $: importError = $appStore.keyImportError;
-  /** Resolves with the secret key as `nsec…`. */
-  const loadNsec = exportNsec;
   /** In the browser the block with the keys is not shown. */
   const inBrowser = !shell();
 
@@ -165,7 +162,7 @@
 
       <!-- After an import the key shown must not be the old one: the block starts again. -->
       {#key reloadRequired}
-        <KeyBackup {loadNsec} />
+        <KeyBackup />
       {/key}
 
       <h3 class="subheading">{strings.profile.importHeading}</h3>

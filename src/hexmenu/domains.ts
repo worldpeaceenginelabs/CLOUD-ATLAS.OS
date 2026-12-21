@@ -816,7 +816,7 @@ export const MODES: ModeConfig[] = [
       // Exactly two lines each: a locked hex prepends a 🔒 line in
       // HexMenu, and three lines is the most a hex holds. The mission
       // numbers are implicit (hex order + locks); m1..m4 are the ids
-      // HexMenu's MISSION_MODALS keys on, not something shown.
+      // HexMenu's MISSION_WINDOWS keys on, not something shown.
       { id: 'm1', label: 'FREE YOUR\nWORK', requiresApp: MISSIONS_NEED_APP },
       { id: 'm2', label: 'FREE YOUR\nWORLD', requiresApp: MISSIONS_NEED_APP, requiresOperatorAgreement: true },
       { id: 'm3', label: 'UNDERSTAND\nYOUR WORLD', locked: 'teaser' },

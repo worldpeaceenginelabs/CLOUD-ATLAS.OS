@@ -1,70 +1,44 @@
 <script lang="ts">
   // missions/SwarmGovernance.svelte
   // -----------------------------------------------------------------------
-  // Mission 2 in the HexMenu creation flow — new-mission form only.
+  // Mission 2 in the HexMenu creation flow — new-mission form only. Shown by
+  // OverlayLayer.svelte while the menu's window is 'mission2'.
   //
   // Viewing/editing an *existing* mission is EntityDetails.svelte's job
-  // now (see cesium/EntityDetails.svelte's Mission Edit section) — this
-  // component no longer has a `record` prop, no read-only/owner mode, no
-  // Marketing/Delete. It renders its own chrome (`.modal-panel`, own
-  // ModalHeader) — same pattern EntityDetails.svelte uses for itself,
-  // and Mission1.svelte/Omnipedia.svelte each do independently too.
-  // HexMenu just decides *whether* to mount it (missionModal===2) and
-  // reacts to its `submit`/`close` events; it owns none of this
-  // component's chrome or CSS.
+  // (see cesium/EntityDetails.svelte's Mission Edit section). This
+  // component renders its own chrome (`.modal-panel`, own ModalHeader) and
+  // talks to the Store only: the mission goes out with requestMission, the
+  // window closes itself (closeMenuWindow), and while anything is filled in
+  // it says so (setMenuWindowDirty), so that another window does not
+  // replace it without asking.
   //
   // Still primarily UI: it renders the form and delegates the actual
-  // Point/Area picking *session* entirely to hexmenu/Location.svelte
-  // (never talks to pickLocation.ts/pickArea.ts/route.ts directly, and
-  // never runs its own enable/disable state machine — Location.svelte
-  // is now the single place that owns that, plus the zoom-required
-  // gate, same component the HexMenu location flow and
-  // EntityDetails.svelte's Mission edit form both use). The dialog is
-  // asked for through the Store (pickLocation) and shown by
-  // OverlayLayer.svelte; its answer comes back the same way. It still calls
-  // cesium/api.ts directly for one thing Location.svelte deliberately
-  // leaves to its caller: clearing the *confirmed* marker/rectangle
-  // once this form's workflow ends (submit, or the form closing
-  // unsubmitted) — see Location.svelte's own onDestroy comment for why
-  // that's the caller's job, not the picker's. Builds the mission
-  // payload and dispatches `submit` — no direct Nostr communication
-  // here. The actual publish stays entirely in Orchestrator's existing
-  // flow (App.svelte -> missionSubmit prop).
+  // Point/Area picking *session* entirely to hexmenu/Location.svelte, asked
+  // for through the Store (pickLocation), shown by OverlayLayer.svelte; its
+  // answer comes back the same way. It still calls cesium/api.ts directly
+  // for one thing Location.svelte deliberately leaves to its caller:
+  // clearing the *confirmed* marker/rectangle once this form's workflow
+  // ends (submit, or the form closing unsubmitted) — see Location.svelte's
+  // own onDestroy comment for why that's the caller's job, not the
+  // picker's. Builds the mission payload — no direct Nostr communication
+  // here: the publish stays entirely in the Orchestrator's flow.
   // -----------------------------------------------------------------------
 
-  import { createEventDispatcher, onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { pick } from '../cesium/api';
   import type { LocationResult } from '../hexmenu/Location';
   import MissionForm, { type LaneId } from './MissionForm.svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import { MISSION2_STEPS } from '../onboarding/missionSteps';
   import {
-    appStore, pickLocation, cancelLocationPick, takeLocationAnswer, openTour, closeTour,
+    appStore, pickLocation, cancelLocationPick, takeLocationAnswer, openTour, closeTour, requestMission,
+    closeMenuWindow, setMenuWindowDirty,
     type MissionLocation,
   } from '../orchestrator/appStore';
   import { isSet } from '../orchestrator/deviceStore';
 
-  const dispatch = createEventDispatcher();
-
-  /** A workflow is running: the Orchestrator's own state, passed down. */
-  export let busy = false;
-  /** What the Orchestrator has to say, passed down. */
-  export let error: string | null = null;
-
   /** One for this form, so that a second try replaces the first and does not add a mission. */
   const dTag = `mission-${crypto.randomUUID()}`;
-  /** Submit was tapped: from here on the outcome is shown in the form. */
-  let sent = false;
-  let sawBusy = false;
-
-  // The form stays open until the mission is published.
-  $: if (sent) {
-    if (busy) sawBusy = true;
-    else if (sawBusy) {
-      sawBusy = false;
-      if (!error) dispatch('close');
-    }
-  }
 
   let title = '';
   let description = '';
@@ -75,6 +49,12 @@
     crowdfunding: '',
   };
   let pickedLocation: MissionLocation | null = null;
+
+  /** Anything filled in is lost if the window is replaced. */
+  $: setMenuWindowDirty(
+    'mission2',
+    title.trim() !== '' || description.trim() !== '' || Object.values(links).some((link) => link.trim() !== '') || pickedLocation !== null,
+  );
 
   $: formValid =
     title.trim().length > 0 &&
@@ -94,11 +74,9 @@
   }
 
   function handleSubmit() {
-    if (busy || !formValid || !pickedLocation) return;
+    if (!formValid || !pickedLocation) return;
 
-    sent = true;
-
-    dispatch('submit', {
+    requestMission({
       dTag,
       title: title.trim(),
       description: description.trim(),
@@ -110,6 +88,8 @@
         crowdfunding: links.crowdfunding.trim(),
       },
     });
+    // Closed at once; the Orchestrator publishes, and onDestroy below wipes the marker.
+    closeMenuWindow();
   }
 
   // ─── Location picking (Point or Area — never Route, per the mission spec) ──
@@ -144,12 +124,8 @@
     clearPickerPreview();
   }
 
-  // Own ModalHeader now (previously HexMenu's, on .mission-modal-content)
-  // — just needs to signal the parent to unmount this component.
-  // onDestroy below already handles the actual cleanup that follows.
-  function close() {
-    dispatch('close');
-  }
+  // onDestroy below handles the cleanup that follows.
+  const close = closeMenuWindow;
 
   // Covers this component being closed/destroyed *without* submitting
   // (via the ModalHeader above, or however the parent ends up unmounting
@@ -193,9 +169,7 @@
     location={pickedLocation}
     pickerOpen={locationPickerOpen}
     submitLabel="Submit"
-    submitDisabled={!formValid || busy}
-    status={sent && busy ? 'Synchronizing…' : null}
-    error={sent && !busy ? error : null}
+    submitDisabled={!formValid}
     on:submit={handleSubmit}
     on:pick={(e) => openPicker(e.detail)}
     on:change={changeLocation}
@@ -212,8 +186,8 @@
    * Hidden (not unmounted) while Location.svelte is open — visibility,
    * not display:none, so form state (title/description/links/
    * pickedLocation, all plain component state, not DOM state) survives
-   * regardless either way. Location.svelte's own DOM lives in
-   * document.body via its portal action, so this never hides it too.
+   * regardless either way. Location.svelte is a sibling of this window
+   * (both are shown by OverlayLayer.svelte), so this never hides it too.
    */
   .modal-panel.picker-open {
     visibility: hidden;

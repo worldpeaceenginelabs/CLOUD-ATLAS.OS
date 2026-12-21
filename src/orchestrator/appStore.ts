@@ -25,7 +25,7 @@ import { derived } from 'svelte/store';
 import { parseDeepLinkPath } from '../shared/windowLock';
 import { createStore, type Store } from '../store';
 import type { InteractionMode, ModelConfig, VehicleDetails } from '../hexmenu/domains';
-import type { LocationResult } from '../hexmenu/Location';
+import type { Draft, LocalCoords, LocationResult, PickupRule } from '../hexmenu/Location';
 import type { LiveButton } from '../live/liveRuntime';
 import type { MenuRoute } from '../live/liveView';
 import type { OnboardingStep, TourMenu, TourView } from '../onboarding/steps';
@@ -243,21 +243,56 @@ export interface WindowTour {
   flag: DeviceFlag;
 }
 
-/** What the share window needs: the record it is for. */
+/**
+ * What the share window needs. A record brings `domain`, `author` and `dTag` (its own link); anything else brings a
+ * `url` and a `text`. `tag` says who asked, so that only the asker hears of a share (see `takeShare`).
+ */
 export interface MarketingRequest {
-  domain: string;
-  author: string;
-  dTag: string;
   title: string;
+  domain?: string;
+  author?: string;
+  dTag?: string;
+  text?: string;
+  url?: string;
+  tag?: string;
 }
 
 /** Who asked for the location dialog; the answer goes back to that one. */
-export type LocationAsker = 'entity' | 'mission';
+export type LocationAsker = 'entity' | 'mission' | 'hexmenu';
 
-/** The location dialog is open for `asker`. */
+/**
+ * The location dialog is open for `asker`. Only the menu starts it with a route, a place to start from and a rule
+ * for the pickup.
+ */
 export interface LocationPick {
   asker: LocationAsker;
-  geometry: 'point' | 'area';
+  geometry: 'point' | 'route' | 'area';
+  /** A route or a point as it was last confirmed: the dialog opens showing it. */
+  initialFrom?: LocalCoords | null;
+  initialTo?: LocalCoords | null;
+  /** Without a rule the pickup may be anywhere. */
+  pickup?: PickupRule | null;
+}
+
+/** The windows of the menu: only one is open at a time. */
+export type MenuWindowName =
+  | 'details' | 'anypay' | 'location' | 'mission1' | 'mission2' | 'omnipedia' | 'operatorAgreement';
+
+/** Opens a window of the menu; the location dialog and the Operator Agreement bring what they need. */
+export type MenuRequest =
+  | { name: Exclude<MenuWindowName, 'location' | 'operatorAgreement'> }
+  | { name: 'location'; pick: Omit<LocationPick, 'asker'> }
+  /** `hexId`: the hex that was held back; it is tapped again once the agreement is accepted. */
+  | { name: 'operatorAgreement'; hexId: string };
+
+/** What waits for a Yes or No while the open window has unsaved work: another window, or (`name: null`) none. */
+export type MenuSwitch = MenuRequest | { name: null };
+
+/** What the first start asks: a key or a fresh start (`choose`), then the backup of the key (`backup`). */
+export interface FirstStart {
+  step: 'choose' | 'backup';
+  /** Why the key just entered was rejected, or a new key could not be saved. */
+  error: 'invalid' | 'failed' | null;
 }
 
 /** What the location dialog came back with, until its asker has taken it. */
@@ -343,8 +378,27 @@ export interface AppState {
   /** The event time whose three-way view is open (a local time with offset), or null. */
   timeModal: string | null;
   marketing: MarketingRequest | null;
+  /** The `tag` of the share window that a share was made in, until its asker has taken it. */
+  shared: string | null;
   locationPick: LocationPick | null;
   locationAnswer: LocationAnswer | null;
+  /** The route the location dialog shows just now: the map draws it. */
+  locationDraft: Draft | null;
+
+  // ── The windows of the menu (hexmenu/HexMenu.svelte opens them; OverlayLayer.svelte shows most of them) ──
+  /** The one that is open. */
+  menuWindow: MenuWindowName | null;
+  /** The open window has work that is not saved: replacing it asks first. */
+  menuDirty: boolean;
+  /** Waiting for the answer to that question. */
+  menuSwitch: MenuSwitch | null;
+  /** The hex the Operator Agreement was asked for, while it is open. */
+  operatorPending: string | null;
+  /** The hex to tap again, once the Operator Agreement was accepted. */
+  operatorReplay: string | null;
+
+  // ── The first start in an app shell (before the splash) ──
+  firstStart: FirstStart | null;
 
   // ── The record the details panel shows, and the profile panel ──
   /** Only the id is kept: the record itself is looked up in the Store (see `selectedRecord`), so an edited version replaces the one on screen. */
@@ -391,8 +445,16 @@ const initialState: AppState = {
   tour: null,
   timeModal: null,
   marketing: null,
+  shared: null,
   locationPick: null,
   locationAnswer: null,
+  locationDraft: null,
+  menuWindow: null,
+  menuDirty: false,
+  menuSwitch: null,
+  operatorPending: null,
+  operatorReplay: null,
+  firstStart: null,
   selectedId: null,
   temporaryRecord: null,
   profileOpen: false,
@@ -628,29 +690,133 @@ export function closeTime() {
 }
 
 export function openMarketing(request: MarketingRequest) {
-  appStore.update((s) => ({ ...s, marketing: request }));
+  appStore.update((s) => ({ ...s, marketing: request, shared: null }));
 }
 
 export function closeMarketing() {
   appStore.update((s) => (s.marketing === null ? s : { ...s, marketing: null }));
 }
 
+/** A share was made in the open share window: its asker (the `tag` of the request) hears of it with `takeShare`. */
+export function reportShare() {
+  appStore.update((s) => (s.marketing?.tag ? { ...s, shared: s.marketing.tag } : s));
+}
+
+/** Whether a share was made for `tag`, once. */
+export function takeShare(tag: string): boolean {
+  if (appStore.get().shared !== tag) return false;
+  appStore.update((s) => ({ ...s, shared: null }));
+  return true;
+}
+
+// ─── The windows of the menu: one is open at a time ──────────────
+
+/** The window goes and takes with it what only it held: the hex the agreement was asked for, the menu's location dialog. */
+function leaveMenuWindow(s: AppState): AppState {
+  const own = s.locationPick?.asker === 'hexmenu';
+  return {
+    ...s,
+    menuWindow: null,
+    menuDirty: false,
+    menuSwitch: null,
+    operatorPending: null,
+    locationPick: own ? null : s.locationPick,
+    locationDraft: own ? null : s.locationDraft,
+  };
+}
+
+function showMenuWindow(s: AppState, request: MenuRequest): AppState {
+  const shown: AppState = { ...leaveMenuWindow(s), menuWindow: request.name };
+  if (request.name === 'location') {
+    return { ...shown, locationPick: { asker: 'hexmenu', ...request.pick }, locationAnswer: null };
+  }
+  if (request.name === 'operatorAgreement') return { ...shown, operatorPending: request.hexId };
+  return shown;
+}
+
+/** The one rule: a window replaces the open one, and with unsaved work in it the person is asked first (`menuSwitch`). */
+function changeMenuWindow(s: AppState, to: MenuSwitch): AppState {
+  if (s.menuWindow && s.menuDirty) return { ...s, menuSwitch: to };
+  return to.name ? showMenuWindow(s, to) : leaveMenuWindow(s);
+}
+
+/** A hex that opens a window of the menu. */
+export function openMenuWindow(request: MenuRequest) {
+  appStore.update((s) => {
+    if (s.menuWindow !== request.name) return changeMenuWindow(s, request);
+    // The hex of the open window changes nothing; only the agreement notes the hex it was asked for now.
+    return request.name === 'operatorAgreement' ? { ...s, operatorPending: request.hexId } : s;
+  });
+}
+
+/** A hex that opens a window, or closes it if it is the one that is open. */
+export function toggleMenuWindow(name: 'mission1' | 'mission2' | 'omnipedia') {
+  appStore.update((s) => changeMenuWindow(s, s.menuWindow === name ? { name: null } : { name }));
+}
+
+/** Any other tap on the menu: the open window goes. */
+export function dismissMenuWindow() {
+  appStore.update((s) => (s.menuWindow ? changeMenuWindow(s, { name: null }) : s));
+}
+
+/** The ✕ of a window, or a window that is done: it goes without asking. */
+export function closeMenuWindow() {
+  appStore.update((s) => (s.menuWindow ? leaveMenuWindow(s) : s));
+}
+
+/** The window says whether it has unsaved work. Only the window that is open counts. */
+export function setMenuWindowDirty(name: MenuWindowName, dirty: boolean) {
+  appStore.update((s) => (s.menuWindow === name && s.menuDirty !== dirty ? { ...s, menuDirty: dirty } : s));
+}
+
+/** "Yes": the window that was asked about is replaced. */
+export function confirmMenuSwitch() {
+  appStore.update((s) => (s.menuSwitch ? (s.menuSwitch.name ? showMenuWindow(s, s.menuSwitch) : leaveMenuWindow(s)) : s));
+}
+
+export function declineMenuSwitch() {
+  appStore.update((s) => (s.menuSwitch ? { ...s, menuSwitch: null } : s));
+}
+
+/** The agreement was accepted: the hex that was held back is to be tapped again (`takeOperatorReplay`). */
+export function replayHeldHex() {
+  appStore.update((s) => ({ ...leaveMenuWindow(s), operatorReplay: s.operatorPending }));
+}
+
+/** The hex to tap again, once. */
+export function takeOperatorReplay(): string | null {
+  const hexId = appStore.get().operatorReplay;
+  if (hexId === null) return null;
+  appStore.update((s) => ({ ...s, operatorReplay: null }));
+  return hexId;
+}
+
 // ─── The location dialog: one dialog, asked by one window at a time ───
 
+/** A window of a card or a mission asks. (The menu asks through `openMenuWindow`, which replaces its own window.) */
 export function pickLocation(pick: LocationPick) {
-  appStore.update((s) => ({ ...s, locationPick: pick, locationAnswer: null }));
+  appStore.update((s) => ({
+    ...(s.menuWindow === 'location' ? leaveMenuWindow(s) : s),
+    locationPick: pick,
+    locationAnswer: null,
+  }));
 }
 
 /** The dialog was left without a choice, or its asker went away. Only the asker's own dialog is closed. */
 export function cancelLocationPick(asker: LocationAsker) {
-  appStore.update((s) => (s.locationPick?.asker === asker ? { ...s, locationPick: null } : s));
+  appStore.update((s) => {
+    if (s.locationPick?.asker !== asker) return s;
+    return asker === 'hexmenu' ? leaveMenuWindow(s) : { ...s, locationPick: null, locationDraft: null };
+  });
 }
 
 /** The dialog closes. With a result it goes to the asker, without one (cancel) nothing is handed over. */
 export function answerLocation(result: LocationResult | null) {
   appStore.update((s) => {
     if (!s.locationPick) return s;
-    return { ...s, locationPick: null, locationAnswer: result ? { asker: s.locationPick.asker, result } : null };
+    const answer = result ? { asker: s.locationPick.asker, result } : null;
+    const closed = s.locationPick.asker === 'hexmenu' ? leaveMenuWindow(s) : { ...s, locationPick: null, locationDraft: null };
+    return { ...closed, locationAnswer: answer };
   });
 }
 
@@ -660,6 +826,23 @@ export function takeLocationAnswer(asker: LocationAsker): LocationResult | null 
   if (answer?.asker !== asker) return null;
   appStore.update((s) => ({ ...s, locationAnswer: null }));
   return answer.result;
+}
+
+/** The route the dialog shows just now; the map draws it. */
+export function setLocationDraft(draft: Draft) {
+  appStore.update((s) => ({ ...s, locationDraft: draft }));
+}
+
+// ─── The first start ─────────────────────────────────────────────
+
+/** The question before the splash: `null` closes it. A new step clears the error. */
+export function setFirstStart(step: FirstStart['step'] | null) {
+  appStore.update((s) => ({ ...s, firstStart: step ? { step, error: null } : null }));
+}
+
+/** Why the key just entered was rejected (or a new one could not be saved); `null` once the person moved on. */
+export function setFirstStartError(error: FirstStart['error']) {
+  appStore.update((s) => (s.firstStart && s.firstStart.error !== error ? { ...s, firstStart: { ...s.firstStart, error } } : s));
 }
 
 // ─── The record the details panel shows ──────────────────────────

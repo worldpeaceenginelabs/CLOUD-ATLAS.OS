@@ -2,24 +2,17 @@
   // missions/Omnipedia.svelte
   // -----------------------------------------------------------------------
   // Mission 3 — a static "coming soon" teaser, no interaction beyond
-  // closing it. Owns its own chrome (.modal-panel + ModalHeader) now, same
-  // pattern SwarmGovernance.svelte and Mission1.svelte each use
-  // independently — HexMenu just decides whether to mount it
-  // (missionModal===3) and reacts to its `close` event.
+  // closing it. Owns its own chrome (.modal-panel + ModalHeader); shown by
+  // OverlayLayer.svelte while the menu's window is 'omnipedia', closes
+  // itself through the Store.
   // -----------------------------------------------------------------------
 
-  import { createEventDispatcher } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
-
-  const dispatch = createEventDispatcher();
-
-  function close() {
-    dispatch('close');
-  }
+  import { closeMenuWindow } from '../orchestrator/appStore';
 </script>
 
 <div class="modal-panel">
-  <ModalHeader title="Omnipedia" onClose={close} />
+  <ModalHeader title="Omnipedia" onClose={closeMenuWindow} />
 
   <div class="stage">
     <video class="bg-video" autoplay loop muted playsinline>

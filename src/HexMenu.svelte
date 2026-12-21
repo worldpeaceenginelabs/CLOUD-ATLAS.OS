@@ -2,21 +2,16 @@
   import { onMount, onDestroy } from 'svelte';
   import Anypay from './hexmenu/Anypay.svelte';
   import Details from './hexmenu/Details.svelte';
-  import Location from './hexmenu/Location.svelte';
   import HexGrid from './hexmenu/HexGrid.svelte';
-  import OperatorAgreement from './hexmenu/OperatorAgreement.svelte';
-  import Mission1 from './missions/Mission1.svelte';
-  import SwarmGovernance from './missions/SwarmGovernance.svelte';
-  import Omnipedia from './missions/Omnipedia.svelte';
   import {
     DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, detailsFor, locationFor, isDetailsComplete, isLocationComplete, isLocationRequired,
     MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS, HEXES, lockOf,
     type LocationValue,
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
-  import { canOpenLocation, type Draft } from './hexmenu/Location';
+  import { canOpenLocation } from './hexmenu/Location';
   import { LIVE_PICKUP } from './live/liveRoutePick';
-  import { recall, isSet, remember, readVehicleDetails, saveVehicleDetails } from './orchestrator/deviceStore';
+  import { recall, remember, readVehicleDetails, saveVehicleDetails } from './orchestrator/deviceStore';
   import {
     BASE_COL, BASE_ROW, BASE_R, MIN_COLS_VISIBLE, MIN_ROWS_VISIBLE,
     hexCenter, hexPath, computeNeededBox, computeBgHexes, wrapLabel, fitLabelFont,
@@ -24,7 +19,8 @@
   import { pick, location as deviceLocation } from './cesium/api';
   import { shell } from './shared/shell';
   import {
-    appStore, askForApp, clearError, finishRepick, requestMission, requestSubmit, setLiveMenu, showTooltip,
+    appStore, askForApp, clearError, finishRepick, requestSubmit, setLiveMenu, showTooltip,
+    openMenuWindow, toggleMenuWindow, dismissMenuWindow, closeMenuWindow, takeOperatorReplay, takeLocationAnswer,
   } from './orchestrator/appStore';
 
   // HexMenu is the container for the whole hex system: it owns the
@@ -206,11 +202,8 @@
   let selDomain = null;    // null | one of DOMAINS[].id
   let selModel = null;     // null | a model id from the selected domain
   let selAnypay = [];      // array of ANYPAY_OPTIONS[].id — multi-select
-  let anypayModalOpen = false;
   let detailsValues: Record<string, unknown> = {};  // { interactionMode, title, categoryId|categoryIds, date, description, contact }
-  let detailsModalOpen = false;
   let selLocation: LocationValue | null = null;
-  let locationModalOpen = false;
 
   // The first-run tour opens rows just to point at them: no click, so no agreement and no events.
   // It is applied once per tour step: `tourMenu` is a new object only when the tour moves on.
@@ -232,36 +225,16 @@
     selModel = null;
   }
 
-  // Which mission modal (if any) is open — 'next' mode's own row, not
-  // part of the genericFlow/shortcut/domain state above, so it's its
-  // own independent flag rather than reusing selMode/selModel for it.
-  let missionModal: 1 | 2 | 3 | null = null;
-
-  // Mission 1 (Mission1.svelte) is always open; completing it unlocks
-  // Mission 2 (see `lockOf` in domains.ts). Just a single remembered flag
-  // (deviceStore.ts).
-  let missionsUnlocked = false;
-
-  function handleMission1Complete() {
-    missionsUnlocked = true;
-    remember('missionsUnlocked', true);
-  }
+  // Mission 1 completed on this device: Mission 2 is open (see `lockOf` in domains.ts).
+  $: missionsUnlocked = !!$appStore.device.missionsUnlocked;
 
   const DOMAIN_IDS = new Set(DOMAINS.map(d => d.id));
 
-  // Which placeholder id opens which mission component. Same pattern as
-  // FORM_STEP_LABELS' location/details/anypay ids: domains.ts owns the
-  // ids and labels (see MODES → 'next' → placeholderNodes), the
-  // component each one opens is UI wiring and stays literal here. Only
-  // m1/m2/m3 are wired; m4 is locked in domains.ts and never gets here.
-  const MISSION_MODALS: Record<string, 1 | 2 | 3> = { m1: 1, m2: 2, m3: 3 };
-
-  // Hands a newly-created mission to the Orchestrator. Closes the modal
-  // optimistically, same as the rest of this file's submit flows.
-  function handleMissionSubmit(e) {
-    requestMission(e.detail);
-    missionModal = null;
-  }
+  // Which placeholder id opens which mission window (shown by OverlayLayer.svelte). Same pattern as
+  // FORM_STEP_LABELS' location/details/anypay ids: domains.ts owns the ids and labels (see MODES → 'next' →
+  // placeholderNodes), the window each one opens is UI wiring and stays literal here. Only m1/m2/m3 are wired;
+  // m4 is locked in domains.ts and never gets here.
+  const MISSION_WINDOWS: Record<string, 'mission1' | 'mission2' | 'omnipedia'> = { m1: 'mission1', m2: 'mission2', m3: 'omnipedia' };
 
   // ─── FLAGS OF A HEX ───
   // `requiresOperatorAgreement`, `requiresApp` and `locked` sit in domains.ts on a mode, an action or a placeholder hex
@@ -270,33 +243,21 @@
 
   // ─── OPERATOR AGREEMENT ───
   // The first-ever click on a gated hex (LIVE, OFFER, mission 2) opens
-  // OperatorAgreement instead of doing what the click would normally do.
+  // the OperatorAgreement window instead of doing what the click would normally do.
   // Which hexes are gated is data, not a literal here: `requiresOperatorAgreement: true`
   // in domains.ts, same "domains.ts owns the ids, HexMenu only asks a flag"
-  // split as genericFlow. Accepting remembers one flag (deviceStore.ts)
-  // and replays the click that triggered
-  // it; closing without accepting leaves everything untouched, so the
-  // next click on a gated hex asks again. Every other hex (SEARCH,
-  // the other missions, ...) never reaches this check.
-  let operatorAccepted = false;
-  let operatorAgreementOpen = false;
-  let pendingGatedId: string | null = null;
+  // split as genericFlow. Accepting remembers one flag on the device and the Store hands the held hex back
+  // (`operatorReplay`), which is tapped again below; closing without accepting leaves everything untouched, so the
+  // next click on a gated hex asks again. Every other hex (SEARCH, the other missions, ...) never reaches this check.
+  $: operatorAccepted = !!$appStore.device.operatorAccepted;
 
   function requiresOperatorAgreement(id) {
     return HEXES.some(h => h.id === id && h.requiresOperatorAgreement);
   }
 
-  function closeOperatorAgreement() {
-    operatorAgreementOpen = false;
-    pendingGatedId = null;
-  }
-
-  function handleOperatorAccept() {
-    operatorAccepted = true;
-    remember('operatorAccepted', true);
-    const id = pendingGatedId;
-    closeOperatorAgreement();
-    if (id) go(id); // replay the click that was held back
+  $: if ($appStore.operatorReplay) {
+    const held = takeOperatorReplay();
+    if (held) go(held);
   }
 
   function toggle(currentVal, id) {
@@ -373,6 +334,9 @@
     };
   }
 
+  /** The hexes that open a window of the menu. */
+  const OPENS_WINDOW = new Set(['anypay', 'details', 'location', ...Object.keys(MISSION_WINDOWS)]);
+
   function go(id) {
     // While something is being submitted or a live ride is open, nothing here reacts.
     if (locked || didDrag) return;
@@ -390,24 +354,6 @@
         showTooltip(null);
       }
 
-    // A new HexMenu interaction closes an already-open Location modal —
-    // re-clicking "location" itself is exempt (that's how it (re)opens).
-    // This only ever fires from HexMenu's own dispatch here; the globe/
-    // Cesium click that actually picks a location goes through
-    // Location.svelte's own on:confirm (onLocationConfirm below), which
-    // this never touches, and neither does a click inside the modal
-    // itself. Not a generic "click outside" handler — scoped to exactly
-    // this one dispatch point.
-    if (locationModalOpen && id !== 'location') {
-      locationModalOpen = false;
-    }
-
-    // Same scoping for an open OperatorAgreement: any new HexMenu
-    // interaction dismisses it (and drops the held-back click). A gated
-    // click below simply reopens it, so re-clicking LIVE/OFFER is exactly
-    // how a person who closed it without accepting gets asked again.
-    if (operatorAgreementOpen) closeOperatorAgreement();
-
     // A hex that needs the app (in a browser) only says so; a closed hex does nothing and asks nothing, so the
     // Operator Agreement below opens only for a hex that can really be used.
     const lock = lockOf(id, inBrowser, missionsUnlocked);
@@ -418,10 +364,12 @@
     if (lock === 'closed') return;
 
     if (!operatorAccepted && requiresOperatorAgreement(id)) {
-      pendingGatedId = id;
-      operatorAgreementOpen = true;
+      openMenuWindow({ name: 'operatorAgreement', hexId: id });
       return;
     }
+
+    // Any hex that does not open a window of its own takes the open window away (with a question, if it has unsaved work).
+    if (!OPENS_WINDOW.has(id)) dismissMenuWindow();
 
     if (MODES.some(m => m.id === id)) {
       const next = toggle(selMode, id);
@@ -466,8 +414,8 @@
       selLocation = null;
       return;
     }
-    if (id === 'anypay') { anypayModalOpen = true; return; }
-    if (id === 'details') { detailsModalOpen = true; return; }
+    if (id === 'anypay') { openMenuWindow({ name: 'anypay' }); return; }
+    if (id === 'details') { openMenuWindow({ name: 'details' }); return; }
     if (id === 'location') {
       openLocation();
       return;
@@ -488,8 +436,8 @@
         return;
       }
 
-    if (id in MISSION_MODALS) {
-      missionModal = toggle(missionModal, MISSION_MODALS[id]);
+    if (id in MISSION_WINDOWS) {
+      toggleMenuWindow(MISSION_WINDOWS[id]);
       return;
     }
   }
@@ -520,17 +468,23 @@
   function openLocation() {
     const how = canOpenLocation(positionNeeded, positionOk, locationSchema?.source === 'device');
     if (how === 'retry') devicePosition.retry();
-    else if (how === 'open') locationModalOpen = true;
+    else if (how === 'open') {
+      openMenuWindow({
+        name: 'location',
+        pick: {
+          geometry: locationSchema?.geometry ?? 'point',
+          initialFrom: selLocation?.geometry === 'route' ? selLocation.from : selLocation?.geometry === 'point' ? selLocation.point : null,
+          initialTo: selLocation?.geometry === 'route' ? selLocation.to : null,
+          pickup: activeShortcut ? LIVE_PICKUP : null,
+        },
+      });
+    }
   }
 
-  function onLocationConfirm(e) {
-  selLocation = e.detail;
-  locationModalOpen = false;
-  }
-
-  function onLocationCancel() {
-    locationModalOpen = false;
-    // What was last confirmed stays; the dialog only worked on a draft of it.
+  // What the dialog confirmed (a cancel hands over nothing): what was last confirmed stays.
+  $: if ($appStore.locationAnswer?.asker === 'hexmenu') {
+    const answer = takeLocationAnswer('hexmenu');
+    if (answer) selLocation = answer;
   }
 
   // ─── DERIVED NODE ROWS ───
@@ -787,18 +741,14 @@
     previousLocationDone = locationDone;
   }
 
-  // The route the dialog is working on, while it is open: the map draws it.
-  let draft: Draft | null = null;
-  $: if (!locationModalOpen) draft = null;
-
   // For the map: whether LIVE is chosen, and the route: the draft while the dialog is open, else the one chosen.
   $: setLiveMenu({
     active: !!activeShortcut,
     route:
       locationSchema?.geometry !== 'route'
         ? null
-        : locationModalOpen
-          ? draft && { ...draft, draft: true }
+        : $appStore.menuWindow === 'location'
+          ? $appStore.locationDraft && { ...$appStore.locationDraft, draft: true }
           : selLocation?.geometry === 'route'
             ? { from: selLocation.from, to: selLocation.to }
             : null,
@@ -817,12 +767,6 @@
   $: liveOpen = !!$appStore.live;
   /** Whether that ride was completed ("Done" by either side). */
   $: rideDone = $appStore.live?.endReason === 'self_done' || $appStore.live?.endReason === 'partner_done';
-
-  $: if (locked) {
-    anypayModalOpen = false;
-    detailsModalOpen = false;
-    locationModalOpen = false;
-  }
 
   $: anypayDone = !showAnypayHex || selAnypay.length > 0;
 
@@ -928,9 +872,6 @@
   }
 
   onMount(() => {
-    missionsUnlocked = isSet('missionsUnlocked');
-    operatorAccepted = isSet('operatorAccepted');
-
     resizeObserver = new ResizeObserver(entries => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
@@ -1044,51 +985,24 @@
     {/each}
   </svg>
 
-  {#if anypayModalOpen}
+  {#if $appStore.menuWindow === 'anypay'}
     <Anypay
       options={ANYPAY_OPTIONS}
       available={anypayAvailable}
       selected={selAnypay}
       on:toggle={onAnypayToggle}
-      on:close={() => anypayModalOpen = false}
+      on:close={closeMenuWindow}
     />
   {/if}
 
-  {#if detailsModalOpen}
+  {#if $appStore.menuWindow === 'details'}
     <Details
       schema={detailsSchema}
       values={detailsValues}
       action={selAction}
       on:update={onDetailsUpdate}
-      on:close={() => detailsModalOpen = false}
+      on:close={closeMenuWindow}
     />
-  {/if}
-
-  {#if locationModalOpen}
-  <Location
-  geometry={locationSchema?.geometry ?? 'point'}
-  initialFrom={selLocation?.geometry === 'route' ? selLocation.from : selLocation?.geometry === 'point' ? selLocation.point : null}
-  initialTo={selLocation?.geometry === 'route' ? selLocation.to : null}
-  pickup={activeShortcut ? LIVE_PICKUP : null}
-  on:draft={(e) => (draft = e.detail)}
-  on:confirm={onLocationConfirm}
-  on:cancel={onLocationCancel}
-/>
-  {/if}
-
-  {#if missionModal === 1}
-    <Mission1 on:complete={handleMission1Complete} on:close={() => (missionModal = null)} />
-  {:else if missionModal === 2}
-    <SwarmGovernance on:submit={handleMissionSubmit} on:close={() => (missionModal = null)} />
-    {:else if missionModal === 3}
-      <Omnipedia
-        domainName={currentDomain?.label ?? ''}
-        on:close={() => (missionModal = null)}
-      />
-    {/if}
-
-  {#if operatorAgreementOpen}
-    <OperatorAgreement on:accept={handleOperatorAccept} on:close={closeOperatorAgreement} />
   {/if}
 
 </div>

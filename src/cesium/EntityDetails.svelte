@@ -542,8 +542,8 @@
    * Hidden (not unmounted) while Location.svelte is open — same
    * reasoning as SwarmGovernance.svelte's .mission-card.picker-open:
    * visibility, not display:none, form state is plain component state
-   * either way, and Location.svelte's own DOM lives in document.body
-   * via its portal action so this never hides it too.
+   * either way, and Location.svelte is a sibling window in the
+   * OverlayLayer, so this never hides it too.
    */
   .modal-panel.picker-open {
     visibility: hidden;

@@ -1,22 +1,26 @@
 <script lang="ts">
-  import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { tweened } from 'svelte/motion';
   import { cubicOut } from 'svelte/easing';
   import { fly } from 'svelte/transition';
   import { ONBOARDING_STEPS, ONBOARDING_LABELS } from './steps';
   import { strings } from '../strings';
   import type { OnboardingStep, TourView } from './steps';
+  import { appStore, setTourMenu } from '../orchestrator/appStore';
+  import { finishTour, finishAppTour } from '../orchestrator/deviceStore';
 
-  // Spotlight tour. Used twice, with different steps:
-  //   - App.svelte: the first-run tour (default `steps` = steps.ts)
-  //   - EntityDetails.svelte: one-step tours for Marketing / Share
-  //     (entitySteps.ts)
-  // Same contract as About / MissionTV: the parent only knows whether it's
-  // open, this component owns its whole chrome and dispatches `close`
-  // (detail.completed is true when the person clicked through or skipped,
-  // false when there was nothing to show — the parent must not count that
-  // as "seen"). What each step says lives in the steps files — nothing
-  // here is content.
+  // Spotlight tour. Shown by OverlayLayer.svelte, played from the Store, with
+  // two kinds of tour:
+  //   - the first-run tour of the app (`appTour`; steps.ts), which also
+  //     says which view of the menu each step needs (setTourMenu);
+  //   - the tour of a window (`tour`: Mission 1, Mission 2, EntityDetails'
+  //     Marketing / Share, ...) with the steps and the alignment it came
+  //     with.
+  // This component owns its whole chrome and ends the tour itself
+  // (finishTour / finishAppTour; `completed` is true when the person clicked
+  // through or skipped, false when there was nothing to show — that is not
+  // counted as "seen"). What each step says lives in the steps files —
+  // nothing here is content.
   //
   // How the spotlight works, in one paragraph: a full-screen dark + blur
   // layer is clipped with an even-odd path (screen rectangle minus the
@@ -33,22 +37,21 @@
   //   - anything else opts in with `data-onboarding="<id>"` → spotlighted
   //     as a rounded rectangle.
   //
-  // The overlay is moved to document.body (`portal`), like Location.svelte
-  // does: the windows live inside .workspace, whose stacking context would
-  // otherwise keep the overlay underneath the corner buttons and the hex menu.
+  // The overlay is moved to document.body (`portal`): the windows live inside
+  // .workspace, whose stacking context would otherwise keep the overlay
+  // underneath the corner buttons and the hex menu.
 
-  /** Which tour to play. */
-  export let steps: OnboardingStep[] = ONBOARDING_STEPS;
+  // Which tour to play, read once: the component is there while a tour is.
+  const windowTour = appStore.get().tour;
+  const steps: OnboardingStep[] = windowTour?.steps ?? ONBOARDING_STEPS;
 
   /**
    * Text alignment inside the card. Set explicitly on purpose: the overlay
    * lives in <body> (see `portal`), so it inherits nothing from whatever
-   * container the parent sits in. The first-run tour is centered (default);
-   * EntityDetails passes "left" to match its left-aligned panel.
+   * container it was opened from. The first-run tour is centered;
+   * EntityDetails wants "left" to match its left-aligned panel.
    */
-  export let align: 'center' | 'left' = 'center';
-
-  const dispatch = createEventDispatcher();
+  const align: 'center' | 'left' = windowTour?.align ?? 'center';
 
   const SPOT_PADDING = 1;    // px outside a hex; more would show slices of its neighbours
   const RECT_PADDING = 2;    // ... and outside a rectangular target
@@ -208,7 +211,7 @@
     clearInterval(viewTimer);
     const views = viewsOf(shown);
     const open = async (view: TourView) => {
-      dispatch('view', view);
+      if (!windowTour) setTourMenu(view);
       await tick();
       return mine === run;
     };
@@ -367,14 +370,19 @@
     focusPrimary();
   }
 
+  function end(completed: boolean) {
+    if (windowTour) finishTour(completed);
+    else finishAppTour();
+  }
+
   /** The person went through (or skipped) the tour. */
   function finish() {
-    dispatch('close', { completed: true });
+    end(true);
   }
 
   /** Nothing to show (no target found) — close without counting it as seen. */
   function bail() {
-    dispatch('close', { completed: false });
+    end(false);
   }
 
   // Capture phase + stopImmediatePropagation: while the tour is up, Escape

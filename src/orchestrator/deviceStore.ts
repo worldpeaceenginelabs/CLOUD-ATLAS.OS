@@ -4,11 +4,16 @@
  * (loadDeviceMemos) and kept in appStore.device, so that everything reads it
  * at once: a click handler cannot wait for a database. Writing (remember)
  * updates appStore.device first and then the database, in order.
+ *
+ * Also here: what a window does that has to remember something on the way
+ * (tours, the Operator Agreement) and the questions of the first start,
+ * which are about the key this device keeps.
  */
 
 import type { VehicleDetails } from '../hexmenu/domains';
-import { appStore, closeAppTour, closeTour } from './appStore';
+import { appStore, closeAppTour, closeTour, replayHeldHex, setFirstStart, setFirstStartError } from './appStore';
 import { getDb, STORE_DEVICE, type DeviceRecord } from './appDb';
+import { firstStartStep, getKeypair, restoreKey } from './keyManager';
 
 /** Every memo, with the type of its value. */
 export interface DeviceMemos {
@@ -87,4 +92,35 @@ export function finishTour(completed: boolean): void {
 export function finishAppTour(): void {
   closeAppTour();
   remember('onboardingDone', true);
+}
+
+/** "Accept" of the Operator Agreement: the device remembers it, and the hex that was held back is tapped again. */
+export function acceptOperatorAgreement(): void {
+  remember('operatorAccepted', true);
+  replayHeldHex();
+}
+
+// ─── The first start in an app shell (before the splash) ─────────────
+
+/** What to ask is decided by keyManager.ts: a key to choose, or nothing. The app (and with it the Orchestrator, which would create a key) starts only after the splash. */
+export async function checkFirstStart(): Promise<void> {
+  setFirstStart(await firstStartStep());
+}
+
+/** Creates the key, then asks the person to back it up. If the key cannot be saved, the question stays and says why. */
+export async function startFresh(): Promise<void> {
+  try {
+    await getKeypair();
+    setFirstStart('backup');
+  } catch (error) {
+    console.warn('[firstStart] Could not create the key:', error);
+    setFirstStartError('failed');
+  }
+}
+
+/** The key the person brought: if it is not usable, the question stays and says why. */
+export async function useOwnKey(input: string): Promise<void> {
+  const outcome = await restoreKey(input);
+  if (outcome === 'ok') setFirstStart(null);
+  else setFirstStartError(outcome);
 }

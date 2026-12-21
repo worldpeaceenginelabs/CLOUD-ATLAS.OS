@@ -2,29 +2,20 @@
   // onboarding/FirstStart.svelte
   // -----------------------------------------------------------------------
   // What the app shells ask on the first start, in front of the splash:
-  // start fresh or bring a key (`step` 'choose'), then back the key up
-  // (`step` 'backup'). Dumb: it shows what it is given and dispatches
-  // `fresh` / `restore` / `done`; keyManager.ts holds the rules and App.svelte
-  // moves from step to step. The splash shows through the dark glass and
-  // cannot be reached until this is done.
+  // start fresh or bring a key (step 'choose'), then back the key up
+  // (step 'backup'). Dumb: it shows `$appStore.firstStart` and asks the named
+  // functions of deviceStore.ts for what the person taps; keyManager.ts holds
+  // the rules. The splash shows through the dark glass and cannot be reached
+  // until this is done.
   // -----------------------------------------------------------------------
-  import { createEventDispatcher } from 'svelte';
   import { strings } from '../strings';
   import KeyBackup from '../profile/KeyBackup.svelte';
+  import { appStore, setFirstStart, setFirstStartError } from '../orchestrator/appStore';
+  import { startFresh, useOwnKey } from '../orchestrator/deviceStore';
 
-  export let step: 'choose' | 'backup';
-  /** Resolves with the secret key as `nsec…`. */
-  export let loadNsec: () => Promise<string>;
-  /** Set by the parent when the key just entered was rejected, or a new key could not be saved. */
-  export let importError: 'invalid' | 'failed' | null = null;
-
-  const dispatch = createEventDispatcher<{
-    fresh: void;
-    restore: { input: string };
-    done: void;
-    /** The person moved to the other view, so an error shown here no longer applies. */
-    reset: void;
-  }>();
+  $: step = $appStore.firstStart?.step;
+  /** Why the key just entered was rejected, or a new key could not be saved. */
+  $: importError = $appStore.firstStart?.error ?? null;
 
   let importing = false;
   let input = '';
@@ -32,7 +23,7 @@
 
   function restore() {
     const value = input.trim();
-    if (value) dispatch('restore', { input: value });
+    if (value) void useOwnKey(value);
   }
 </script>
 
@@ -58,24 +49,24 @@
           bind:value={input}
         />
         <div class="row">
-          <button class="button" on:click={() => { importing = false; dispatch('reset'); }}>{strings.firstStart.back}</button>
+          <button class="button" on:click={() => { importing = false; setFirstStartError(null); }}>{strings.firstStart.back}</button>
           <button class="button primary" disabled={!input.trim()} on:click={restore}>{strings.profile.importButton}</button>
         </div>
       {:else}
         <div class="row column">
-          <button class="button primary" on:click={() => dispatch('fresh')}>{strings.firstStart.fresh}</button>
-          <button class="button" on:click={() => { importing = true; dispatch('reset'); }}>{strings.firstStart.haveKey}</button>
+          <button class="button primary" on:click={() => void startFresh()}>{strings.firstStart.fresh}</button>
+          <button class="button" on:click={() => { importing = true; setFirstStartError(null); }}>{strings.firstStart.haveKey}</button>
         </div>
       {/if}
     {:else}
       <p class="info">{strings.firstStart.backupInfo}</p>
-      <KeyBackup {loadNsec} />
+      <KeyBackup />
       <label class="saved">
         <input type="checkbox" bind:checked={saved} />
         {strings.firstStart.saved}
       </label>
       <div class="row">
-        <button class="button primary" disabled={!saved} on:click={() => dispatch('done')}>{strings.firstStart.continue}</button>
+        <button class="button primary" disabled={!saved} on:click={() => setFirstStart(null)}>{strings.firstStart.continue}</button>
       </div>
     {/if}
   </div>

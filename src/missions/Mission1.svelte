@@ -1,13 +1,13 @@
 <script lang="ts">
-  import { onMount, onDestroy, createEventDispatcher } from 'svelte';
+  // Mission 1: share, three days, unlock Mission 2. Shown by OverlayLayer.svelte while the menu's window is
+  // 'mission1'. Dumb: it reads and writes the Store (the share window is asked for with openMarketing, a share
+  // comes back with takeShare), and the device remembers the progress.
+  import { onMount, onDestroy } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
-  import Marketing from '../shared/Marketing.svelte';
   import { MISSION1_STEPS } from '../onboarding/missionSteps';
   import { getNow } from '../orchestrator/TimeSync';
   import { isSet, recall, remember } from '../orchestrator/deviceStore';
-  import { openTour, closeTour } from '../orchestrator/appStore';
-
-  const dispatch = createEventDispatcher();
+  import { appStore, openTour, closeTour, openMarketing, takeShare, closeMenuWindow } from '../orchestrator/appStore';
 
   const shareText = 'I keep 100% of what I earn. Do you? #cloudatlasos #keep100 #antimiddlemen';
   const shareUrl = 'https://cloudatlasos.org';
@@ -136,18 +136,18 @@
     cooldownOver = false;
     void updateCountdown();
 
-    if (stars === 3) {
-      dispatch('complete');
-    }
+    // Mission 2 opens once this one is done.
+    if (stars === 3) remember('missionsUnlocked', true);
   }
 
-  // Own chrome now (see .modal-panel below and the template) — previously
-  // HexMenu mounted this inside its own shared .mission-modal-content
-  // with its own ModalHeader. Same pattern as SwarmGovernance.svelte and
-  // Omnipedia.svelte now use independently.
-  function close() {
-    dispatch('close');
+  /** "Share": the share window, with the text and the address of the app. A share in it earns the star. */
+  function share() {
+    openMarketing({ title: 'Share', text: shareText, url: shareUrl, tag: 'mission1' });
   }
+
+  $: if ($appStore.shared === 'mission1' && takeShare('mission1')) void earnStar();
+
+  const close = closeMenuWindow;
 </script>
 
 <div class="modal-panel">
@@ -173,9 +173,7 @@
           {shareText} {shareUrl}
         </p>
 
-        <div data-onboarding="m1-share">
-          <Marketing embedded text={shareText} url={shareUrl} on:share={earnStar} />
-        </div>
+        <button type="button" class="mission-share-btn" data-onboarding="m1-share" on:click={share}>Share</button>
       </div>
 
       <div class="mission-bottom">
@@ -213,6 +211,24 @@
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
+
+  .mission-share-btn {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    border: none;
+    border-radius: 16px;
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
+    color: #06080c;
+    font-family: inherit;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mission-share-btn:hover,
+  .mission-share-btn:focus-visible {
+    filter: brightness(1.08);
+  }
 
   /* .mission-frame is the scroll area. Only this scrolls — the ModalHeader (child of .modal-panel) stays put. */
   .mission-frame {

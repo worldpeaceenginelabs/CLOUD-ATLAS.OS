@@ -1,66 +1,47 @@
 <script lang="ts">
-  import { onMount, onDestroy, createEventDispatcher } from 'svelte';
+  // hexmenu/Location.svelte
+  // -----------------------------------------------------------------------
+  // The location dialog. Dumb: Location.ts decides, this shows what `view` says. It is shown by OverlayLayer.svelte
+  // while `$appStore.locationPick` is set — by the menu, an entry's window or a mission, whoever asked — and answers
+  // through the Store (answerLocation), which hands the answer to the asker. Only the menu draws the route as it
+  // stands (setLocationDraft), and only the menu's window can have work that is not saved.
+  // -----------------------------------------------------------------------
+  import { onMount, onDestroy } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import LocationSelected from './LocationSelected.svelte';
-  import { createLocation, type Draft, type LocalBox, type LocalCoords, type PickupRule } from './Location';
+  import { createLocation, type Draft, type LocalCoords } from './Location';
+  import { appStore, answerLocation, setLocationDraft, setMenuWindowDirty } from '../orchestrator/appStore';
 
-  /**
-   * A `transform` on ANY ancestor (e.g. a modal wrapper's own
-   * centering transform) creates a new CSS containing block for
-   * `position: fixed` descendants — this component's `left`/`top`
-   * percentages would then resolve against that ancestor's box instead
-   * of the viewport, wherever it happens to be mounted. Moving this
-   * component's actual DOM node to document.body sidesteps that
-   * entirely, regardless of which parent renders <Location>.
-   */
-  function portal(node: HTMLElement): { destroy(): void } {
-    document.body.appendChild(node);
-    return {
-      destroy() {
-        node.remove();
-      }
-    };
+  // What the dialog was asked for, once: it is mounted when the question is asked and gone when it is answered.
+  const pick = appStore.get().locationPick!;
+  const fromMenu = pick.asker === 'hexmenu';
+
+  const samePoint = (a: LocalCoords | null | undefined, b: LocalCoords | null | undefined) =>
+    !!a && !!b && a.latitude === b.latitude && a.longitude === b.longitude;
+
+  /** The route as the dialog has it just now. */
+  let draft: Draft | null = null;
+
+  /** The menu's window has work that is not saved: a route that is not the one confirmed before. */
+  $: if (fromMenu) {
+    setMenuWindowDirty('location', !!draft?.to && !(samePoint(draft.from, pick.initialFrom) && samePoint(draft.to, pick.initialTo)));
   }
-
-  export let geometry: 'point' | 'route' | 'area' = 'point';
-  /** A route as it was last confirmed: the dialog starts with its pickup, and with its drop it goes from the pickup straight to the preview. */
-  export let initialFrom: LocalCoords | null = null;
-  export let initialTo: LocalCoords | null = null;
-  /** Without a rule the pickup may be anywhere. */
-  export let pickup: PickupRule | null = null;
-
-  const dispatch = createEventDispatcher<{
-    confirm:
-      | {
-          geometry: 'point';
-          point: { latitude: number; longitude: number };
-        }
-      | {
-          geometry: 'route';
-          from: { latitude: number; longitude: number };
-          to: { latitude: number; longitude: number };
-        }
-      | {
-          geometry: 'area';
-          area: LocalBox;
-        };
-    cancel: void;
-    /** The route as the dialog has it just now. */
-    draft: Draft;
-  }>();
 
   let searchInput: HTMLInputElement;
 
   // The dialog decides nothing: the controller does, and `view` says what to show.
   const location = createLocation({
-    geometry,
-    initialFrom,
-    initialTo,
-    pickup,
+    geometry: pick.geometry,
+    initialFrom: pick.initialFrom ?? null,
+    initialTo: pick.initialTo ?? null,
+    pickup: pick.pickup ?? null,
     blurSearch: () => searchInput?.blur(),
-    onDraft: (draft) => dispatch('draft', draft),
-    onConfirm: (result) => dispatch('confirm', result),
-    onCancel: () => dispatch('cancel')
+    onDraft: (next) => {
+      draft = next;
+      if (fromMenu) setLocationDraft(next);
+    },
+    onConfirm: answerLocation,
+    onCancel: () => answerLocation(null)
   });
   const view = location.view;
 
@@ -71,7 +52,7 @@
   onDestroy(() => location.stop());
 </script>
 
-<div class="modal-panel" use:portal role="dialog" aria-modal="true" aria-label="Location">
+<div class="modal-panel" role="dialog" aria-modal="true" aria-label="Location">
   <ModalHeader title={$view.title} onClose={() => location.press('back')} />
 
   <div class="scroll">
@@ -139,7 +120,7 @@
 </div>
 
 {#if $view.notice}
-  <div class="zoom-required" use:portal>
+  <div class="zoom-required">
     {$view.notice}
   </div>
 {/if}
@@ -150,7 +131,6 @@
     top: 50%;
     left: 25%;
     transform: translate(-50%, -50%);
-    z-index: 999;
     width: min(360px, 44vw);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }

@@ -1,41 +1,36 @@
 <script lang="ts">
   // shared/Marketing.svelte
   // -----------------------------------------------------------------------
-  // The share buttons of the app: one link per network plus "Copy to Share".
-  // Takes only plain values — no Nostr, no Store access, no knowledge of
-  // LIVE/LISTING or EntityRecord — and doesn't know who opened it or why.
-  // Two ways of showing it:
-  //   - as its own window for one post (shown by OverlayLayer.svelte, asked for with openMarketing)
-  //   - embedded, buttons only, inside another panel (missions/Mission1.svelte)
-  // Every share is reported with a "share" event.
+  // The share window: one link per network plus "Copy to Share". Shown by
+  // OverlayLayer.svelte while `$appStore.marketing` is set (openMarketing);
+  // it reads what to share from there, once, and closes itself
+  // (closeMarketing). Every share is reported with reportShare(), so that
+  // whoever asked can hear of it (takeShare).
   //
-  // Link shape: <origin>/<domain>/<author-pubkey-hex>/<dTag> — nothing else goes into it,
+  // Two kinds of request:
+  //   - a record (domain, author, dTag): shared with its own link, and with
+  //     a lead line and the link to copy;
+  //   - a `url` and a `text` of its own (Mission 1): the buttons only.
+  //
+  // Link shape of a record: <origin>/<domain>/<author-pubkey-hex>/<dTag> — nothing else goes into it,
   // deliberately (no model, action, title, or payload data).
   // -----------------------------------------------------------------------
-  import { createEventDispatcher } from 'svelte';
   import ModalHeader from './ModalHeader.svelte';
   import { shell } from './shell';
+  import { appStore, closeMarketing, reportShare } from '../orchestrator/appStore';
 
-  export let domain = '';
-  export let author = '';
-  export let dTag = '';
-  /** Window title and button label alike: "Marketing" for the owner, "Share" for everyone else. */
-  export let title = '';
-  /** Buttons only: no window, no lead line, no link row. */
-  export let embedded = false;
-  /** The message that goes out in front of the link. */
-  export let text = 'Check this out on Cloud Atlas OS:';
-  /** The address to share; by default the post's own link. */
-  export let url = '';
-
-  const dispatch = createEventDispatcher();
-
-  function close() {
-    dispatch('close');
-  }
+  // The window is mounted when it is asked for and gone when it closes: the request is read once.
+  const {
+    title,
+    domain = '',
+    author = '',
+    dTag = '',
+    text = 'Check this out on Cloud Atlas OS:',
+    url = '',
+  } = appStore.get().marketing!;
 
   function onKeydown(e: KeyboardEvent) {
-    if (!embedded && e.key === 'Escape') close();
+    if (e.key === 'Escape') closeMarketing();
   }
 
   // Always the real domain, whichever copy of the app the link is shared from.
@@ -87,23 +82,19 @@
   async function copyToShare() {
     if (!(await copy(`${text} ${shareUrl}`))) return;
     textCopied = true;
-    dispatch('share');
+    reportShare();
     setTimeout(() => (textCopied = false), 2000);
   }
 </script>
 
 <svelte:window on:keydown={onKeydown} />
 
-{#if !embedded}
-  <div class="backdrop" on:click={close} />
-{/if}
-<div class:modal-panel={!embedded} role={embedded ? undefined : 'dialog'} aria-modal={embedded ? undefined : true}>
-  {#if !embedded}
-    <ModalHeader {title} onClose={close} />
-  {/if}
+<div class="backdrop" on:click={closeMarketing} />
+<div class="modal-panel" role="dialog" aria-modal="true">
+  <ModalHeader {title} onClose={closeMarketing} />
 
-  <div class:scroll={!embedded}>
-    {#if !embedded}
+  <div class="scroll">
+    {#if !url}
       <p class="lead">Share this listing with a direct link:</p>
 
       <div class="link-row">
@@ -111,7 +102,7 @@
         <button class="copy-btn" on:click={copyLink}>{linkCopied ? 'Copied!' : 'Copy'}</button>
       </div>
 
-      {#if shell() && !url}
+      {#if shell()}
         <div class="link-row">
           <input class="link-input" type="text" readonly value={appLink} on:click={(e) => e.currentTarget.select()} />
           <button class="copy-btn" on:click={copyAppLink}>{appLinkCopied ? 'Copied!' : 'Copy'}</button>
@@ -121,7 +112,7 @@
 
     <div class="share-row">
       {#each shareLinks as { name, href }}
-        <a class="share-btn" {href} target="_blank" rel="noopener noreferrer" on:click={() => dispatch('share')}>{name}</a>
+        <a class="share-btn" {href} target="_blank" rel="noopener noreferrer" on:click={reportShare}>{name}</a>
       {/each}
       <button type="button" class="share-btn text-btn" on:click={copyToShare}>
         {textCopied ? 'Copied!' : 'Copy to Share'}
@@ -136,7 +127,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    z-index: 23; /* above the details (20/22), the tooltip (21) */
+    z-index: 10000; /* above the windows of the menu (9999) and the details (22) */
     background: rgba(0, 0, 0, 0.35);
   }
 
@@ -144,7 +135,7 @@
   .modal-panel {
     left: 50%;
     transform: translate(-50%, -50%);
-    z-index: 24;
+    z-index: 10000;
     width: min(380px, var(--modal-max-width));
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;

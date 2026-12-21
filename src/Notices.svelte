@@ -3,11 +3,11 @@
   // -----------------------------------------------------------------------
   // Everything the app says to the person that is no window of its own: the
   // tooltip of the chosen model, the toast, the status pill of the
-  // Orchestrator and the two questions ("Open link", "Get the full app").
+  // Orchestrator and the three questions ("Open link", "Close window", "Get the full app").
   // Dumb: it reads the Store, and what the person taps goes back through
   // the named functions of appStore.ts. OverlayLayer.svelte shows it.
   // -----------------------------------------------------------------------
-  import { appStore, closeToast, closeNeedApp, declineLink, acceptOfferedLink, requestAbort, showTooltip } from './orchestrator/appStore';
+  import { appStore, closeToast, closeNeedApp, declineLink, acceptOfferedLink, confirmMenuSwitch, declineMenuSwitch, requestAbort, showTooltip } from './orchestrator/appStore';
   import { shortLink } from './shared/windowLock';
   import ModalHeader from './shared/ModalHeader.svelte';
 
@@ -64,6 +64,19 @@
       <div class="link-actions">
         <button on:click={declineLink}>No</button>
         <button class="yes" on:click={acceptOfferedLink}>Yes</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- A window of the menu is asked for while another has unsaved work in it. -->
+{#if $appStore.menuSwitch}
+  <div class="link-backdrop">
+    <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Close window">
+      <p>Close this window? Your input will be lost.</p>
+      <div class="link-actions">
+        <button on:click={declineMenuSwitch}>No</button>
+        <button class="yes" on:click={confirmMenuSwitch}>Yes</button>
       </div>
     </div>
   </div>
