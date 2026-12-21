@@ -22,8 +22,6 @@
   export let partner: LocationRingsOptions | null = null;
   /** North stays up, no turning or tilting. */
   export let northUp = false;
-  /** Fullscreen or split view: the route is centred again on a change. */
-  export let fullscreen = false;
 
   /** The other side's rings, told apart from one's own at a glance. */
   const PARTNER_COLOR = '#22C55E';
@@ -33,7 +31,7 @@
 
   let globeReady = false;
   let drawn: Drawn | null = null;
-  /** The route and view the camera was last centred for. */
+  /** The route the camera was last centred for. */
   let centred = '';
   let partnerRings: LocationRings | null = null;
 
@@ -42,7 +40,7 @@
     drawn = null;
   }
 
-  function syncRoute(next: typeof route, full: boolean) {
+  function syncRoute(next: typeof route) {
     if (!next) {
       removeRoute();
       centred = '';
@@ -58,9 +56,8 @@
     // A route that is still being chosen is drawn, but the dialog flies the camera.
     if (next.draft || !to) return;
 
-    const wanted = `${next.key}|${full}`;
-    if (wanted === centred) return;
-    centred = wanted;
+    if (next.key === centred) return;
+    centred = next.key;
     // As high above the middle of the route as it is long, looking straight down, north up.
     void routeApi.flyTo(from, to, { duration: 1 });
   }
@@ -74,7 +71,7 @@
   }
 
   $: if (globeReady) camera.lockNorthUp(northUp);
-  $: if (globeReady) syncRoute(route, fullscreen);
+  $: if (globeReady) syncRoute(route);
   $: if (globeReady) syncPartner(partner);
 
   onMount(async () => {

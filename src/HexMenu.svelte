@@ -58,8 +58,8 @@
   // ─── USABLE MENU AREA ───
   // hex-root spans the full workspace (vw × vh above), but the
   // *interactive* menu must only scale into the half of it the
-  // globe-window doesn't cover — this mirrors the landscape/portrait
-  // 50/50 split App.svelte's CSS applies to .globe-window. If that
+  // panel-layer doesn't cover — this mirrors the landscape/portrait
+  // 50/50 split App.svelte's CSS applies to .panel-layer. If that
   // split ratio ever changes there, it needs to change here too; short
   // of that, HexMenu no longer needs anything computed or passed in
   // from App.svelte to know its own usable area.

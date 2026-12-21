@@ -145,7 +145,7 @@
 {/if}
 <style>
   /* Sits in the middle of the left half (top half on narrow screens) — the
-     half the globe does not cover. Glass and the rest come from .modal-panel. */
+     half that belongs to the menu. Glass and the rest come from .modal-panel. */
   .modal-panel {
     top: 50%;
     left: 25%;
@@ -349,10 +349,10 @@
   }
 
   .zoom-required {
-    /* In the middle of the map: the right half in landscape. */
+    /* On the middle of the globe: two thirds across in landscape (see .cesium-layer in App.svelte). */
     position: fixed;
     top: 50%;
-    left: 75%;
+    left: 66.6667%;
     transform: translate(-50%, -50%);
     z-index: 9999;
 
@@ -369,17 +369,11 @@
     white-space: nowrap;
   }
 
-  /* Portrait: the map is the bottom half. */
+  /* Portrait: two thirds down. */
   @media (orientation: portrait) {
     .zoom-required {
-      top: 75%;
+      top: 66.6667%;
       left: 50%;
     }
-  }
-
-  /* Fullscreen: the map is the whole screen. */
-  :global(body:has(.workspace.fullscreen)) .zoom-required {
-    top: 50%;
-    left: 50%;
   }
 </style>

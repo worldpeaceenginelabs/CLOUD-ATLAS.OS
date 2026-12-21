@@ -115,16 +115,14 @@
 <style>
   /*
    * Placement: the half of the screen that belongs to the HexMenu — the left
-   * half in landscape, the top half in portrait (the globe window takes the
+   * half in landscape, the top half in portrait (the panel layer takes the
    * other half, see App.svelte). Edge distances are the corner buttons' own
    * (--edge-gap, defined on .workspace in App.svelte, safe-area insets added
    * on top/bottom exactly like there), so the list lines up with them on
    * every device.
    *
-   * Stacking: HexMenu (<= 15) < this list < EntityDetails. In split view the
-   * details live inside .globe-window (z 20), so the list sits just below it
-   * (18). In fullscreen App.svelte lifts the list above the globe and lets
-   * the details paint above it (--result-list-z).
+   * Stacking: HexMenu (<= 15) < this list < EntityDetails. The details live
+   * inside .panel-layer (z 20), so the list sits just below it (18).
    */
   .list {
     --gap: var(--edge-gap, 10px);
@@ -133,7 +131,7 @@
     top: calc(var(--gap) + env(safe-area-inset-top, 0px));
     left: var(--gap);
     transform: none;
-    z-index: var(--result-list-z, 18);
+    z-index: 18;
     width: calc(50vw - 2 * var(--gap));
     /* leaves room at the bottom for the About button (bottom left) */
     max-height: calc(

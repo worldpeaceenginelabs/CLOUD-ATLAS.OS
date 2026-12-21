@@ -34,7 +34,7 @@
   //     as a rounded rectangle.
   //
   // The overlay is moved to document.body (`portal`), like Location.svelte
-  // does: EntityDetails renders inside .globe-window (z-index 20), whose
+  // does: EntityDetails renders inside .panel-layer (z-index 20), whose
   // stacking context would otherwise keep the overlay underneath the corner
   // buttons and the hex menu.
 
@@ -602,7 +602,7 @@
   .onb {
     position: fixed; /* lives in document.body (see `portal` in the script) */
     inset: 0;
-    z-index: 20000; /* above the corner buttons (1000), the globe-window (20) and the mission panels (9999) */
+    z-index: 20000; /* above the corner buttons (1000), the panel-layer (20) and the mission panels (9999) */
     overflow: hidden;
     opacity: 0;
     transition: opacity 0.35s ease;

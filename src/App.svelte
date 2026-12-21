@@ -287,16 +287,6 @@
   let resizeObserver;
   let landscape = true;
 
-  // Toggle Workspace: switches between the existing 50/50 landscape/
-  // portrait split and a 100% globe view. Plain local boolean, no store —
-  // the existing landscape/portrait logic above is untouched and simply
-  // gets overridden by the .fullscreen class when this is true.
-  let fullGlobe = false;
-
-  function toggleWorkspace() {
-    fullGlobe = !fullGlobe;
-  }
-
   // MissionTV: App.svelte only knows whether it's open. The component owns
   // its own chrome (.panel + CloseButton) and dispatches `close` — same
   // contract as the mission components HexMenu mounts (Omnipedia etc.).
@@ -392,9 +382,9 @@
     {/if}
   </div>
 {:else}
-  <div class="workspace" class:fullscreen={fullGlobe} bind:this={workspaceEl}>
+  <div class="workspace" bind:this={workspaceEl}>
 
-    <div class="background-layer" class:hidden={fullGlobe}>
+    <div class="background-layer">
       <HexMenu
         tour={tourMenu}
         inBrowser={!shell()}
@@ -413,25 +403,23 @@
       />
     </div>
 
-    <!-- The globe sits between the hex background and the menu hexagons, and stays where it is in Fullscreen. -->
+    <!-- The globe sits between the hex background and the menu hexagons. The loading bar is centred on it. -->
     <div class="cesium-layer" class:landscape={landscape} class:portrait={!landscape}>
       <Cesium />
+      <ProgressBar />
     </div>
 
     <div
-      class="globe-window"
+      class="panel-layer"
       class:landscape={landscape}
       class:portrait={!landscape}
-      class:fullscreen={fullGlobe}
     >
       <LiveLayer
         route={liveOnMap.route}
         partner={liveOnMap.partner}
         northUp={liveActive}
-        fullscreen={fullGlobe}
       />
 
-      <ProgressBar />
       <EntityLayer
         bind:this={entityLayer}
         {deepLink}
@@ -490,10 +478,6 @@
         </svg>
       </button>
     {/if}
-
-    <button class="corner-btn workspace-toggle" on:click={toggleWorkspace}>
-      {fullGlobe ? 'Split View' : 'Fullscreen'}
-    </button>
 
     {#if onboardingOpen}
       <Onboarding on:close={closeOnboarding} on:view={showTourView} />
@@ -559,28 +543,9 @@
     overflow: hidden; /* the globe layer is wider (or taller) than the screen */
 
     /* Distance of every corner button (MissionTV top right, About bottom
-       left, Fullscreen/Split View bottom right) from the screen edge. The
+       left, My location bottom right) from the screen edge. The
        top/bottom edges add their safe-area inset on top of it. */
     --edge-gap: 10px;
-
-    /* z-index of the search result list (ListingResultList). Stacking order
-       is HexMenu < result list < EntityDetails. EntityDetails renders inside
-       .globe-window, so in split view the list sits just below it (18 < 20). */
-    --result-list-z: 18;
-  }
-
-  /* Fullscreen: the list must stay on top of the globe, with EntityDetails
-     still above the list. EntityDetails lives inside .globe-window, so the
-     window must not form its own stacking context here (z-index: auto) —
-     its children (details 40/41) then compete directly with the list. The
-     Cesium canvas is isolated in .cesium-layer so its internal z-indexes
-     cannot leak above the list. */
-  .workspace.fullscreen {
-    --result-list-z: 25;
-  }
-
-  .globe-window.fullscreen {
-    z-index: auto;
   }
 
   .background-layer {
@@ -588,29 +553,24 @@
     inset: 0;
   }
 
-  .background-layer.hidden {
-    visibility: hidden;
-    pointer-events: none;
-  }
-
   .background-layer > :global(*) {
     width: 100%;
     height: 100%;
   }
 
-  .globe-window {
+  .panel-layer {
     position: absolute;
     z-index: 20;
   }
 
-  .globe-window.landscape {
+  .panel-layer.landscape {
     top: 0;
     right: 0;
     width: 50%;
     height: 100%;
   }
 
-  .globe-window.portrait {
+  .panel-layer.portrait {
     left: 0;
     right: 0;
     bottom: 0;
@@ -618,16 +578,7 @@
     height: 50%;
   }
 
-  .globe-window.fullscreen {
-    top: 0;
-    right: 0;
-    left: 0;
-    bottom: 0;
-    width: 100%;
-    height: 100%;
-  }
-
-  /* Same size and place in Split View and Fullscreen. The globe is centered in this box, and the box is a third
+  /* The globe is centered in this box, and the box is a third
      larger than the screen and starts at its edge, so the centre of the globe sits two thirds across (two thirds down
      in portrait). z-index 5: above the hex background (HexGrid 2), below the menu hexagons (.hexmenu 10). Isolated, so
      Cesium's own z-indexes cannot leak out. */
@@ -649,13 +600,13 @@
     height: 133.3333%;
   }
 
-  /* The window only holds the panels now. Its own box must not catch clicks meant for the globe underneath;
+  /* The layer only holds the panels and the tooltip. Its own box must not catch clicks meant for the globe underneath;
      everything inside it still does (the tooltip layer ignores them on its own). */
-  .globe-window {
+  .panel-layer {
     pointer-events: none;
   }
 
-  .globe-window > :global(*:not(.overlay-layer)) {
+  .panel-layer > :global(*:not(.overlay-layer)) {
     pointer-events: auto;
   }
 
@@ -746,7 +697,7 @@
     cursor: pointer;
   }
 
-  /* Round-cornered glass buttons (MissionTV, About, Fullscreen/Split View)
+  /* Round-cornered glass buttons (MissionTV, About, My location)
      — look only, position comes from the per-button rules below */
   .corner-btn {
     position: absolute;
@@ -776,7 +727,7 @@
 
   /* MissionTV button (top right) */
   .mission-tv-btn {
-    z-index: 25; /* behind the LIVE panel (30), above the globe window (20) */
+    z-index: 25; /* behind the LIVE panel (30), above the panel layer (20) */
     top: calc(var(--edge-gap) + env(safe-area-inset-top, 0px));
     right: var(--edge-gap);
   }
@@ -795,22 +746,10 @@
     left: var(--edge-gap);
   }
 
-  /* My location button (above Fullscreen / Split View) */
+  /* My location button (bottom right) */
   .locate-btn {
-    bottom: calc(var(--edge-gap) * 2 + 40px + env(safe-area-inset-bottom, 0px));
-    right: var(--edge-gap);
-  }
-
-  /* Fullscreen / Split View button (bottom right) — the only one with a
-     text label, so it keeps the 40px height but sizes its width to the text */
-  .workspace-toggle {
     bottom: calc(var(--edge-gap) + env(safe-area-inset-bottom, 0px));
     right: var(--edge-gap);
-    width: auto;
-    padding: 0 14px;
-    font: inherit;
-    font-size: 14px;
-    white-space: nowrap;
   }
 
   /* ---------------------------------------------------------------------- */
