@@ -19,7 +19,7 @@
   import Onboarding from "./onboarding/Onboarding.svelte";
   import type { TourView, TourMenu } from "./onboarding/steps";
   import FirstStart from "./onboarding/FirstStart.svelte";
-  import { exportNsec, firstStartStep, getKeypair, markKeyBackedUp, restoreKey } from "./orchestrator/keyManager";
+  import { exportNsec, firstStartStep, getKeypair, restoreKey } from "./orchestrator/keyManager";
   import { claimWindow, handLinkOver, takeHandedLink } from "./shared/windowLock";
   import { shell } from "./shared/shell";
   import { loadLiveSession } from "./live/liveSessionStore";
@@ -77,20 +77,22 @@
   let firstStart: 'choose' | 'backup' | null = null;
   let firstStartError: 'invalid' | 'failed' | null = null;
 
+  // Creates the key, then asks the person to back it up. If the key cannot be saved, the question stays and says why.
   async function startFresh() {
-    await getKeypair();
-    firstStart = await firstStartStep();
+    try {
+      await getKeypair();
+      firstStartError = null;
+      firstStart = 'backup';
+    } catch (error) {
+      console.warn('[app] Could not create the key:', error);
+      firstStartError = 'failed';
+    }
   }
 
   async function useOwnKey(e: CustomEvent<{ input: string }>) {
     const outcome = await restoreKey(e.detail.input);
     firstStartError = outcome === 'ok' ? null : outcome;
     if (outcome === 'ok') firstStart = null;
-  }
-
-  async function finishFirstStart() {
-    await markKeyBackedUp();
-    firstStart = null;
   }
 
   function closeOnboarding() {
@@ -357,7 +359,8 @@
     importError={firstStartError}
     on:fresh={startFresh}
     on:restore={useOwnKey}
-    on:done={finishFirstStart}
+    on:done={() => (firstStart = null)}
+    on:reset={() => (firstStartError = null)}
   />
 {/if}
 {#if showPicture}

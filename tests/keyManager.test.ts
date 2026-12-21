@@ -4,21 +4,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { nsecEncode } from 'nostr-tools/nip19';
-import { exportNsec, firstStartStep, getKeypair, markKeyBackedUp, restoreKey } from '../src/orchestrator/keyManager';
+import { exportNsec, firstStartStep, getKeypair, restoreKey } from '../src/orchestrator/keyManager';
 
 // One run in order: the module keeps the key it has read, and the database lives as long as the process.
-test('first start: choose, then back up, then nothing to ask; a restored key counts as backed up', async () => {
+test('first start: choose, then nothing to ask once a key exists; an unusable key changes nothing', async () => {
   assert.equal(await firstStartStep(), 'choose');
 
   const created = await getKeypair();
-  assert.equal(await firstStartStep(), 'backup', 'a key exists, but was not backed up yet');
-
-  await markKeyBackedUp();
-  assert.equal(await firstStartStep(), null);
+  assert.equal(await firstStartStep(), null, 'a key exists');
 
   const before = await exportNsec();
   assert.equal(await restoreKey('not a key'), 'invalid');
   assert.equal(await exportNsec(), before, 'an invalid key changes nothing');
+  assert.equal(await restoreKey('0'.repeat(64)), 'invalid', 'hex that is no usable secret key is invalid, not a failed save');
+  assert.equal(await exportNsec(), before);
 
   const other = generateSecretKey();
   assert.equal(await restoreKey(nsecEncode(other)), 'ok');

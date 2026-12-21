@@ -34,7 +34,7 @@ export const strings = {
     importPlaceholder: 'nsec… or 64 hex characters',
     importButton: 'Import',
     importInvalid: 'This is not a valid key. Paste an nsec… or 64 hex characters.',
-    importFailed: 'The key could not be saved.',
+    importFailed: 'The key could not be saved in the secure storage of this device.',
     reloadNotice: 'Key saved. Reload the app to activate it.',
     reload: 'Reload',
   },

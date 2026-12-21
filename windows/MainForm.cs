@@ -59,7 +59,7 @@ namespace CloudAtlasOS
                 byte[] record = ProtectedData.Unprotect(File.ReadAllBytes(KeyFile), null, DataProtectionScope.CurrentUser);
                 return Encoding.UTF8.GetString(record);
             }
-            catch (Exception e) when (e is CryptographicException || e is IOException)
+            catch (Exception e) when (e is CryptographicException || e is IOException || e is UnauthorizedAccessException)
             {
                 Updater.Note("key not readable: " + e.GetType().Name);
                 return "";
@@ -72,7 +72,11 @@ namespace CloudAtlasOS
             try
             {
                 Directory.CreateDirectory(Updater.Data);
-                File.WriteAllBytes(KeyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(record), null, DataProtectionScope.CurrentUser));
+                // The old file stays until the new one is complete: a crash in between loses nothing.
+                string next = KeyFile + ".new";
+                File.WriteAllBytes(next, ProtectedData.Protect(Encoding.UTF8.GetBytes(record), null, DataProtectionScope.CurrentUser));
+                if (File.Exists(KeyFile)) File.Replace(next, KeyFile, null);
+                else File.Move(next, KeyFile);
                 return true;
             }
             catch (Exception e) when (e is CryptographicException || e is IOException || e is UnauthorizedAccessException)

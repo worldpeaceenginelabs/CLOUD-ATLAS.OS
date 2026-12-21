@@ -15,13 +15,15 @@
   export let step: 'choose' | 'backup';
   /** Resolves with the secret key as `nsec…`. */
   export let loadNsec: () => Promise<string>;
-  /** Set by the parent when the key just entered was rejected. */
+  /** Set by the parent when the key just entered was rejected, or a new key could not be saved. */
   export let importError: 'invalid' | 'failed' | null = null;
 
   const dispatch = createEventDispatcher<{
     fresh: void;
     restore: { input: string };
     done: void;
+    /** The person moved to the other view, so an error shown here no longer applies. */
+    reset: void;
   }>();
 
   let importing = false;
@@ -41,6 +43,10 @@
     {#if step === 'choose'}
       <p class="info">{strings.firstStart.info}</p>
 
+      {#if importError}
+        <p class="error">{importError === 'invalid' ? strings.profile.importInvalid : strings.profile.importFailed}</p>
+      {/if}
+
       {#if importing}
         <input
           class="input mono"
@@ -51,17 +57,14 @@
           aria-label={strings.firstStart.haveKey}
           bind:value={input}
         />
-        {#if importError}
-          <p class="error">{importError === 'invalid' ? strings.profile.importInvalid : strings.profile.importFailed}</p>
-        {/if}
         <div class="row">
-          <button class="button" on:click={() => (importing = false)}>{strings.firstStart.back}</button>
+          <button class="button" on:click={() => { importing = false; dispatch('reset'); }}>{strings.firstStart.back}</button>
           <button class="button primary" disabled={!input.trim()} on:click={restore}>{strings.profile.importButton}</button>
         </div>
       {:else}
         <div class="row column">
           <button class="button primary" on:click={() => dispatch('fresh')}>{strings.firstStart.fresh}</button>
-          <button class="button" on:click={() => (importing = true)}>{strings.firstStart.haveKey}</button>
+          <button class="button" on:click={() => { importing = true; dispatch('reset'); }}>{strings.firstStart.haveKey}</button>
         </div>
       {/if}
     {:else}

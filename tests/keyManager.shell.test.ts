@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { nsecEncode } from 'nostr-tools/nip19';
-import { exportNsec, firstStartStep, getKeypair, markKeyBackedUp, restoreKey } from '../src/orchestrator/keyManager';
+import { exportNsec, firstStartStep, getKeypair, restoreKey } from '../src/orchestrator/keyManager';
 
 let stored = '';
 let storing = true;
@@ -19,13 +19,9 @@ let storing = true;
 test('shell: the key record lives in the shell; a key that cannot be stored or read is not taken for granted', async () => {
   assert.equal(await firstStartStep(), 'choose');
 
-  const created = await getKeypair();
+  const [created, again] = await Promise.all([getKeypair(), getKeypair()]);
+  assert.equal(again.pk, created.pk, 'two quick calls make one key');
   assert.deepEqual(JSON.parse(stored).pk, created.pk);
-  assert.equal(JSON.parse(stored).backedUp, false);
-  assert.equal(await firstStartStep(), 'backup');
-
-  await markKeyBackedUp();
-  assert.equal(JSON.parse(stored).pk, created.pk, 'marking the backup keeps the key');
   assert.equal(await firstStartStep(), null);
 
   const other = generateSecretKey();
@@ -42,4 +38,9 @@ test('shell: the key record lives in the shell; a key that cannot be stored or r
 
   stored = '';
   assert.equal(await firstStartStep(), 'choose', 'a record the shell cannot read counts as no key');
+
+  stored = '{"sk":"nope","pk":"nope"}';
+  assert.equal(await firstStartStep(), 'choose', 'a record that does not look right counts as no key');
+  stored = 'not json';
+  assert.equal(await firstStartStep(), 'choose', 'so does one that cannot be parsed');
 });

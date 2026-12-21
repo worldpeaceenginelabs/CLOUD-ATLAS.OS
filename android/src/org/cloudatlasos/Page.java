@@ -150,7 +150,7 @@ final class Page {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, keystoreKey(), new GCMParameterSpec(128, bytes, 0, 12));
             return new String(cipher.doFinal(bytes, 12, bytes.length - 12), StandardCharsets.UTF_8);
-        } catch (GeneralSecurityException | IOException e) {
+        } catch (GeneralSecurityException | IOException | RuntimeException e) {
             Updater.note(app, "key not readable: " + e.getClass().getSimpleName());
             return "";
         }
@@ -167,7 +167,7 @@ final class Page {
             System.arraycopy(encrypted, 0, bytes, iv.length, encrypted.length);
             return app.getSharedPreferences("caos", Context.MODE_PRIVATE).edit()
                 .putString("key", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit();
-        } catch (GeneralSecurityException | IOException e) {
+        } catch (GeneralSecurityException | IOException | RuntimeException e) {
             Updater.note(app, "key not stored: " + e.getClass().getSimpleName());
             return false;
         }

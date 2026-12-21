@@ -7,8 +7,8 @@
  * are stored hex-encoded and decoded back into a Uint8Array on read.
  *
  * WHERE THE KEY LIVES
- * The key is one record: secret key, public key and the mark that the key
- * was backed up, so the three can never part. In the apps (Android,
+ * The key is one record: secret key and public key, so the two can never
+ * part. In the apps (Android,
  * Windows) the record is kept by the shell in the system's key store
  * (shell.ts: loadKey / saveKey), so it does not lie in the app's data in
  * plain text. In the browser it is kept in IndexedDB. readRecord() and
@@ -18,8 +18,9 @@
  * NostrClient keeps using the key it was created with — the app has to be
  * reloaded for the new key to take effect.
  *
- * firstStartStep() tells the app shells what to ask a person before the app
- * may create a key.
+ * firstStartStep() tells the app shells whether to ask a person, before the app
+ * may create a key. A record that is missing, cannot be read or does not look
+ * right counts as no key.
  */
 
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
@@ -37,11 +38,14 @@ interface StoredKeypair {
   sk: string;
   /** Public key, hex (as returned by nostr-tools' getPublicKey). */
   pk: string;
-  /** The person has saved the key somewhere. */
-  backedUp: boolean;
 }
 
-let cached: { sk: Uint8Array; pk: string } | null = null;
+const HEX64 = /^[0-9a-f]{64}$/;
+
+type Keypair = { sk: Uint8Array; pk: string };
+
+let cached: Keypair | null = null;
+let pending: Promise<Keypair> | null = null;
 let dbPromise: Promise<IdbDatabase> | null = null;
 
 function getDb(): Promise<IdbDatabase> {
@@ -67,16 +71,27 @@ function fromHex(hex: string): Uint8Array {
   return bytes;
 }
 
-/** The stored record, or null if there is none (or the shell cannot read it any more). */
+/** The record if it looks right (both keys 64 hex characters), else null. */
+function validRecord(record: unknown): StoredKeypair | null {
+  const { sk, pk } = (record ?? {}) as Partial<StoredKeypair>;
+  return HEX64.test(sk as string) && HEX64.test(pk as string) ? { sk: sk as string, pk: pk as string } : null;
+}
+
+/** The stored record, or null if there is none (or it cannot be read or does not look right). */
 async function readRecord(): Promise<StoredKeypair | null> {
   const app = shell();
   if (app) {
     const text = app.loadKey();
-    return text ? (JSON.parse(text) as StoredKeypair) : null;
+    if (!text) return null;
+    try {
+      return validRecord(JSON.parse(text));
+    } catch {
+      return null;
+    }
   }
 
   const db = await getDb();
-  return (await db.get<StoredKeypair>(STORE_NAME, KEYPAIR_KEY)) ?? null;
+  return validRecord(await db.get<StoredKeypair>(STORE_NAME, KEYPAIR_KEY));
 }
 
 /** Replaces the stored record; throws if it could not be stored. */
@@ -96,9 +111,14 @@ async function writeRecord(record: StoredKeypair): Promise<void> {
  * otherwise generates and persists a new one. Cached in memory after
  * the first call within a session.
  */
-export async function getKeypair(): Promise<{ sk: Uint8Array; pk: string }> {
+export async function getKeypair(): Promise<Keypair> {
   if (cached) return cached;
+  // One run at a time: two quick calls must not create two keys.
+  pending ??= loadOrCreate().finally(() => (pending = null));
+  return pending;
+}
 
+async function loadOrCreate(): Promise<Keypair> {
   const stored = await readRecord();
 
   if (stored) {
@@ -109,38 +129,42 @@ export async function getKeypair(): Promise<{ sk: Uint8Array; pk: string }> {
   // First run — generate and persist.
   const sk = generateSecretKey();
   const pk = getPublicKey(sk);
-  await writeRecord({ sk: toHex(sk), pk, backedUp: false });
+  await writeRecord({ sk: toHex(sk), pk });
 
   cached = { sk, pk };
   return cached;
 }
 
-/** Reads a secret key from what a person pastes: an `nsec…` or 64 hex characters. Null if it is neither. */
-function parseSecretKey(input: string): Uint8Array | null {
+/**
+ * Reads a key from what a person pastes: an `nsec…` or 64 hex characters.
+ * Null if it is neither, or if it is not a usable secret key (for example all zeros).
+ */
+function parseSecretKey(input: string): Keypair | null {
   const value = input.trim();
 
-  if (/^[0-9a-fA-F]{64}$/.test(value)) return fromHex(value.toLowerCase());
-
   try {
-    const decoded = decode(value);
-    return decoded.type === 'nsec' ? decoded.data : null;
+    let sk: Uint8Array;
+    if (/^[0-9a-fA-F]{64}$/.test(value)) {
+      sk = fromHex(value.toLowerCase());
+    } else {
+      const decoded = decode(value);
+      if (decoded.type !== 'nsec') return null;
+      sk = decoded.data;
+    }
+    return { sk, pk: getPublicKey(sk) };
   } catch {
     return null;
   }
 }
 
-/**
- * Replaces the stored keypair with what a person pastes. A key someone has
- * pasted is one they have, so it counts as backed up.
- */
+/** Replaces the stored keypair with what a person pastes. */
 export async function restoreKey(input: string): Promise<'ok' | 'invalid' | 'failed'> {
-  const sk = parseSecretKey(input);
-  if (!sk) return 'invalid';
+  const pair = parseSecretKey(input);
+  if (!pair) return 'invalid';
 
   try {
-    const pk = getPublicKey(sk);
-    await writeRecord({ sk: toHex(sk), pk, backedUp: true });
-    cached = { sk, pk };
+    await writeRecord({ sk: toHex(pair.sk), pk: pair.pk });
+    cached = pair;
     return 'ok';
   } catch (error) {
     console.warn('[keyManager] Could not save the key:', error);
@@ -148,22 +172,13 @@ export async function restoreKey(input: string): Promise<'ok' | 'invalid' | 'fai
   }
 }
 
-/** The person has saved the key somewhere. */
-export async function markKeyBackedUp(): Promise<void> {
-  const { sk, pk } = await getKeypair();
-  await writeRecord({ sk: toHex(sk), pk, backedUp: true });
-}
-
 /**
  * What the app shells ask before the app starts, without creating a key:
- * 'choose' — there is no key yet (start fresh or bring one),
- * 'backup' — there is a key that was not backed up yet,
+ * 'choose' — there is no usable key (start fresh or bring one),
  * null     — nothing to ask.
  */
-export async function firstStartStep(): Promise<'choose' | 'backup' | null> {
-  const stored = await readRecord();
-  if (!stored) return 'choose';
-  return stored.backedUp ? null : 'backup';
+export async function firstStartStep(): Promise<'choose' | null> {
+  return (await readRecord()) ? null : 'choose';
 }
 
 /** The current secret key as `nsec…`, for backing it up. */
