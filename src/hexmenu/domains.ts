@@ -779,12 +779,14 @@ export interface HexFlags {
   requiresOperatorAgreement?: true;
   // In a browser a click opens the "Get the full app" window with this text instead (today: LIVE, OFFER, missions).
   requiresApp?: string;
+  // Shown with a lock. 'closed': greyed out and does nothing (today: BBQ, mission 4). 'teaser': stays clickable and
+  // opens a teaser instead (today: mission 3). Mission 2 is locked until mission 1 is done, see `lockOf`.
+  locked?: 'closed' | 'teaser';
 }
 
 export interface ModeConfig extends HexFlags {
   id: string;
   label: string;
-  noop?: true; // inert placeholder hex (today: BBQ) — renders, does nothing on click
   // Exactly one MODES entry should set this: the mode that drives the
   // generic ACTION → DOMAIN → MODEL flow below (today: 'listings').
   // HexMenu checks this flag rather than any mode's id, so renaming or
@@ -817,11 +819,11 @@ export const MODES: ModeConfig[] = [
       // HexMenu's MISSION_MODALS keys on, not something shown.
       { id: 'm1', label: 'FREE YOUR\nWORK', requiresApp: MISSIONS_NEED_APP },
       { id: 'm2', label: 'FREE YOUR\nWORLD', requiresApp: MISSIONS_NEED_APP, requiresOperatorAgreement: true },
-      { id: 'm3', label: 'UNDERSTAND\nYOUR WORLD' },
-      { id: 'm4', label: 'INHABIT IT\nDIFFERENTLY', requiresApp: MISSIONS_NEED_APP },
+      { id: 'm3', label: 'UNDERSTAND\nYOUR WORLD', locked: 'teaser' },
+      { id: 'm4', label: 'INHABIT IT\nDIFFERENTLY', requiresApp: MISSIONS_NEED_APP, locked: 'closed' },
     ],
   },
-  { id: 'bbq', label: 'BBQ', noop: true },
+  { id: 'bbq', label: 'BBQ', locked: 'closed' },
 ];
 
 export interface ShortcutActionConfig {
@@ -875,6 +877,25 @@ export const ACTIONS: ActionConfig[] = [
   },
   { id: 'search', label: 'SEARCH', submitNodeId: 'gosearch', submitLabel: 'SEARCH', submitEvent: 'searchSubmit' },
 ];
+
+// Every hex of any kind, looked up by id.
+export const HEXES: (HexFlags & { id: string; label: string })[] = [
+  ...MODES, ...ACTIONS, ...MODES.flatMap(m => m.placeholderNodes ?? []),
+];
+
+// What a hex is right now, one answer for the look and for the click:
+//   'app'    — in a browser, the click opens the "Get the full app" window (greyed out, with a lock)
+//   'closed' — greyed out, with a lock, does nothing
+//   'teaser' — with a lock, but not greyed out, opens its teaser
+//   null     — a normal hex
+// Pure on purpose: the caller passes the state in, so a Svelte `$:` block notices when it changes.
+export function lockOf(id: string, inBrowser: boolean, missionsUnlocked: boolean): 'app' | 'closed' | 'teaser' | null {
+  const hex = HEXES.find(h => h.id === id);
+  if (!hex) return null;
+  if (inBrowser && hex.requiresApp) return 'app';
+  if (id === 'm2' && !missionsUnlocked) return 'closed'; // mission 2 opens once mission 1 is done
+  return hex.locked ?? null;
+}
 
 // Labels for the three fixed form-row hexagons (LOCATION/DETAILS always
 // shown when the form is; ANYPAY only when the effective model has

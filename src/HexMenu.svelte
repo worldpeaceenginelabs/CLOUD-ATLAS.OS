@@ -10,7 +10,7 @@
   import Omnipedia from './missions/Omnipedia.svelte';
   import {
     DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, detailsFor, locationFor, isDetailsComplete, isLocationComplete, isLocationRequired,
-    MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS,
+    MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS, HEXES, lockOf,
     type LocationValue,
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
@@ -231,16 +231,9 @@
   let missionModal: 1 | 2 | 3 | null = null;
 
   // Mission 1 (Mission1.svelte) is always open; completing it unlocks
-  // Mission 2. Mission 3 and 4 stay locked regardless — no unlock
-  // mechanism exists for them yet. Just a single remembered flag
+  // Mission 2 (see `lockOf` in domains.ts). Just a single remembered flag
   // (deviceStore.ts).
   let missionsUnlocked = false;
-
-  function isMissionLocked(id) {
-    if (id === 'm1') return false;
-    if (id === 'm2') return !missionsUnlocked;
-    return true; // m3, m4 — unlock mechanism coming soon
-  }
 
   function handleMission1Complete() {
     missionsUnlocked = true;
@@ -253,8 +246,7 @@
   // FORM_STEP_LABELS' location/details/anypay ids: domains.ts owns the
   // ids and labels (see MODES → 'next' → placeholderNodes), the
   // component each one opens is UI wiring and stays literal here. Only
-  // m1/m2/m3 are wired; any other placeholder hex (today: m4) still
-  // renders and goes nowhere, unchanged.
+  // m1/m2/m3 are wired; m4 is locked in domains.ts and never gets here.
   const MISSION_MODALS: Record<string, 1 | 2 | 3> = { m1: 1, m2: 2, m3: 3 };
 
   // Forwards a newly-created mission's payload straight out to whatever
@@ -268,9 +260,8 @@
   }
 
   // ─── FLAGS OF A HEX ───
-  // `requiresOperatorAgreement` and `requiresApp` sit in domains.ts on a mode, an action or a placeholder hex of a
-  // mode; HexMenu only asks by id, whatever kind of hex it is.
-  const HEXES = [...MODES, ...ACTIONS, ...MODES.flatMap(m => m.placeholderNodes ?? [])];
+  // `requiresOperatorAgreement`, `requiresApp` and `locked` sit in domains.ts on a mode, an action or a placeholder hex
+  // of a mode; HexMenu only asks by id, whatever kind of hex it is.
   const appTextOf = (id: string) => HEXES.find(h => h.id === id)?.requiresApp;
 
   // ─── OPERATOR AGREEMENT ───
@@ -278,7 +269,7 @@
   // OperatorAgreement instead of doing what the click would normally do.
   // Which hexes are gated is data, not a literal here: `requiresOperatorAgreement: true`
   // in domains.ts, same "domains.ts owns the ids, HexMenu only asks a flag"
-  // split as noop/genericFlow. Accepting remembers one flag (deviceStore.ts)
+  // split as genericFlow. Accepting remembers one flag (deviceStore.ts)
   // and replays the click that triggered
   // it; closing without accepting leaves everything untouched, so the
   // next click on a gated hex asks again. Every other hex (SEARCH,
@@ -381,7 +372,6 @@
   function go(id) {
     // While something is being submitted or a live ride is open, nothing here reacts.
     if (locked || didDrag) return;
-    if (MODES.some(m => m.id === id && m.noop)) return; // inert placeholder hex (today: BBQ)
 
     dispatch('interaction');
 
@@ -414,12 +404,14 @@
     // how a person who closed it without accepting gets asked again.
     if (operatorAgreementOpen) closeOperatorAgreement();
 
-    // In a browser a hex that needs the app opens nothing; the text goes up.
-    const appText = inBrowser ? appTextOf(id) : undefined;
-    if (appText) {
-      dispatch('needApp', appText);
+    // A hex that needs the app (in a browser) only says so; a closed hex does nothing and asks nothing, so the
+    // Operator Agreement below opens only for a hex that can really be used.
+    const lock = lockOf(id, inBrowser, missionsUnlocked);
+    if (lock === 'app') {
+      dispatch('needApp', appTextOf(id));
       return;
     }
+    if (lock === 'closed') return;
 
     if (!operatorAccepted && requiresOperatorAgreement(id)) {
       pendingGatedId = id;
@@ -427,7 +419,7 @@
       return;
     }
 
-    if (MODES.some(m => m.id === id && !m.noop)) {
+    if (MODES.some(m => m.id === id)) {
       const next = toggle(selMode, id);
       if (next !== selMode) { selAction = null; selDomain = null; selModel = null; selAnypay = []; detailsValues = {}; selLocation = null; }
       selMode = next;
@@ -493,16 +485,9 @@
       }
 
     if (id in MISSION_MODALS) {
-      // m3 is the one deliberate exception: stays visually locked (see
-      // placeholderNodes below) but still opens — it's Omnipedia's own
-      // teaser content, not an actual unlocked mission.
-      if (isMissionLocked(id) && id !== 'm3') return; // locked hex — stays locked, no modal opens
       missionModal = toggle(missionModal, MISSION_MODALS[id]);
       return;
     }
-    // A mode with placeholderNodes (today: 'next') is reserved: any
-    // hexagon not covered above (today: m4) still renders and goes
-    // nowhere.
   }
 
   function onDetailsUpdate(e) {
@@ -545,8 +530,15 @@
   }
 
   // ─── DERIVED NODE ROWS ───
+  // How a hex looks when `lockOf` (domains.ts) says it is locked: a lock line above the label. Takes the state as
+  // arguments (not read inside) so the `$:` blocks below re-run when it changes.
+  function lockLook(id: string, label: string, inBrowser: boolean, missionsUnlocked: boolean) {
+    const lock = lockOf(id, inBrowser, missionsUnlocked);
+    return { label: lock ? `🔒\n${label}` : label, lock };
+  }
+
   $: headerNodes = MODES.map((m, i) => ({
-    id: m.id, label: m.label, col: i, lrow: 0, noop: m.noop,
+    id: m.id, ...lockLook(m.id, m.label, inBrowser, missionsUnlocked), col: i, lrow: 0,
     dimmed: selMode !== null && m.id !== selMode, selected: m.id === selMode,
   }));
 
@@ -560,35 +552,18 @@
   })) : [];
 
   $: actionNodes = isGenericFlow ? ACTIONS.map((a, i) => ({
-    id: a.id, label: a.label, col: i, lrow: 1, action: a.id,
+    id: a.id, ...lockLook(a.id, a.label, inBrowser, missionsUnlocked), col: i, lrow: 1, action: a.id,
     dimmed: selAction !== null && a.id !== selAction, selected: a.id === selAction,
   })) : [];
 
   // A mode with no genericFlow and no shortcut binding just renders its
   // own placeholderNodes as-is (today: 'next') — no literal mode id
   // checked here either.
-  // Mission hexes (m1/m2/m3/m4) additionally carry a `locked` flag and,
-  // while locked, a lock symbol prepended to their label. Their labels
-  // are two lines (see domains.ts), so a locked hex is three lines —
-  // that's why there is no extra "Coming Soon" line anymore; the lock
-  // already says it. Every other placeholder hex is unaffected
-  // (m.id === 'm1' ? false : ... only ever matches m1–m4's own ids).
-  // In a browser every hex that needs the app looks locked, but stays clickable: the click says why.
-  $: placeholderNodes = activeMode?.placeholderNodes ? activeMode.placeholderNodes.map((m, i) => {
-    const needsApp = inBrowser && !!m.requiresApp;
-    const locked = needsApp || (m.id === 'm1' ? false : m.id === 'm2' ? !missionsUnlocked : true);
-    const label = locked ? `🔒\n${m.label}` : m.label;
-    // `locked` alone still drives the lock icon/label/dimmed opacity
-    // below, unchanged. `blockClicks` is the separate, click-specific
-    // signal the <g> pointer-events binding actually uses (falls back
-    // to `locked` for every other node type, which never sets this) —
-    // m3 is the one case where the two diverge: stays visually locked,
-    // but clickable, since it opens Omnipedia's own teaser rather than
-    // an actual unlocked mission. m4 has no teaser, so it stays fully
-    // inert like before.
-    const blockClicks = locked && m.id !== 'm3' && !needsApp;
-    return { id: m.id, label, col: i, lrow: 1, locked, blockClicks };
-  }) : [];
+  // The mission hexes' labels are two lines (see domains.ts), so a locked one is three lines — that's why there is
+  // no extra "Coming Soon" line; the lock already says it.
+  $: placeholderNodes = activeMode?.placeholderNodes ? activeMode.placeholderNodes.map((m, i) => ({
+    id: m.id, ...lockLook(m.id, m.label, inBrowser, missionsUnlocked), col: i, lrow: 1,
+  })) : [];
 
   // Hex-grid wrap width for the domain row — a generic layout choice
   // (how many hexes fit per row before wrapping), not fachliche data,
@@ -1018,9 +993,9 @@
         class:menu-locked={locked}
         data-node-id={node.id}
         style="
-          pointer-events:{(node.noop || (node.blockClicks ?? node.locked)) ? 'none' : 'all'};
-          cursor:{(node.noop || (node.blockClicks ?? node.locked)) ? 'default' : didDrag ? 'grabbing' : 'pointer'};
-          opacity:{(node.noop || (node.locked && node.id !== 'm3'))
+          pointer-events:{node.lock === 'closed' ? 'none' : 'all'};
+          cursor:{node.lock === 'closed' ? 'default' : didDrag ? 'grabbing' : 'pointer'};
+          opacity:{(node.lock === 'closed' || node.lock === 'app')
             ? 0.35
             : (node.dimmed && !node.selected && !tour?.lit.includes(node.id)) ? 0.22 : 1};
           transition: opacity 0.25s;
