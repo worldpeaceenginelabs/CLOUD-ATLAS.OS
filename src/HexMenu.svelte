@@ -888,14 +888,11 @@
     let startClientX = 0, startClientY = 0;
 
     function onDown(e) {
-      // Pan gesture stays scoped to row 0 (the header hexes) plus empty
-      // background space, so a quick tap elsewhere on a hexagon can't
-      // accidentally turn into a menu-drag.
+      // Pan gesture only starts on row 0 (the header hexes), so a quick tap
+      // elsewhere on a hexagon can't accidentally turn into a menu-drag.
       const targetNode = e.target.closest('[data-node-id]');
-      if (targetNode) {
-        const entry = nodePositions.find(n => n.id === targetNode.getAttribute('data-node-id'));
-        if (entry && entry.lrow !== 0) return;
-      }
+      const entry = targetNode && nodePositions.find(n => n.id === targetNode.getAttribute('data-node-id'));
+      if (!entry || entry.lrow !== 0) return;
       dragActive = true; didDrag = false;
       baseAnchorCol = anchorCol; baseAnchorRow = anchorRow;
       startClientX = e.clientX; startClientY = e.clientY;
@@ -1145,6 +1142,8 @@
     height: 100%;
     z-index: 10;
     overflow: visible;
+    /* The globe lies underneath: only the hexagons take events, the empty space lets them through. */
+    pointer-events: none;
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;

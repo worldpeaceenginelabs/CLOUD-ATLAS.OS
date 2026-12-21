@@ -410,16 +410,17 @@
       />
     </div>
 
+    <!-- The globe sits between the hex background and the menu hexagons, and stays where it is in Fullscreen. -->
+    <div class="cesium-layer" class:landscape={landscape} class:portrait={!landscape}>
+      <Cesium />
+    </div>
+
     <div
       class="globe-window"
       class:landscape={landscape}
       class:portrait={!landscape}
       class:fullscreen={fullGlobe}
     >
-      <div class="cesium-layer">
-        <Cesium />
-      </div>
-
       <LiveLayer
         route={liveOnMap.route}
         partner={liveOnMap.partner}
@@ -552,6 +553,7 @@
   .workspace {
     position: fixed;
     inset: 0;
+    overflow: hidden; /* the globe layer is wider (or taller) than the screen */
 
     /* Distance of every corner button (MissionTV top right, About bottom
        left, Fullscreen/Split View bottom right) from the screen edge. The
@@ -622,10 +624,36 @@
     height: 100%;
   }
 
+  /* Same size and place in Split View and Fullscreen. The globe is centered in this box, and the box is a third
+     larger than the screen and starts at its edge, so the centre of the globe sits two thirds across (two thirds down
+     in portrait). z-index 5: above the hex background (HexGrid 2), below the menu hexagons (.hexmenu 10). Isolated, so
+     Cesium's own z-indexes cannot leak out. */
   .cesium-layer {
-    width: 100%;
-    height: 100%;
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 5;
     isolation: isolate;
+  }
+
+  .cesium-layer.landscape {
+    width: 133.3333%;
+    height: 100%;
+  }
+
+  .cesium-layer.portrait {
+    width: 100%;
+    height: 133.3333%;
+  }
+
+  /* The window only holds the panels now. Its own box must not catch clicks meant for the globe underneath;
+     everything inside it still does (the tooltip layer ignores them on its own). */
+  .globe-window {
+    pointer-events: none;
+  }
+
+  .globe-window > :global(*:not(.overlay-layer)) {
+    pointer-events: auto;
   }
 
   /* The second window: nothing but where to go. */
