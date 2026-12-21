@@ -16,6 +16,7 @@
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Security" />
     <Reference Include="System.IO.Compression" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" />
     <!-- The public key of the web app archives, the same file the Android app takes. -->

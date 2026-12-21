@@ -11,6 +11,9 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.GeolocationPermissions;
@@ -30,9 +33,17 @@ import java.io.FileInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 /** The one WebView. It belongs to the process, not to the screen, so the page keeps living. */
 final class Page {
@@ -99,6 +110,66 @@ final class Page {
         @JavascriptInterface
         public void live(boolean busy) {
             Page.live = busy;
+        }
+
+        /** The page's key record, decrypted; empty if there is none or it cannot be read. */
+        @JavascriptInterface
+        public String loadKey() {
+            return Page.loadKey(app);
+        }
+
+        /** The page's key record, stored encrypted; false if that did not work. */
+        @JavascriptInterface
+        public boolean saveKey(String record) {
+            return Page.saveKey(app, record);
+        }
+    }
+
+    private static final String KEY_ALIAS = "caos-key";
+
+    /** The AES key in the Android Keystore that protects the key record. It never leaves the Keystore; made on first use. */
+    private static SecretKey keystoreKey() throws GeneralSecurityException, IOException {
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if (store.containsAlias(KEY_ALIAS)) return (SecretKey) store.getKey(KEY_ALIAS, null);
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build());
+        return generator.generateKey();
+    }
+
+    /** What is stored is the 12 byte IV followed by the encrypted record, in Base64. */
+    private static String loadKey(Context app) {
+        String stored = app.getSharedPreferences("caos", Context.MODE_PRIVATE).getString("key", null);
+        if (stored == null) return "";
+        try {
+            byte[] bytes = Base64.decode(stored, Base64.NO_WRAP);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, keystoreKey(), new GCMParameterSpec(128, bytes, 0, 12));
+            return new String(cipher.doFinal(bytes, 12, bytes.length - 12), StandardCharsets.UTF_8);
+        } catch (GeneralSecurityException | IOException e) {
+            Updater.note(app, "key not readable: " + e.getClass().getSimpleName());
+            return "";
+        }
+    }
+
+    private static boolean saveKey(Context app, String record) {
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, keystoreKey());
+            byte[] iv = cipher.getIV();
+            byte[] encrypted = cipher.doFinal(record.getBytes(StandardCharsets.UTF_8));
+            byte[] bytes = new byte[iv.length + encrypted.length];
+            System.arraycopy(iv, 0, bytes, 0, iv.length);
+            System.arraycopy(encrypted, 0, bytes, iv.length, encrypted.length);
+            return app.getSharedPreferences("caos", Context.MODE_PRIVATE).edit()
+                .putString("key", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit();
+        } catch (GeneralSecurityException | IOException e) {
+            Updater.note(app, "key not stored: " + e.getClass().getSimpleName());
+            return false;
         }
     }
 

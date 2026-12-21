@@ -1,23 +1,23 @@
 /**
  * keyManager.ts — Single persistent Nostr keypair for this app.
  *
- * Rebuilt on top of the generic idb.ts (the old version depended on a
- * bespoke `../idb` module with its own openDB()/loadKeypair()/
- * saveKeypair() surface — that module is gone; this one talks to
- * idb.ts's declarative IdbDatabase.open()/get()/set() directly).
+ * On first call, generates a keypair and stores it. Subsequent calls (this
+ * session or a later one) return the cached/persisted keypair. Secret keys
+ * aren't natively structured-clone-safe across every environment, so they
+ * are stored hex-encoded and decoded back into a Uint8Array on read.
  *
- * On first call, generates a keypair and stores it in IndexedDB.
- * Subsequent calls (this session or a later one) return the cached/
- * persisted keypair. Secret keys aren't natively structured-clone-safe
- * across every environment, so they're stored hex-encoded and decoded
- * back into a Uint8Array on read.
+ * WHERE THE KEY LIVES
+ * The key is one record: secret key, public key and the mark that the key
+ * was backed up, so the three can never part. In the apps (Android,
+ * Windows) the record is kept by the shell in the system's key store
+ * (shell.ts: loadKey / saveKey), so it does not lie in the app's data in
+ * plain text. In the browser it is kept in IndexedDB. readRecord() and
+ * writeRecord() are the only places that know the difference.
  *
  * Importing a key (restoreKey) replaces the stored one. The running
  * NostrClient keeps using the key it was created with — the app has to be
  * reloaded for the new key to take effect.
  *
- * Next to the key, the same store holds a mark that the key was backed up,
- * so the two can never part: whatever removes one removes the other.
  * firstStartStep() tells the app shells what to ask a person before the app
  * may create a key.
  */
@@ -25,18 +25,20 @@
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { decode, nsecEncode } from 'nostr-tools/nip19';
 import { IdbDatabase } from '../idb';
+import { shell } from '../shared/shell';
 
 const DB_NAME = 'app-identity';
 const DB_VERSION = 1;
 const STORE_NAME = 'kv';
 const KEYPAIR_KEY = 'nostr-keypair';
-const BACKED_UP_KEY = 'key-backed-up';
 
 interface StoredKeypair {
   /** Secret key, hex-encoded. */
   sk: string;
   /** Public key, hex (as returned by nostr-tools' getPublicKey). */
   pk: string;
+  /** The person has saved the key somewhere. */
+  backedUp: boolean;
 }
 
 let cached: { sk: Uint8Array; pk: string } | null = null;
@@ -65,16 +67,39 @@ function fromHex(hex: string): Uint8Array {
   return bytes;
 }
 
+/** The stored record, or null if there is none (or the shell cannot read it any more). */
+async function readRecord(): Promise<StoredKeypair | null> {
+  const app = shell();
+  if (app) {
+    const text = app.loadKey();
+    return text ? (JSON.parse(text) as StoredKeypair) : null;
+  }
+
+  const db = await getDb();
+  return (await db.get<StoredKeypair>(STORE_NAME, KEYPAIR_KEY)) ?? null;
+}
+
+/** Replaces the stored record; throws if it could not be stored. */
+async function writeRecord(record: StoredKeypair): Promise<void> {
+  const app = shell();
+  if (app) {
+    if (!app.saveKey(JSON.stringify(record))) throw new Error('The shell could not store the key');
+    return;
+  }
+
+  const db = await getDb();
+  await db.set<StoredKeypair>(STORE_NAME, record, KEYPAIR_KEY);
+}
+
 /**
- * Get the app's Nostr keypair. Loads from IndexedDB if available,
+ * Get the app's Nostr keypair. Loads the stored one if there is one,
  * otherwise generates and persists a new one. Cached in memory after
  * the first call within a session.
  */
 export async function getKeypair(): Promise<{ sk: Uint8Array; pk: string }> {
   if (cached) return cached;
 
-  const db = await getDb();
-  const stored = await db.get<StoredKeypair>(STORE_NAME, KEYPAIR_KEY);
+  const stored = await readRecord();
 
   if (stored) {
     cached = { sk: fromHex(stored.sk), pk: stored.pk };
@@ -84,7 +109,7 @@ export async function getKeypair(): Promise<{ sk: Uint8Array; pk: string }> {
   // First run — generate and persist.
   const sk = generateSecretKey();
   const pk = getPublicKey(sk);
-  await db.set<StoredKeypair>(STORE_NAME, { sk: toHex(sk), pk }, KEYPAIR_KEY);
+  await writeRecord({ sk: toHex(sk), pk, backedUp: false });
 
   cached = { sk, pk };
   return cached;
@@ -113,10 +138,8 @@ export async function restoreKey(input: string): Promise<'ok' | 'invalid' | 'fai
   if (!sk) return 'invalid';
 
   try {
-    const db = await getDb();
     const pk = getPublicKey(sk);
-    await db.set<StoredKeypair>(STORE_NAME, { sk: toHex(sk), pk }, KEYPAIR_KEY);
-    await db.set<boolean>(STORE_NAME, true, BACKED_UP_KEY);
+    await writeRecord({ sk: toHex(sk), pk, backedUp: true });
     cached = { sk, pk };
     return 'ok';
   } catch (error) {
@@ -127,8 +150,8 @@ export async function restoreKey(input: string): Promise<'ok' | 'invalid' | 'fai
 
 /** The person has saved the key somewhere. */
 export async function markKeyBackedUp(): Promise<void> {
-  const db = await getDb();
-  await db.set<boolean>(STORE_NAME, true, BACKED_UP_KEY);
+  const { sk, pk } = await getKeypair();
+  await writeRecord({ sk: toHex(sk), pk, backedUp: true });
 }
 
 /**
@@ -138,9 +161,9 @@ export async function markKeyBackedUp(): Promise<void> {
  * null     — nothing to ask.
  */
 export async function firstStartStep(): Promise<'choose' | 'backup' | null> {
-  const db = await getDb();
-  if (!(await db.get<StoredKeypair>(STORE_NAME, KEYPAIR_KEY))) return 'choose';
-  return (await db.get<boolean>(STORE_NAME, BACKED_UP_KEY)) ? null : 'backup';
+  const stored = await readRecord();
+  if (!stored) return 'choose';
+  return stored.backedUp ? null : 'backup';
 }
 
 /** The current secret key as `nsec…`, for backing it up. */

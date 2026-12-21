@@ -449,6 +449,7 @@
     reloadRequired={$appStore.reloadRequired}
     importError={$appStore.keyImportError}
     {loadNsec}
+    {inBrowser}
     on:open={(e) => openFromProfile(e.detail.id)}
     on:importKey={(e) => dispatch('importKey', e.detail)}
     on:reload={() => window.location.reload()}

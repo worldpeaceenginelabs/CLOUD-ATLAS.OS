@@ -60,7 +60,7 @@ begin
   Result := (Answer = IDYES) or (Answer = IDNO);
 end;
 
-{ Runs after the program files are gone. The data folder is the one of Updater.cs; the key lives in its folder "webview". }
+{ Runs after the program files are gone. The data folder is the one of Updater.cs; the private key lives in the file "key". }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Data: String;

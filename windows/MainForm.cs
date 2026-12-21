@@ -4,6 +4,8 @@ using System.Drawing;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -44,6 +46,40 @@ namespace CloudAtlasOS
         public void live(bool busy)
         {
             Live = busy;
+        }
+
+        static readonly string KeyFile = Path.Combine(Updater.Data, "key");
+
+        /// <summary>The page's key record, decrypted for this Windows user; empty if there is none or it cannot be read.</summary>
+        public string loadKey()
+        {
+            try
+            {
+                if (!File.Exists(KeyFile)) return "";
+                byte[] record = ProtectedData.Unprotect(File.ReadAllBytes(KeyFile), null, DataProtectionScope.CurrentUser);
+                return Encoding.UTF8.GetString(record);
+            }
+            catch (Exception e) when (e is CryptographicException || e is IOException)
+            {
+                Updater.Note("key not readable: " + e.GetType().Name);
+                return "";
+            }
+        }
+
+        /// <summary>The page's key record, stored encrypted for this Windows user; false if that did not work.</summary>
+        public bool saveKey(string record)
+        {
+            try
+            {
+                Directory.CreateDirectory(Updater.Data);
+                File.WriteAllBytes(KeyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(record), null, DataProtectionScope.CurrentUser));
+                return true;
+            }
+            catch (Exception e) when (e is CryptographicException || e is IOException || e is UnauthorizedAccessException)
+            {
+                Updater.Note("key not stored: " + e.GetType().Name);
+                return false;
+            }
         }
     }
 

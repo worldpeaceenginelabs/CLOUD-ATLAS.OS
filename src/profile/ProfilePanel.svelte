@@ -8,6 +8,9 @@
   // fetched, on click, through the `loadNsec` function the parent hands in
   // (shown by KeyBackup.svelte), and never lives in the Store.
   //
+  // In the browser the block with the keys is left out: the key there is of
+  // no use to take along or to replace.
+  //
   // After an import the running app still uses the old key. `reloadRequired`
   // shows the notice with the reload button.
   // -----------------------------------------------------------------------
@@ -36,6 +39,8 @@
   export let importError: 'invalid' | 'failed' | null = null;
   /** Resolves with the secret key as `nsec…`. */
   export let loadNsec: () => Promise<string>;
+  /** In the browser the block with the keys is not shown. */
+  export let inBrowser = false;
 
   const dispatch = createEventDispatcher<{
     open: { id: string };
@@ -126,6 +131,7 @@
       {/if}
     </section>
 
+    {#if !inBrowser}
     <section class="block">
       <button class="fold" type="button" aria-expanded={keysOpen} on:click={() => (keysOpen = !keysOpen)}>
         {strings.profile.keysHeading}
@@ -193,6 +199,7 @@
       {/if}
       {/if}
     </section>
+    {/if}
   </div>
 </div>
 
