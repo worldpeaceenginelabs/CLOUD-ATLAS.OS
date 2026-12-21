@@ -1,8 +1,10 @@
 // Packs dist/ for the Android and Windows apps and publishes it as a GitHub release.
 //
 //   node scripts/pack-app.mjs keygen <private-key-file>   once: writes the private key there and update-key.pub here
-//   node scripts/pack-app.mjs release                      build, pack, sign, publish (key file: CAOS_UPDATE_KEY)
+//   node scripts/pack-app.mjs release                      build, pack, sign, publish
 //   node scripts/pack-app.mjs pack <out-dir>               build, pack, sign, no publishing
+//
+// The private key file is update-private.pem in this folder, or the file named by CAOS_UPDATE_KEY.
 //
 // latest.json = { version, file, sha256, signature }. The signature (RSA, PKCS#1 v1.5, SHA-256) covers
 // "<version>\n<file>\n<sha256>", so a signed archive cannot be replayed under another version number.
@@ -14,6 +16,7 @@ import { deflateRawSync } from 'node:zlib';
 
 const REPO = 'worldpeaceenginelabs/CLOUD-ATLAS.OS';
 const PUBLIC_KEY_FILE = 'update-key.pub';
+const PRIVATE_KEY_FILE = 'update-private.pem';
 const DIST = 'dist';
 const OUT = 'release';
 
@@ -107,8 +110,8 @@ function keygen(privateKeyFile) {
 }
 
 function pack(outDir) {
-  const keyFile = process.env.CAOS_UPDATE_KEY;
-  if (!keyFile) throw new Error('Set CAOS_UPDATE_KEY to the private key file.');
+  const keyFile = process.env.CAOS_UPDATE_KEY ?? PRIVATE_KEY_FILE;
+  if (!existsSync(keyFile)) throw new Error(`No private key file: put ${PRIVATE_KEY_FILE} in this folder or set CAOS_UPDATE_KEY to the file.`);
   const privateKey = createPrivateKey(readFileSync(keyFile));
   const published = JSON.parse(readFileSync(PUBLIC_KEY_FILE, 'utf8'));
   const own = createPublicKey(privateKey).export({ format: 'jwk' });

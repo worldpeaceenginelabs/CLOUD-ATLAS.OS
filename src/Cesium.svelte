@@ -41,10 +41,14 @@
     display: none !important;
   }
 
-  /* Move the credit bar to the left edge of the screen */
+  /* The credit bar sits at the bottom centre of the screen. Fixed, so it follows the screen and not the globe
+     layer, which is larger than the screen (see App.svelte). */
   :global(.cesium-viewer-bottom) {
-    left: 0 !important;
+    position: fixed !important;
+    left: 50% !important;
     right: auto !important;
-    text-align: left;
+    bottom: env(safe-area-inset-bottom, 0px) !important;
+    transform: translateX(-50%);
+    text-align: center;
   }
 </style>
