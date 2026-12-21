@@ -60,7 +60,7 @@
 {#if $appStore.marketing}<Marketing />{/if}
 {#if $appStore.timeModal}<TimeModal />{/if}
 
-{#if $appStore.tour || $appStore.appTour}<Onboarding />{/if}
+{#if $appStore.tour}<Onboarding />{/if}
 
 <Notices />
 <LiveDiag />

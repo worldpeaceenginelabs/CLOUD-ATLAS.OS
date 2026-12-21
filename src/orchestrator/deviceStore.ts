@@ -11,7 +11,7 @@
  */
 
 import type { VehicleDetails } from '../hexmenu/domains';
-import { appStore, closeAppTour, closeTour, replayHeldHex, setFirstStart, setFirstStartError } from './appStore';
+import { appStore, closeTour, replayHeldHex, setFirstStart, setFirstStartError } from './appStore';
 import { getDb, STORE_DEVICE, type DeviceRecord } from './appDb';
 import { firstStartStep, getKeypair, restoreKey } from './keyManager';
 
@@ -81,17 +81,11 @@ export function saveVehicleDetails(vehicleId: string, details: VehicleDetails): 
   remember(`vehicleDetails.${vehicleId}`, details);
 }
 
-/** A window's own tour is over: if it was seen to the end, the device remembers that. */
+/** A tour is over: if it was seen to the end (the first-run tour: "Let's go" or "Skip"), the device remembers that. */
 export function finishTour(completed: boolean): void {
   const flag = appStore.get().tour?.flag;
   if (completed && flag) remember(flag, true);
   closeTour();
-}
-
-/** The first-run tour is over. "Let's go" and "Skip" both count as seen. */
-export function finishAppTour(): void {
-  closeAppTour();
-  remember('onboardingDone', true);
 }
 
 /** "Accept" of the Operator Agreement: the device remembers it, and the hex that was held back is tapped again. */

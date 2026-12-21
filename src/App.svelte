@@ -10,44 +10,42 @@
   import { shell } from "./shared/shell";
   import { loadLiveSession } from "./live/liveSessionStore";
   import { checkFirstStart, isSet, loadDeviceMemos } from "./orchestrator/deviceStore";
-  import { appStore, isLive, offerLink, openAppTour, receiveLink, type DeepLink } from "./orchestrator/appStore";
+  import { appStore, isLive, offerLink, openTour, receiveLink, type AppState, type DeepLink } from "./orchestrator/appStore";
+  import { ONBOARDING_STEPS } from "./onboarding/steps";
 
-  // App.svelte only starts the app: the splash, the question about the key
-  // (FirstStart), the window lock and the link in the address. Once ENTER is
-  // tapped, the workspace is the HexMenu, the globe, the OverlayLayer (every
-  // other thing on screen) and the Orchestrator; they talk through the Store.
+  // App.svelte starts the app, in one line of steps (`start()` below), each waiting for the one before:
+  //   1. one window runs the app (shared/windowLock.ts), the device memos are loaded;
+  //   2. in an app shell: the question about the key (FirstStart), answered;
+  //   3. the splash, until ENTER is tapped;
+  //   4. the first time on this device: the spotlight tour (onboarding/Onboarding.svelte, shown by the OverlayLayer
+  //      while `$appStore.tour`), until it is closed. "Let's go" and "Skip" both count as "seen": one remembered flag;
+  //   5. the links: the one in the address and the ones other windows hand over.
+  // Links come in only at the end, so the tour never sits on top of a listing, and nothing else in the app has to know
+  // about the order. Once ENTER is tapped, the workspace is the HexMenu, the globe, the OverlayLayer (every other
+  // thing on screen) and the Orchestrator; they talk through the Store.
 
   let showPicture = true;
 
   const quote =
     '"You never change things by fighting the existing reality. To change something, build a new model that makes the existing model obsolete." Buckminster Fuller';
 
-  function enterApp() {
-    if (role !== 'main') return;
-    showPicture = false;
+  /** Set while the splash waits for ENTER: a tap before that does nothing. */
+  let enter: (() => void) | null = null;
 
-    startOnboardingIfFirstRun();
+  /** Resolves once the Store says `done`. */
+  function until(done: (state: AppState) => boolean): Promise<void> {
+    return new Promise((resolve) => {
+      const off = appStore.subscribe((state) => {
+        if (!done(state)) return;
+        resolve();
+        setTimeout(() => off());
+      });
+    });
   }
-
-  // First-run spotlight tour (onboarding/Onboarding.svelte, shown by the
-  // OverlayLayer while `$appStore.appTour`). "Let's go" and "Skip" both close
-  // it, and both count as "seen": one remembered flag (deviceStore.ts).
-  //
-  // Also shown on a deep link (/move/abc123): the link waits and opens
-  // when the tour is closed, so the tour never sits on top of the listing.
-  function startOnboardingIfFirstRun() {
-    if (!isSet('onboardingDone')) openAppTour();
-  }
-
-  // ─── First start in an app shell (Android, Windows): before the splash ───
-  //
-  // FirstStart.svelte asks, decided by keyManager.ts and kept in `$appStore.firstStart`; the app (and with it the
-  // Orchestrator, which would create a key) starts only after the splash.
 
   // ─── One window runs the app (shared/windowLock.ts) ─────────────────
   //
-  // 'other': another window of this browser runs it; this one only says where to go.
-  let role: 'checking' | 'main' | 'other' = 'checking';
+  // `elsewhere`: another window of this browser runs it; this one only says where to go.
   let elsewhere = '';
 
   const OPEN_ELSEWHERE = 'Cloud Atlas OS is already open in another window. Please go back to it.';
@@ -67,7 +65,6 @@
       handLinkOver(window.location.pathname);
       elsewhere = LINK_HANDED_OVER;
     }
-    role = 'other';
   }
 
   // A link another window has left: asked about with Yes or No (Notices.svelte), unless a ride runs.
@@ -77,21 +74,33 @@
     if (link) offerLink(link);
   }
 
-  onMount(async () => {
+  async function start() {
     const link = parseDeepLinkPath(window.location.pathname);
     if (!(await claimWindow())) {
       await startAsSecondWindow(link);
       return;
     }
-    // Before `role` is 'main': ENTER does nothing until then, so no hint can ask for a memo that is not loaded yet.
     await loadDeviceMemos();
-    if (shell()) await checkFirstStart();
-    role = 'main';
+    if (shell()) {
+      await checkFirstStart();
+      await until((state) => !state.firstStart);
+    }
+    await new Promise<void>((resolve) => (enter = resolve));
+    enter = null;
+    showPicture = false;
+    if (!isSet('onboardingDone')) {
+      openTour({ steps: ONBOARDING_STEPS, align: 'center', flag: 'onboardingDone' });
+      await until((state) => !state.tour);
+    }
     // A link left before this page was (re)loaded, then the one in the URL.
     collectHandedLink();
     if (link) receiveLink(link);
     window.addEventListener('storage', collectHandedLink);
     document.addEventListener('visibilitychange', collectHandedLink);
+  }
+
+  onMount(() => {
+    void start();
   });
 
   onDestroy(() => {
@@ -106,7 +115,7 @@
 {/if}
 
 {#if showPicture}
-  <div class="picture-container" class:waiting={role === 'other'} on:click={enterApp}>
+  <div class="picture-container" class:waiting={!!elsewhere} on:click={() => enter?.()}>
     <video
       autoplay
       loop
@@ -120,7 +129,7 @@
 
     <div class="overlay"></div>
 
-    {#if role === 'other'}
+    {#if elsewhere}
       <!-- A second window stays on this picture: it only says where to go. -->
       <div class="quote elsewhere">{elsewhere}</div>
     {:else}

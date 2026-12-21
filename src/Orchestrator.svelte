@@ -2157,9 +2157,9 @@
     void fetchEntityByDeepLink(fetchedLink);
   }
 
-  // A link that came in (the address, a second window, a pasted text) opens once the app is open — the tour is closed
-  // — and it is known whether a ride runs.
-  $: if ($appStore.pendingLink && $appStore.liveRestored && !$appStore.appTour) settlePendingLink();
+  // A link that came in (the address, a second window, a pasted text) opens once it is known whether a ride runs.
+  // (App.svelte lets links in only after the first-run tour.)
+  $: if ($appStore.pendingLink && $appStore.liveRestored) settlePendingLink();
 
   onDestroy(() => {
     stopLostTimer();

@@ -236,7 +236,7 @@ export type OrchestratorRequest =
 /** What the tooltip over the globe says: the description and examples of the model that is chosen in the menu. */
 export type Tooltip = Pick<ModelConfig, 'description' | 'examples'>;
 
-/** A first-time tour that a window starts for itself; `flag` is what the device remembers once the tour was shown. */
+/** A tour (the app's first-run tour, or a window's first-time tour); `flag` is what the device remembers once it was shown. */
 export interface WindowTour {
   steps: OnboardingStep[];
   align: 'center' | 'left';
@@ -370,10 +370,9 @@ export interface AppState {
   // ── Windows ──
   aboutOpen: boolean;
   missionTVOpen: boolean;
-  /** The first-run tour is open; `tourMenu` is what it wants the menu to show and keep lit. */
-  appTour: boolean;
+  /** What the open tour wants the menu to show and keep lit (the first-run tour points at hexes of closed rows). */
   tourMenu: (TourMenu & { lit: string[] }) | null;
-  /** The tour a window has started for itself. */
+  /** The tour that is up: the first-run tour of the app, or the one a window has started for itself. */
   tour: WindowTour | null;
   /** The event time whose three-way view is open (a local time with offset), or null. */
   timeModal: string | null;
@@ -440,7 +439,6 @@ const initialState: AppState = {
   deepLink: null,
   aboutOpen: false,
   missionTVOpen: false,
-  appTour: false,
   tourMenu: null,
   tour: null,
   timeModal: null,
@@ -658,18 +656,10 @@ export function closeMissionTV() {
   appStore.update((s) => ({ ...s, missionTVOpen: false }));
 }
 
-export function openAppTour() {
-  appStore.update((s) => ({ ...s, appTour: true }));
-}
-
-/** What the first-run tour is pointing at now: the menu rows it wants open, and the hexes it wants lit. */
+/** What the tour is pointing at now: the menu rows it wants open, and the hexes it wants lit. */
 export function setTourMenu(view: TourView) {
   const { menu, target } = view;
   appStore.update((s) => ({ ...s, tourMenu: menu ? { ...menu, lit: [target ?? []].flat() } : null }));
-}
-
-export function closeAppTour() {
-  appStore.update((s) => ({ ...s, appTour: false, tourMenu: null }));
 }
 
 export function openTour(tour: WindowTour) {
@@ -678,7 +668,7 @@ export function openTour(tour: WindowTour) {
 
 /** Closes the tour. Given its steps, only if that tour is the one open: a window going away takes down its own tour only. */
 export function closeTour(steps?: OnboardingStep[]) {
-  appStore.update((s) => (s.tour && (!steps || s.tour.steps === steps) ? { ...s, tour: null } : s));
+  appStore.update((s) => (s.tour && (!steps || s.tour.steps === steps) ? { ...s, tour: null, tourMenu: null } : s));
 }
 
 export function openTime(value: string) {
@@ -803,11 +793,8 @@ export function pickLocation(pick: LocationPick) {
 }
 
 /** The dialog was left without a choice, or its asker went away. Only the asker's own dialog is closed. */
-export function cancelLocationPick(asker: LocationAsker) {
-  appStore.update((s) => {
-    if (s.locationPick?.asker !== asker) return s;
-    return asker === 'hexmenu' ? leaveMenuWindow(s) : { ...s, locationPick: null, locationDraft: null };
-  });
+export function cancelLocationPick(asker: 'entity' | 'mission') {
+  appStore.update((s) => (s.locationPick?.asker === asker ? { ...s, locationPick: null, locationDraft: null } : s));
 }
 
 /** The dialog closes. With a result it goes to the asker, without one (cancel) nothing is handed over. */

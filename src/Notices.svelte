@@ -56,8 +56,8 @@
   </div>
 {/if}
 
-<!-- The app was opened with a link while this window runs: asked about only once the app is open (the tour closed). -->
-{#if $appStore.offeredLink && !$appStore.appTour}
+<!-- The app was opened with a link while this window runs. -->
+{#if $appStore.offeredLink}
   <div class="link-backdrop">
     <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Open link">
       <p>Open <b>{shortLink($appStore.offeredLink)}</b> here? Unsaved changes will be lost.</p>

@@ -3,24 +3,23 @@
   import { tweened } from 'svelte/motion';
   import { cubicOut } from 'svelte/easing';
   import { fly } from 'svelte/transition';
-  import { ONBOARDING_STEPS, ONBOARDING_LABELS } from './steps';
+  import { ONBOARDING_LABELS } from './steps';
   import { strings } from '../strings';
   import type { OnboardingStep, TourView } from './steps';
   import { appStore, setTourMenu } from '../orchestrator/appStore';
-  import { finishTour, finishAppTour } from '../orchestrator/deviceStore';
+  import { finishTour } from '../orchestrator/deviceStore';
 
-  // Spotlight tour. Shown by OverlayLayer.svelte, played from the Store, with
-  // two kinds of tour:
-  //   - the first-run tour of the app (`appTour`; steps.ts), which also
-  //     says which view of the menu each step needs (setTourMenu);
-  //   - the tour of a window (`tour`: Mission 1, Mission 2, EntityDetails'
-  //     Marketing / Share, ...) with the steps and the alignment it came
-  //     with.
+  // Spotlight tour. Shown by OverlayLayer.svelte while `$appStore.tour` is set,
+  // and played from it: the steps, the alignment and the flag the device
+  // remembers come with the tour. Two kinds open one: the first-run tour of
+  // the app (App.svelte; steps.ts), which also says which view of the menu
+  // each step needs (setTourMenu), and a window's first-time tour (Mission 1,
+  // Mission 2, EntityDetails' Marketing / Share, ...).
   // This component owns its whole chrome and ends the tour itself
-  // (finishTour / finishAppTour; `completed` is true when the person clicked
-  // through or skipped, false when there was nothing to show — that is not
-  // counted as "seen"). What each step says lives in the steps files —
-  // nothing here is content.
+  // (finishTour; `completed` is true when the person clicked through or
+  // skipped, false when there was nothing to show — that is not counted as
+  // "seen"). What each step says lives in the steps files — nothing here is
+  // content.
   //
   // How the spotlight works, in one paragraph: a full-screen dark + blur
   // layer is clipped with an even-odd path (screen rectangle minus the
@@ -42,8 +41,8 @@
   // underneath the corner buttons and the hex menu.
 
   // Which tour to play, read once: the component is there while a tour is.
-  const windowTour = appStore.get().tour;
-  const steps: OnboardingStep[] = windowTour?.steps ?? ONBOARDING_STEPS;
+  const tour = appStore.get().tour!;
+  const steps: OnboardingStep[] = tour.steps;
 
   /**
    * Text alignment inside the card. Set explicitly on purpose: the overlay
@@ -51,7 +50,7 @@
    * container it was opened from. The first-run tour is centered;
    * EntityDetails wants "left" to match its left-aligned panel.
    */
-  const align: 'center' | 'left' = windowTour?.align ?? 'center';
+  const align: 'center' | 'left' = tour.align;
 
   const SPOT_PADDING = 1;    // px outside a hex; more would show slices of its neighbours
   const RECT_PADDING = 2;    // ... and outside a rectangular target
@@ -211,7 +210,7 @@
     clearInterval(viewTimer);
     const views = viewsOf(shown);
     const open = async (view: TourView) => {
-      if (!windowTour) setTourMenu(view);
+      setTourMenu(view);
       await tick();
       return mine === run;
     };
@@ -370,19 +369,14 @@
     focusPrimary();
   }
 
-  function end(completed: boolean) {
-    if (windowTour) finishTour(completed);
-    else finishAppTour();
-  }
-
   /** The person went through (or skipped) the tour. */
   function finish() {
-    end(true);
+    finishTour(true);
   }
 
   /** Nothing to show (no target found) — close without counting it as seen. */
   function bail() {
-    end(false);
+    finishTour(false);
   }
 
   // Capture phase + stopImmediatePropagation: while the tour is up, Escape

@@ -124,9 +124,6 @@
     clearPickerPreview();
   }
 
-  // onDestroy below handles the cleanup that follows.
-  const close = closeMenuWindow;
-
   // Covers this component being closed/destroyed *without* submitting
   // (via the ModalHeader above, or however the parent ends up unmounting
   // it) while a location was already confirmed — handleSubmit's
@@ -160,7 +157,7 @@
 </script>
 
 <div class="modal-panel" class:picker-open={locationPickerOpen}>
-  <ModalHeader title="Swarm Governance" onClose={close} />
+  <ModalHeader title="Swarm Governance" onClose={closeMenuWindow} />
 
   <MissionForm
     bind:title

@@ -9,7 +9,7 @@
   import { onMount, onDestroy } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import LocationSelected from './LocationSelected.svelte';
-  import { createLocation, type Draft, type LocalCoords } from './Location';
+  import { createLocation, type LocalCoords } from './Location';
   import { appStore, answerLocation, setLocationDraft, setMenuWindowDirty } from '../orchestrator/appStore';
 
   // What the dialog was asked for, once: it is mounted when the question is asked and gone when it is answered.
@@ -18,14 +18,6 @@
 
   const samePoint = (a: LocalCoords | null | undefined, b: LocalCoords | null | undefined) =>
     !!a && !!b && a.latitude === b.latitude && a.longitude === b.longitude;
-
-  /** The route as the dialog has it just now. */
-  let draft: Draft | null = null;
-
-  /** The menu's window has work that is not saved: a route that is not the one confirmed before. */
-  $: if (fromMenu) {
-    setMenuWindowDirty('location', !!draft?.to && !(samePoint(draft.from, pick.initialFrom) && samePoint(draft.to, pick.initialTo)));
-  }
 
   let searchInput: HTMLInputElement;
 
@@ -36,9 +28,11 @@
     initialTo: pick.initialTo ?? null,
     pickup: pick.pickup ?? null,
     blurSearch: () => searchInput?.blur(),
-    onDraft: (next) => {
-      draft = next;
-      if (fromMenu) setLocationDraft(next);
+    onDraft: (draft) => {
+      if (!fromMenu) return;
+      setLocationDraft(draft);
+      // Unsaved work: a route that is not the one confirmed before.
+      setMenuWindowDirty('location', !!draft.to && !(samePoint(draft.from, pick.initialFrom) && samePoint(draft.to, pick.initialTo)));
     },
     onConfirm: answerLocation,
     onCancel: () => answerLocation(null)
