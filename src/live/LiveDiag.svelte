@@ -54,7 +54,7 @@
      mobile (up to 700 px, like the card): the card is at the top, this window at the bottom. */
   .diag {
     position: fixed;
-    z-index: 35;
+    z-index: 10002; /* above every window, as the page had it before the windows moved into the workspace */
     top: 5px;
     right: 8px;
     width: min(26em, 40vw);

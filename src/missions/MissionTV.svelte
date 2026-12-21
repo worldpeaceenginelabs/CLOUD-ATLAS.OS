@@ -2,24 +2,17 @@
   // missions/MissionTV.svelte
   // -----------------------------------------------------------------------
   // A static "coming soon" teaser, no interaction beyond closing it. Owns
-  // its own chrome (.modal-panel + ModalHeader), same pattern Omnipedia.svelte,
-  // SwarmGovernance.svelte and Mission1.svelte each use independently —
-  // App.svelte just decides whether to mount it (TV button, top left) and
-  // reacts to its `close` event.
+  // its own chrome (.modal-panel + ModalHeader) and closes itself through the
+  // Store; OverlayLayer.svelte shows it while `$appStore.missionTVOpen` (the TV
+  // button, top right, is in CornerButtons.svelte).
   // -----------------------------------------------------------------------
 
-  import { createEventDispatcher } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
-
-  const dispatch = createEventDispatcher();
-
-  function close() {
-    dispatch('close');
-  }
+  import { closeMissionTV } from '../orchestrator/appStore';
 </script>
 
 <div class="modal-panel">
-  <ModalHeader title="MissionTV" onClose={close} />
+  <ModalHeader title="MissionTV" onClose={closeMissionTV} />
 
   <div class="stage">
     <div class="scroll">

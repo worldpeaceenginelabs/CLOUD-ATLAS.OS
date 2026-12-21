@@ -5,7 +5,7 @@
   // Takes only plain values — no Nostr, no Store access, no knowledge of
   // LIVE/LISTING or EntityRecord — and doesn't know who opened it or why.
   // Two ways of showing it:
-  //   - as its own window for one post (cesium/EntityDetails.svelte)
+  //   - as its own window for one post (shown by OverlayLayer.svelte, asked for with openMarketing)
   //   - embedded, buttons only, inside another panel (missions/Mission1.svelte)
   // Every share is reported with a "share" event.
   //
@@ -136,7 +136,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    z-index: 50;
+    z-index: 23; /* above the details (20/22), the tooltip (21) */
     background: rgba(0, 0, 0, 0.35);
   }
 
@@ -144,7 +144,7 @@
   .modal-panel {
     left: 50%;
     transform: translate(-50%, -50%);
-    z-index: 51;
+    z-index: 24;
     width: min(380px, var(--modal-max-width));
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;

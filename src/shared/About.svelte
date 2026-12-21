@@ -1,29 +1,22 @@
 <script lang="ts">
   // shared/About.svelte
   // -----------------------------------------------------------------------
-  // Static "about" page, opened from App.svelte's bottom-left ⓘ button. Owns
-  // its own chrome (.modal-panel + ModalHeader), same pattern Mission1.svelte,
-  // SwarmGovernance.svelte and Omnipedia.svelte each use independently —
-  // App.svelte just decides whether to mount it and reacts to `close`.
+  // Static "about" page, opened from the bottom-left ⓘ button (CornerButtons.svelte)
+  // and shown by OverlayLayer.svelte while `$appStore.aboutOpen`. Owns its own
+  // chrome (.modal-panel + ModalHeader) and closes itself through the Store.
   // -----------------------------------------------------------------------
 
-  import { createEventDispatcher } from 'svelte';
   import ModalHeader from './ModalHeader.svelte';
   import { shell } from './shell';
-
-  const dispatch = createEventDispatcher();
+  import { closeAbout, receivePastedLink } from '../orchestrator/appStore';
 
   /** The apps have no address bar: a link is pasted here. */
   let pasted = '';
 
   function openLink() {
     if (!pasted.trim()) return;
-    dispatch('openLink', pasted);
+    receivePastedLink(pasted);
     pasted = '';
-  }
-
-  function close() {
-    dispatch('close');
   }
 
   // TEMPORARY: plain new-tab open. Replace with the project's own
@@ -35,7 +28,7 @@
 </script>
 
 <div class="modal-panel">
-  <ModalHeader title="About" onClose={close} />
+  <ModalHeader title="About" onClose={closeAbout} />
 
   <!-- Only this area scrolls; the link bar below stays put. -->
   <div class="scroll">

@@ -6,20 +6,24 @@
   //   3. the same moment in the local time of the person looking at it.
   // Plus "in 3 h" / "2 days ago", which asks `getNow()` once when it opens.
   //
+  // Shown by OverlayLayer.svelte while `$appStore.timeModal` is set (openTime()
+  // in appStore.ts); it closes itself through the Store.
+  //
   // Converting needs no current time: the stored value is a fixed moment
   // (a local time with its offset), and the viewer's zone is a device
   // setting. Daylight saving follows the event's date, not today's.
   // -----------------------------------------------------------------------
-  import { createEventDispatcher, onMount } from 'svelte';
+  import { onMount } from 'svelte';
   import { describeLocalTime } from '../orchestrator/SharedValidationRules';
   import { getNow } from '../orchestrator/TimeSync';
   import { formatRelative } from './formatExpiry';
   import ModalHeader from './ModalHeader.svelte';
+  import { appStore, closeTime } from '../orchestrator/appStore';
 
   /** A local time with its offset, e.g. `2027-01-15T18:00:00+01:00`. */
-  export let value: string;
-
-  const dispatch = createEventDispatcher();
+  let value = '';
+  // The window is mounted only while a time is set; the last one stays while it closes.
+  $: if ($appStore.timeModal) value = $appStore.timeModal;
 
   $: local = describeLocalTime(value);
   $: moment = new Date(value);
@@ -47,9 +51,9 @@
   });
 </script>
 
-<div class="backdrop" on:click|self={() => dispatch('close')} role="presentation">
+<div class="backdrop" on:click|self={closeTime} role="presentation">
   <div class="modal glass-window" role="dialog" aria-label="Event time">
-    <ModalHeader title="Time" onClose={() => dispatch('close')} />
+    <ModalHeader title="Time" onClose={closeTime} />
 
     <div class="scroll">
       {#if valid && local}
@@ -79,7 +83,8 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    z-index: 1000;
+    /* Above every window, also the menu's (9999): Details opens it too. */
+    z-index: 10000;
     display: flex;
     align-items: center;
     justify-content: center;

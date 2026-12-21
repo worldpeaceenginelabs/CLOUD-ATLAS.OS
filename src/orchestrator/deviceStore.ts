@@ -7,7 +7,7 @@
  */
 
 import type { VehicleDetails } from '../hexmenu/domains';
-import { appStore } from './appStore';
+import { appStore, closeAppTour, closeTour } from './appStore';
 import { getDb, STORE_DEVICE, type DeviceRecord } from './appDb';
 
 /** Every memo, with the type of its value. */
@@ -74,4 +74,17 @@ export function readVehicleDetails(vehicleId: string): VehicleDetails | null {
 
 export function saveVehicleDetails(vehicleId: string, details: VehicleDetails): void {
   remember(`vehicleDetails.${vehicleId}`, details);
+}
+
+/** A window's own tour is over: if it was seen to the end, the device remembers that. */
+export function finishTour(completed: boolean): void {
+  const flag = appStore.get().tour?.flag;
+  if (completed && flag) remember(flag, true);
+  closeTour();
+}
+
+/** The first-run tour is over. "Let's go" and "Skip" both count as seen. */
+export function finishAppTour(): void {
+  closeAppTour();
+  remember('onboardingDone', true);
 }

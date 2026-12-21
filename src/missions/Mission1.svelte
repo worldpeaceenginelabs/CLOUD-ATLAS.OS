@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onMount, createEventDispatcher } from 'svelte';
+  import { onMount, onDestroy, createEventDispatcher } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import Marketing from '../shared/Marketing.svelte';
-  import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION1_STEPS } from '../onboarding/missionSteps';
   import { getNow } from '../orchestrator/TimeSync';
   import { isSet, recall, remember } from '../orchestrator/deviceStore';
+  import { openTour, closeTour } from '../orchestrator/appStore';
 
   const dispatch = createEventDispatcher();
 
@@ -73,20 +73,16 @@
   // (deviceStore.ts). The short delay lets the
   // person see the panel before the screen dims.
   const TOUR_DELAY_MS = 350;
-  let tourOpen = false;
 
   function startTourIfFirstTime() {
     // Already finished Mission 1 (e.g. earned the stars before this tour
     // existed) — nothing left to explain.
     if (stars >= 3) return;
-    if (!isSet('tourMission1')) tourOpen = true;
+    if (!isSet('tourMission1')) openTour({ steps: MISSION1_STEPS, align: 'center', flag: 'tourMission1' });
   }
 
-  function onTourClose(e: CustomEvent<{ completed: boolean }>) {
-    // completed=false: no target was found, nothing was shown — try again next time.
-    if (e.detail.completed) remember('tourMission1', true);
-    tourOpen = false;
-  }
+  // A tour that is still up when the panel goes goes with it.
+  onDestroy(() => closeTour(MISSION1_STEPS));
 
   function saveState() {
     remember('mission1', { stars, lastShareAt });
@@ -210,10 +206,6 @@
     </div>
   </div>
 </div>
-
-{#if tourOpen}
-  <Onboarding steps={MISSION1_STEPS} on:close={onTourClose} />
-{/if}
 
 <style>
   .modal-panel {

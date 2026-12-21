@@ -3,10 +3,10 @@
   // -----------------------------------------------------------------------
   // Who this device is: the public identity, the caller's own listings and
   // missions, and the means to back up or replace the key. Dumb: it reads
-  // props and dispatches `open` / `importKey` / `reload` / `close`. It never
-  // touches the key store or the app Store itself — the secret key is only
-  // fetched, on click, through the `loadNsec` function the parent hands in
-  // (shown by KeyBackup.svelte), and never lives in the Store.
+  // the Store and asks it for what the person taps (openRecordById,
+  // requestKeyImport, closeProfile); OverlayLayer.svelte shows it. The secret
+  // key is only fetched, on click, through `exportNsec` (shown by
+  // KeyBackup.svelte), and never lives in the Store.
   //
   // In the browser the block with the keys is left out: the key there is of
   // no use to take along or to replace.
@@ -14,12 +14,17 @@
   // After an import the running app still uses the old key. `reloadRequired`
   // shows the notice with the reload button.
   // -----------------------------------------------------------------------
-  import { createEventDispatcher, onMount } from 'svelte';
+  import { onMount } from 'svelte';
   import { getNow } from '../orchestrator/TimeSync';
   import { npubEncode } from 'nostr-tools/nip19';
   import { strings } from '../strings';
   import { LIMITS } from '../orchestrator/SharedValidationRules';
-  import type { ListingRecord, MissionRecord } from '../orchestrator/appStore';
+  import {
+    appStore, ownListings, ownMissions, openRecordById, requestKeyImport, closeProfile,
+    type ListingRecord, type MissionRecord,
+  } from '../orchestrator/appStore';
+  import { exportNsec } from '../orchestrator/keyManager';
+  import { shell } from '../shared/shell';
   import { formatExpiry } from '../shared/formatExpiry';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import KeyBackup from './KeyBackup.svelte';
@@ -30,24 +35,17 @@
     now = await getNow();
   });
 
-  export let ownPubkey: string | null = null;
-  /** The caller's own listings / missions (the parent filters them by author). */
-  export let listings: ListingRecord[] = [];
-  export let missions: MissionRecord[] = [];
-  export let reloadRequired = false;
-  /** Set by the parent when the last import attempt was rejected. */
-  export let importError: 'invalid' | 'failed' | null = null;
+  $: ownPubkey = $appStore.ownPubkey;
+  /** The caller's own listings / missions. */
+  $: listings = $ownListings;
+  $: missions = $ownMissions;
+  $: reloadRequired = $appStore.reloadRequired;
+  /** Set when the last import attempt was rejected. */
+  $: importError = $appStore.keyImportError;
   /** Resolves with the secret key as `nsec…`. */
-  export let loadNsec: () => Promise<string>;
+  const loadNsec = exportNsec;
   /** In the browser the block with the keys is not shown. */
-  export let inBrowser = false;
-
-  const dispatch = createEventDispatcher<{
-    open: { id: string };
-    importKey: { input: string };
-    reload: void;
-    close: void;
-  }>();
+  const inBrowser = !shell();
 
   $: npub = ownPubkey ? npubEncode(ownPubkey) : null;
 
@@ -90,12 +88,12 @@
     const input = importInput.trim();
     if (!input) return;
 
-    dispatch('importKey', { input });
+    requestKeyImport(input);
   }
 </script>
 
 <div class="modal-panel profile" role="dialog" aria-label={strings.profile.heading}>
-  <ModalHeader title={strings.profile.heading} onClose={() => dispatch('close')} />
+  <ModalHeader title={strings.profile.heading} onClose={closeProfile} />
 
   <div class="scroll">
     <section class="block">
@@ -103,7 +101,7 @@
       {#if listings.length}
         <div class="items">
           {#each listings as record (record.id)}
-            <button class="item" on:click={() => dispatch('open', { id: record.id })}>
+            <button class="item" on:click={() => openRecordById(record.id)}>
               <span class="item-title">{titleOf(record)}</span>
               <span class="item-meta">{record.domain} · expires {formatExpiry(record.expiresAt, now)}</span>
             </button>
@@ -120,7 +118,7 @@
       {#if missions.length}
         <div class="items">
           {#each missions as record (record.id)}
-            <button class="item mission" on:click={() => dispatch('open', { id: record.id })}>
+            <button class="item mission" on:click={() => openRecordById(record.id)}>
               <span class="item-title">{titleOf(record)}</span>
               <span class="item-meta">expires {formatExpiry(record.expiresAt, now)}</span>
             </button>
@@ -194,7 +192,7 @@
       {#if reloadRequired}
         <div class="reload">
           <p>{strings.profile.reloadNotice}</p>
-          <button class="button primary" on:click={() => dispatch('reload')}>{strings.profile.reload}</button>
+          <button class="button primary" on:click={() => window.location.reload()}>{strings.profile.reload}</button>
         </div>
       {/if}
       {/if}
@@ -207,16 +205,16 @@
   /* Placement like the search result list: the half of the screen that belongs
      to the HexMenu (left in landscape, top in portrait), same distance to the
      edges as the corner buttons. Glass, header and the column come from the
-     global .modal-panel. Below EntityDetails (z-index 40): a record opened from
+     global .modal-panel. Below EntityDetails (z-index 20): a record opened from
      a row appears on top, the profile stays open. */
   .profile {
     --gap: var(--edge-gap, 10px);
-    --btn: 40px; /* corner-btn size in App.svelte */
+    --btn: 40px; /* corner-btn size in CornerButtons.svelte */
 
     top: calc(var(--gap) + env(safe-area-inset-top, 0px));
     left: var(--gap);
     transform: none;
-    z-index: 30;
+    z-index: 19;
     width: min(520px, calc(50vw - 2 * var(--gap)));
     /* leaves room at the bottom for the About button (bottom left) */
     max-height: calc(

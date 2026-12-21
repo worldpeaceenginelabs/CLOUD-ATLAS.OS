@@ -862,7 +862,6 @@ export interface ActionConfig extends HexFlags {
   label: string;          // row-1 hex label under 'listings'
   submitNodeId: string;   // hex id for the final form-row button
   submitLabel: string;    // its label
-  submitEvent: string;    // event name HexMenu dispatches on submit
 }
 
 // The two actions shared by every mode — 'listings' shows them
@@ -871,11 +870,11 @@ export interface ActionConfig extends HexFlags {
 // row (see shortcutNodes/actionNodes in HexMenu.svelte).
 export const ACTIONS: ActionConfig[] = [
   {
-    id: 'offer', label: 'OFFER', submitNodeId: 'submit', submitLabel: 'SUBMIT', submitEvent: 'offerSubmit',
+    id: 'offer', label: 'OFFER', submitNodeId: 'submit', submitLabel: 'SUBMIT',
     requiresOperatorAgreement: true,
     requiresApp: 'Offers can only be created in the Cloud Atlas OS app. This helps keep spam off the map.',
   },
-  { id: 'search', label: 'SEARCH', submitNodeId: 'gosearch', submitLabel: 'SEARCH', submitEvent: 'searchSubmit' },
+  { id: 'search', label: 'SEARCH', submitNodeId: 'gosearch', submitLabel: 'SEARCH' },
 ];
 
 // Every hex of any kind, looked up by id.

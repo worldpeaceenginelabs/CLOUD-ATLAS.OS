@@ -11,27 +11,29 @@
   // an existing record).
   //
   // Still a "dumb" display component (see orchestrator-prompt.md's UI
-  // boundary: "All UI components are intentionally dumb"). It takes a
-  // record — whatever Orchestrator.svelte looked up in the Store for the
-  // entity the person just clicked on the Cesium globe — and renders it.
-  // No Nostr, no discovery, no store access, no business logic beyond
-  // picking apart which plain fields a given record kind has.
+  // boundary: "All UI components are intentionally dumb"). It shows the
+  // record the Store has selected (`selectedRecord`: the entity the person
+  // just clicked on the Cesium globe, or a row of a list or of the profile)
+  // and renders it. No Nostr, no discovery, no business logic beyond
+  // picking apart which plain fields a given record kind has. It is shown
+  // by OverlayLayer.svelte; what it wants done it asks of the Store by one
+  // of appStore.ts's named functions.
+  //
   //
   // Owner-only actions (Edit, Delete): still no direct Nostr
   // communication here. Edit toggles this same panel into an editable
   // form (Mission only, for now — Listing never had an edit
   // capability to begin with, so there's nothing to move over for them);
-  // Save dispatches `submit` upward, Delete dispatches `delete` upward.
-  // The actual publish/tombstone stays entirely in Orchestrator's
-  // existing flow (see EntityLayer.svelte, which forwards both events,
-  // and App.svelte, which turns them into Orchestrator's
-  // `missionSubmit`/`deleteRequest` props).
+  // Save sends a mission request, Delete a delete request (requestMission,
+  // requestDelete). The actual publish/tombstone stays entirely in
+  // Orchestrator's existing flow.
   //
   // Marketing is shown to everyone on Listing/Mission records: the owner
   // sees it as "Marketing" next to Edit/Delete, everyone else sees the
   // same button labelled "Share". It is pure UI composition (a link
-  // built from two plain fields already on the record), so it opens
-  // locally with no event needed.
+  // built from two plain fields already on the record); its window, like
+  // the time view, the tour and the location dialog, is shown by the
+  // OverlayLayer and asked for through the Store.
   //
   // First-time hints: the first time this device opens a post of its own,
   // a one-step spotlight tour explains the Marketing button; the first
@@ -39,14 +41,14 @@
   // onboarding/entitySteps.ts for the copy). Each is remembered as a
   // flag (deviceStore.ts).
   //
-  // Locking: while a workflow runs (`busy`) or this panel's own Save is
+  // Locking: while a workflow runs (`$appStore.inFlight`) or this panel's own Save is
   // still waiting for its outcome (`saving`), every owner action — Edit,
   // Marketing, Delete and the whole edit form — is disabled. Close stays
   // available: it changes nothing and must never trap the person during a
   // long relay round trip.
   //
   // Location picking during Mission edit is delegated entirely to
-  // hexmenu/Location.svelte (never getActiveViewer(), pickLocation.ts,
+  // hexmenu/Location.svelte, asked for through the Store (never getActiveViewer(), pickLocation.ts,
   // pickArea.ts, or route.ts directly, and never its own enable/disable
   // state machine) — same component SwarmGovernance's create form and
   // the HexMenu location flow all use. This panel still calls
@@ -58,30 +60,32 @@
   // template below), so a click on the globe to pick a new Point/Area
   // reaches Cesium instead of just closing this panel.
   // -----------------------------------------------------------------------
-  import { createEventDispatcher, onMount, onDestroy } from 'svelte';
-  import type { ListingRecord, MissionRecord, MissionLocation } from '../orchestrator/appStore';
+  import { onMount, onDestroy } from 'svelte';
+  import {
+    appStore, selectedRecord, closeSelection, showAppOnly, requestDelete, requestMission, openTime, closeTime,
+    openMarketing, closeMarketing, openTour, closeTour, pickLocation, cancelLocationPick, takeLocationAnswer,
+    type ListingRecord, type MissionRecord, type MissionLocation,
+  } from '../orchestrator/appStore';
   import { pick } from './api';
-  import Location from '../hexmenu/Location.svelte';
   import LocationSelected from '../hexmenu/LocationSelected.svelte';
-  import { selectedCard } from '../hexmenu/Location';
+  import { selectedCard, type LocationResult } from '../hexmenu/Location';
   import MissionForm, { LANES, type LaneId } from '../missions/MissionForm.svelte';
-  import Marketing from '../shared/Marketing.svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import { formatExpiry } from '../shared/formatExpiry';
-  import TimeModal from '../shared/TimeModal.svelte';
+  import { shell } from '../shared/shell';
   import { getNow } from '../orchestrator/TimeSync';
   import { describeLocalTime } from '../orchestrator/SharedValidationRules';
   import { INTERACTION_MODE_LABELS, type InteractionMode } from '../hexmenu/domains';
-  import Onboarding from '../onboarding/Onboarding.svelte';
   import { ENTITY_OWNER_STEPS, ENTITY_VISITOR_STEPS } from '../onboarding/entitySteps';
-  import type { OnboardingStep } from '../onboarding/steps';
-  import { isSet, remember, type DeviceFlag } from '../orchestrator/deviceStore';
+  import { isSet } from '../orchestrator/deviceStore';
 
   $: interactionModeLabel = record?.kind === 'listing'
     ? INTERACTION_MODE_LABELS[record.content.interactionMode as InteractionMode]
     : '';
 
-  export let record: ListingRecord | MissionRecord | null = null;
+  /** The selected record, always the Store's current version of it. */
+  let record: ListingRecord | MissionRecord | null = null;
+  $: if ($selectedRecord) record = $selectedRecord;
 
   // Snapshot of the validated time, taken when a record is opened; it stays until the details are closed or another record is opened.
   let now: number | null = null;
@@ -93,28 +97,30 @@
     if (record) void getNow().then((secs) => (now = secs));
   }
 
-  /** The event time whose three-way view is open (a local time with offset), or null. */
-  let timeModalValue: string | null = null;
-  /** This client's own pubkey (from `$appStore.ownPubkey`) — compared against a listing's/mission's `author` to decide whether to show the owner-only actions below. */
-  export let ownPubkey: string | null = null;
+  /** This client's own pubkey — compared against a listing's/mission's `author` to decide whether to show the owner-only actions below. */
+  $: ownPubkey = $appStore.ownPubkey;
   /**
-   * A workflow is currently running (`$appStore.inFlight`, passed down by
-   * EntityLayer exactly like `ownPubkey` — this component still never
-   * touches the store itself). Orchestrator refuses a second workflow anyway,
-   * but refuses it *silently*; this is what keeps the person from getting
-   * that far: every owner action below is disabled while it's true.
+   * A workflow is currently running. Orchestrator refuses a second workflow
+   * anyway, but refuses it *silently*; this is what keeps the person from
+   * getting that far: every owner action below is disabled while it's true.
    */
-  export let busy = false;
-  /** The page runs in a browser, not in an app: Edit and Delete only say that they need the app (`appOnly`). */
-  export let inBrowser = false;
-
-  const dispatch = createEventDispatcher();
+  $: busy = $appStore.inFlight;
+  /** The page runs in a browser, not in an app: Edit and Delete only say that they need the app. */
+  const inBrowser = !shell();
 
   $: isOwner = !!record && !!ownPubkey && record.author === ownPubkey;
   /** One name for the button and the window it opens. */
   $: marketingLabel = isOwner ? 'Marketing' : 'Share';
 
-  let showMarketing = false;
+  function showMarketing() {
+    if (!record) return;
+    openMarketing({
+      domain: record.kind === 'mission' ? 'mission' : record.domain,
+      author: record.author,
+      dTag: record.dTag,
+      title: marketingLabel,
+    });
+  }
 
   // On touch devices, the tap that picks a Cesium entity (opening this
   // panel) can be followed a moment later by the browser's own
@@ -142,29 +148,28 @@
     };
   });
 
+  // What this panel has opened goes with it.
+  onDestroy(() => {
+    closeTime();
+    closeMarketing();
+    cancelLocationPick('entity');
+    closeTour(ENTITY_OWNER_STEPS);
+    closeTour(ENTITY_VISITOR_STEPS);
+  });
+
   // ─── First-time spotlight tour (Marketing / Share) ──────────────────────
   const ONBOARDING_DELAY_MS = 350;
-
-  let tourSteps: OnboardingStep[] | null = null;
-  let tourFlag: DeviceFlag | null = null;
 
   function startOnboardingIfFirstTime() {
     // `ownPubkey` still null = we can't tell whose post this is yet; showing
     // the wrong button's tour (and marking it seen) would be worse than
     // waiting for the next open. `locked` = the Marketing button is
     // disabled right now, don't spotlight a greyed-out button.
-    if (!record || !ownPubkey || locked || editing || showMarketing) return;
+    if (!record || !ownPubkey || locked || editing || $appStore.marketing) return;
     const flag = isOwner ? 'tourEntityOwner' : 'tourEntityVisitor';
     if (isSet(flag)) return;
-    tourFlag = flag;
-    tourSteps = isOwner ? ENTITY_OWNER_STEPS : ENTITY_VISITOR_STEPS;
-  }
-
-  function onTourClose(e: CustomEvent<{ completed: boolean }>) {
-    // completed=false: the button wasn't found (nothing was shown) — try
-    // again on the next open instead of burning the hint.
-    if (e.detail.completed && tourFlag) remember(tourFlag, true);
-    tourSteps = null;
+    // Closed without being seen to the end (the button wasn't found): the flag is not set, it comes again on the next open.
+    openTour({ steps: isOwner ? ENTITY_OWNER_STEPS : ENTITY_VISITOR_STEPS, align: 'left', flag });
   }
 
   // ─── Mission edit form — the only record kind with an edit capability ───
@@ -183,8 +188,8 @@
   $: shownCard = !record?.location
     ? null
     : selectedCard(record.kind === 'mission' ? record.location : { kind: 'point', ...record.location });
-  let locationPickerOpen = false;
-  let pickerGeometry: 'point' | 'area' = 'point';
+  /** The location dialog is open for this panel's edit form. */
+  $: locationPickerOpen = $appStore.locationPick?.asker === 'entity';
 
   function loadFormFrom(r: MissionRecord) {
     title = r.content.title;
@@ -203,11 +208,11 @@
   $: if (record?.kind === 'mission' && record.id !== hydratedId) {
     loadFormFrom(record);
     editing = false;
-    locationPickerOpen = false;
+    cancelLocationPick('entity');
     hydratedId = record.id;
   } else if (record?.kind !== 'mission' && hydratedId !== null) {
     editing = false;
-    locationPickerOpen = false;
+    cancelLocationPick('entity');
     hydratedId = null;
   }
 
@@ -270,22 +275,18 @@
   }
 
   function openPicker(mode: 'point' | 'area') {
-    pickerGeometry = mode;
-    locationPickerOpen = true;
+    pickLocation({ asker: 'entity', geometry: mode });
   }
 
-  function onLocationConfirm(e) {
-    const d = e.detail;
-    if (d.geometry === 'point') {
+  // The dialog's answer, once it has been given (a cancel hands over nothing).
+  $: if ($appStore.locationAnswer?.asker === 'entity') applyLocation(takeLocationAnswer('entity'));
+
+  function applyLocation(d: LocationResult | null) {
+    if (d?.geometry === 'point') {
       pickedLocation = { kind: 'point', latitude: d.point.latitude, longitude: d.point.longitude };
-    } else if (d.geometry === 'area') {
+    } else if (d?.geometry === 'area') {
       pickedLocation = { kind: 'area', ...d.area };
     }
-    locationPickerOpen = false;
-  }
-
-  function onLocationCancel() {
-    locationPickerOpen = false;
   }
 
   // "Change" only drops the choice and its marker: Pick Point and Pick Area
@@ -296,7 +297,7 @@
   }
 
   function startEdit() {
-    if (inBrowser) return void dispatch('appOnly');
+    if (inBrowser) return showAppOnly();
     if (locked || !record || record.kind !== 'mission') return;
     loadFormFrom(record);
     editing = true;
@@ -305,7 +306,7 @@
   function cancelEdit() {
     if (locked || !record || record.kind !== 'mission') return;
     clearPickerPreview();
-    locationPickerOpen = false;
+    cancelLocationPick('entity');
     loadFormFrom(record);
     editing = false;
   }
@@ -324,7 +325,7 @@
       if (saving && !sawBusy) finishSave(false);
     }, SAVE_START_GRACE_MS);
 
-    dispatch('submit', {
+    requestMission({
       dTag: record.dTag,
       title: title.trim(),
       description: description.trim(),
@@ -343,14 +344,14 @@
 
   function close() {
     clearPickerPreview();
-    locationPickerOpen = false;
-    dispatch('close');
+    cancelLocationPick('entity');
+    closeSelection();
   }
 
-  function requestDelete() {
-    if (inBrowser) return void dispatch('appOnly');
+  function deleteRecord() {
+    if (inBrowser) return showAppOnly();
     if (locked || !record) return;
-    dispatch('delete', record);
+    requestDelete(record.id, record.kind);
     close(); // optimistic — the record disappears from the map once the tombstone round-trips; no reason to keep showing it now
   }
 
@@ -417,14 +418,6 @@
         on:pick={(e) => openPicker(e.detail)}
         on:change={changeLocation}
       />
-
-      {#if locationPickerOpen}
-        <Location
-          geometry={pickerGeometry}
-          on:confirm={onLocationConfirm}
-          on:cancel={onLocationCancel}
-        />
-      {/if}
     {:else}
       <div class="scroll">
         <!-- ─── Read-only record view ─────────────────────────────────── -->
@@ -442,9 +435,10 @@
           <div class="group">
             {#if describeLocalTime(record.content?.date)}
               {@const when = describeLocalTime(record.content.date)}
+              {@const date = String(record.content.date)}
               <div class="field">
                 <span class="label">Date</span>
-                <button class="value time-button" type="button" on:click={() => (timeModalValue = String(record.content.date))}>
+                <button class="value time-button" type="button" on:click={() => openTime(date)}>
                   {when.date} {when.time} ({when.utc})
                 </button>
               </div>
@@ -504,36 +498,18 @@
             {#if record.kind === 'mission'}
               <button class="owner-btn edit" disabled={locked} on:click={startEdit}>Edit</button>
             {/if}
-            <button class="owner-btn marketing" data-onboarding="entity-marketing" disabled={locked} on:click={() => (showMarketing = true)}>{marketingLabel}</button>
-            <button class="owner-btn delete" disabled={locked} on:click={requestDelete}>Delete</button>
+            <button class="owner-btn marketing" data-onboarding="entity-marketing" disabled={locked} on:click={showMarketing}>{marketingLabel}</button>
+            <button class="owner-btn delete" disabled={locked} on:click={deleteRecord}>Delete</button>
           </div>
         {:else}
           <!-- Non-owner: same Marketing panel, just labelled "Share". -->
           <div class="owner-actions">
-            <button class="owner-btn marketing" data-onboarding="entity-share" on:click={() => (showMarketing = true)}>{marketingLabel}</button>
+            <button class="owner-btn marketing" data-onboarding="entity-share" on:click={showMarketing}>{marketingLabel}</button>
           </div>
         {/if}
       </div>
     {/if}
   </div>
-
-  {#if tourSteps}
-    <Onboarding steps={tourSteps} align="left" on:close={onTourClose} />
-  {/if}
-{/if}
-
-{#if timeModalValue}
-  <TimeModal value={timeModalValue} on:close={() => (timeModalValue = null)} />
-{/if}
-
-{#if showMarketing && record}
-  <Marketing
-    domain={record.kind === 'mission' ? 'mission' : record.domain}
-    author={record.author}
-    dTag={record.dTag}
-    title={marketingLabel}
-    on:close={() => (showMarketing = false)}
-  />
 {/if}
 
 <style>
@@ -551,7 +527,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    z-index: 40;
+    z-index: 20;
     background: rgba(0, 0, 0, 0.35);
   }
 
@@ -559,7 +535,7 @@
   .modal-panel {
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    z-index: 41;
+    z-index: 22;
   }
 
   /*

@@ -2,36 +2,21 @@
   import { onMount, onDestroy } from "svelte";
 
   import HexMenu from "./HexMenu.svelte";
-  import LiveDiag from './live/LiveDiag.svelte'; // DIAG
   import Cesium from "./Cesium.svelte";
   import OverlayLayer from "./OverlayLayer.svelte";
-  import EntityLayer from "./cesium/EntityLayer.svelte";
-  import LiveLayer from "./cesium/LiveLayer.svelte";
-  import { location } from "./cesium/api";
-  import { liveMap } from "./live/liveView";
   import Orchestrator from "./Orchestrator.svelte";
-  import { DOMAINS } from "./hexmenu/domains";
-  import type { DeepLink } from "./orchestrator/appStore";
-  import MissionTV from "./missions/MissionTV.svelte";
-  import About from "./shared/About.svelte";
-  import ModalHeader from "./shared/ModalHeader.svelte";
-  import ProgressBar from "./shared/ProgressBar.svelte";
-  import Onboarding from "./onboarding/Onboarding.svelte";
-  import type { TourView, TourMenu } from "./onboarding/steps";
   import FirstStart from "./onboarding/FirstStart.svelte";
   import { exportNsec, firstStartStep, getKeypair, restoreKey } from "./orchestrator/keyManager";
-  import { claimWindow, handLinkOver, takeHandedLink } from "./shared/windowLock";
+  import { claimWindow, handLinkOver, takeHandedLink, parseDeepLinkPath } from "./shared/windowLock";
   import { shell } from "./shared/shell";
   import { loadLiveSession } from "./live/liveSessionStore";
-  import { isSet, loadDeviceMemos, remember } from "./orchestrator/deviceStore";
+  import { isSet, loadDeviceMemos } from "./orchestrator/deviceStore";
+  import { appStore, isLive, offerLink, openAppTour, receiveLink, type DeepLink } from "./orchestrator/appStore";
 
-  import {
-    appStore,
-    type MissionLocation,
-    type MissionLanes
-  } from "./orchestrator/appStore";
-
-  let tooltip = null;
+  // App.svelte only starts the app: the splash, the question about the key
+  // (FirstStart), the window lock and the link in the address. Once ENTER is
+  // tapped, the workspace is the HexMenu, the globe, the OverlayLayer (every
+  // other thing on screen) and the Orchestrator; they talk through the Store.
 
   let showPicture = true;
 
@@ -45,25 +30,14 @@
     startOnboardingIfFirstRun();
   }
 
-  // First-run spotlight tour (onboarding/Onboarding.svelte). Same contract as
-  // About / MissionTV — App.svelte only knows whether it's open; the
-  // component owns its chrome and dispatches `close`. "Let's go" and
-  // "Skip" both close it, and both count as "seen": one remembered
-  // flag (deviceStore.ts).
+  // First-run spotlight tour (onboarding/Onboarding.svelte, shown by the
+  // OverlayLayer while `$appStore.appTour`). "Let's go" and "Skip" both close
+  // it, and both count as "seen": one remembered flag (deviceStore.ts).
   //
   // Also shown on a deep link (/move/abc123): the link waits and opens
   // when the tour is closed, so the tour never sits on top of the listing.
-  let onboardingOpen = false;
-  // What the tour wants HexMenu to show and keep lit; null outside the tour.
-  let tourMenu: (TourMenu & { lit: string[] }) | null = null;
-
-  function showTourView(e: CustomEvent<TourView>) {
-    const { menu, target } = e.detail;
-    tourMenu = menu ? { ...menu, lit: [target ?? []].flat() } : null;
-  }
-
   function startOnboardingIfFirstRun() {
-    if (!isSet('onboardingDone')) onboardingOpen = true;
+    if (!isSet('onboardingDone')) openAppTour();
   }
 
   // ─── First start in an app shell (Android, Windows): before the splash ───
@@ -91,23 +65,6 @@
     if (outcome === 'ok') firstStart = null;
   }
 
-  function closeOnboarding() {
-    onboardingOpen = false;
-    tourMenu = null;
-    remember('onboardingDone', true);
-  }
-
-  // Web deep link: the current URL, or the one a second window left for this one,
-  // /<domain>/<author-pubkey-hex>/<dTag>, e.g. /move/<64 hex>/listing-<uuid>
-  // or /mission/<64 hex>/mission-<uuid>. `domain` is a real Cloud Atlas
-  // domain (move, goods, food, skills, ...) or the fixed segment `mission`
-  // — never "listing" (that's an operating mode, not a domain). The link
-  // addresses the replaceable resource (author + d-tag), so it survives
-  // edits. There is no fallback: any path that doesn't match this exact
-  // shape leaves `deepLink` null. This is the only URL handling in the
-  // app — no router.
-  let deepLink: DeepLink | null = null;
-
   // ─── One window runs the app (shared/windowLock.ts) ─────────────────
   //
   // 'other': another window of this browser runs it; this one only says where to go.
@@ -117,17 +74,6 @@
   const OPEN_ELSEWHERE = 'Cloud Atlas OS is already open in another window. Please go back to it.';
   const NO_LINKS_ELSEWHERE = 'Cloud Atlas OS is already open in another window. You can’t open links while live.';
   const LINK_HANDED_OVER = 'The link will open in your other window. You can close this one and go back there.';
-  const NO_LINKS = 'You can’t open links while live.';
-  const NOT_A_LINK = 'That is not a Cloud Atlas OS link.';
-  const APP_ONLY = 'This works only in the Cloud Atlas OS app.';
-  const TOAST_MS = 6000;
-  // The newest release carries both files under these names.
-  const RELEASE = 'https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download';
-  const ANDROID_FILE = `${RELEASE}/CloudAtlasOS.apk`;
-  const WINDOWS_FILE = `${RELEASE}/CloudAtlasOS-Setup.exe`;
-
-  /** Live: from searching or offering until the ride is over. */
-  const isLive = (status: string | undefined) => status === 'searching' || status === 'confirming' || status === 'matched';
 
   // The app around the page learns who this is and when a LIVE ride runs (no update is taken then).
   $: if ($appStore.ownPubkey) shell()?.identify($appStore.ownPubkey);
@@ -145,154 +91,12 @@
     role = 'other';
   }
 
-  /** A link that waits until it is known whether a ride runs. */
-  let pendingLink: DeepLink | null = null;
-  /** A link a second window has left, waiting for Yes or No. */
-  let offeredLink: DeepLink | null = null;
-  /** The text of the "Get the full app" window; null while it is closed. */
-  let needApp: string | null = null;
-  let toast = '';
-  let toastTimer: ReturnType<typeof setTimeout> | undefined;
-
-  function showToast(text: string) {
-    clearTimeout(toastTimer);
-    toast = text;
-    toastTimer = setTimeout(() => (toast = ''), TOAST_MS);
-  }
-
-  // The one way a link gets opened.
-  // Not while the tour runs: it comes first, the link opens when it is closed.
-  $: if (pendingLink && $appStore.liveRestored && !onboardingOpen) {
-    if (isLive($appStore.live?.status)) showToast(NO_LINKS);
-    else deepLink = { ...pendingLink };
-    pendingLink = null;
-  }
-
+  // A link another window has left: asked about with Yes or No (Notices.svelte), unless a ride runs.
   function collectHandedLink() {
     const path = takeHandedLink();
     const link = path === null ? null : parseDeepLinkPath(path);
-    if (!link) return;
-    if (isLive($appStore.live?.status)) showToast(NO_LINKS);
-    else offeredLink = link;
+    if (link) offerLink(link);
   }
-
-  function openOfferedLink() {
-    pendingLink = offeredLink;
-    offeredLink = null;
-  }
-
-  // The question about a link is asked only when the app is open: key question done, splash left, tour closed.
-  // Until then the link waits.
-  $: appOpen = !firstStart && !showPicture && !onboardingOpen;
-
-  /** A link pasted into the app: the whole https link or the path; only the path counts. */
-  function openPastedLink(e: CustomEvent<string>) {
-    const link = parseDeepLinkPath(e.detail.trim().replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0]);
-    if (!link) {
-      showToast(NOT_A_LINK);
-      return;
-    }
-    aboutOpen = false;
-    pendingLink = link;
-  }
-
-  const shortLink = (link: DeepLink) => `…/${link.domain}/${link.author.slice(0, 4)}…${link.author.slice(-4)}/…`;
-
-  function parseDeepLinkPath(pathname: string): DeepLink | null {
-    const parts = pathname.split('/').filter(Boolean);
-    if (parts.length !== 3) return null;
-    const [domain, author, dTag] = parts;
-    if (domain !== 'mission' && !DOMAINS.some((d) => d.id === domain)) return null;
-    if (!/^[0-9a-f]{64}$/.test(author)) return null;
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(dTag)) return null;
-    return { domain, author, dTag };
-  }
-
-  // Owner-initiated deletion (cesium/EntityDetails.svelte's or missions/
-  // SwarmGovernance.svelte's Delete button) bubbles up through EntityLayer
-  // as a plain `delete` event carrying the full record — exactly like
-  // HexMenu's submit events — captured here as reactive state and passed
-  // straight down to Orchestrator, never forwarded as a direct call.
-  // `kind` picks which of the two (otherwise identical) tombstone flows
-  // applies; it's already on the record, no extra lookup needed.
-  let deleteRequest: { id: string; kind: 'listing' | 'mission' } | null = null;
-
-  function handleDeleteRequest(e) {
-    deleteRequest = { id: e.detail.id, kind: e.detail.kind };
-  }
-
-  // A newly created or edited mission (missions/SwarmGovernance.svelte's
-  // Submit/Save) reaches here from two different places — HexMenu's own
-  // "new mission" modal (missionSubmit) and EntityLayer's "existing
-  // mission" card (also missionSubmit, forwarded the same way) — both
-  // just set the same reactive state and pass it down, same pattern as
-  // everything else in this file.
-  let missionSubmit: {
-    dTag?: string;
-    title: string;
-    description: string;
-    location: MissionLocation;
-    lanes: MissionLanes;
-  } | null = null;
-
-  function handleMissionSubmit(e) {
-    missionSubmit = e.detail;
-  }
-
-  // Orchestrator is mounted persistently (it owns a standing relay
-  // connection, the tombstone watcher and any in-progress LIVE session —
-  // none of that should restart on every submit). New work reaches it
-  // purely as a prop: HexMenu's submit events only bubble to their direct
-  // parent (this component), so they're captured here as plain reactive
-  // state and passed straight down — no event forwarding, no bind:this,
-  // no controller layer.
-  let submit: { payload: { tags: string[][]; content: string }; action: "offer" | "search" } | null = null;
-
-  // The menu locks with the tap itself, before anything is awaited; the
-  // Orchestrator releases it once the submit is dealt with.
-  function lockMenu() {
-    appStore.update((s) => ({ ...s, submitting: true }));
-  }
-
-  function handleOfferSubmit(e) {
-    lockMenu();
-    submit = { payload: e.detail, action: "offer" };
-  }
-
-  function handleSearchSubmit(e) {
-    lockMenu();
-    submit = { payload: e.detail, action: "search" };
-  }
-
-  function handleHexMenuInteraction() {
-    appStore.update((s) => ({ ...s, lastError: null }));
-  }
-
-  // A key pasted into the profile panel (cesium/EntityLayer.svelte hosts the
-  // panel and re-dispatches its `importKey`). Same pattern as `deleteRequest`:
-  // captured here as plain reactive state, passed straight down to
-  // Orchestrator, which owns the key store and reports the outcome back
-  // through the Store (`reloadRequired` / `keyImportError`).
-  let importKeyRequest: { input: string } | null = null;
-
-  function handleImportKey(e) {
-    importKeyRequest = { input: e.detail.input };
-  }
-
-  // MissionTV: App.svelte only knows whether it's open. The component owns
-  // its own chrome (.panel + CloseButton) and dispatches `close` — same
-  // contract as the mission components HexMenu mounts (Omnipedia etc.).
-  let missionTVOpen = false;
-  let entityLayer: EntityLayer | undefined;
-
-  // LIVE on the map: HexMenu says what is chosen, liveMap() what is shown, LiveLayer draws it.
-  let liveMenu: { active: boolean; route: Parameters<typeof liveMap>[1] } = { active: false, route: null };
-  $: liveActive = liveMenu.active || !!$appStore.live;
-  $: liveOnMap = liveMap($appStore.live, liveMenu.route, $appStore.liveNow);
-
-  // About: same contract as MissionTV — App.svelte only knows whether it's
-  // open; the component owns its chrome and dispatches `close`.
-  let aboutOpen = false;
 
   onMount(async () => {
     const link = parseDeepLinkPath(window.location.pathname);
@@ -306,7 +110,7 @@
     role = 'main';
     // A link left before this page was (re)loaded, then the one in the URL.
     collectHandedLink();
-    pendingLink = link;
+    if (link) receiveLink(link);
     window.addEventListener('storage', collectHandedLink);
     document.addEventListener('visibilitychange', collectHandedLink);
   });
@@ -314,7 +118,6 @@
   onDestroy(() => {
     window.removeEventListener('storage', collectHandedLink);
     document.removeEventListener('visibilitychange', collectHandedLink);
-    clearTimeout(toastTimer);
   });
 </script>
 
@@ -330,6 +133,7 @@
     on:reset={() => (firstStartError = null)}
   />
 {/if}
+
 {#if showPicture}
   <div class="picture-container" class:waiting={role === 'other'} on:click={enterApp}>
     <video
@@ -362,137 +166,21 @@
   <div class="workspace">
 
     <div class="background-layer">
-      <HexMenu
-        tour={tourMenu}
-        inBrowser={!shell()}
-        on:needApp={(e) => (needApp = e.detail)}
-        locked={$appStore.submitting || $appStore.inFlight || !!$appStore.live || !!$appStore.liveStart}
-        liveOpen={!!$appStore.live}
-        repick={$appStore.repick}
-        on:repicked={() => appStore.update((s) => ({ ...s, repick: false }))}
-        rideDone={$appStore.live?.endReason === 'self_done' || $appStore.live?.endReason === 'partner_done'}
-        on:tooltip={(e) => (tooltip = e.detail)}
-        on:offerSubmit={handleOfferSubmit}
-        on:searchSubmit={handleSearchSubmit}
-        on:interaction={handleHexMenuInteraction}
-        on:missionSubmit={handleMissionSubmit}
-        on:live={(e) => (liveMenu = e.detail)}
-      />
+      <HexMenu />
     </div>
 
-    <!-- The globe sits between the hex background and the menu hexagons. The loading bar is centred on it. -->
+    <!-- The globe sits between the hex background and the menu hexagons. -->
     <div class="cesium-layer">
       <Cesium />
-      <ProgressBar />
     </div>
 
-    <div class="panel-layer">
-      <LiveLayer
-        route={liveOnMap.route}
-        partner={liveOnMap.partner}
-        northUp={liveActive}
-      />
+    <OverlayLayer />
 
-      <EntityLayer
-        bind:this={entityLayer}
-        {deepLink}
-        inBrowser={!shell()}
-        on:appOnly={() => showToast(APP_ONLY)}
-        on:delete={handleDeleteRequest}
-        on:missionSubmit={handleMissionSubmit}
-        on:importKey={handleImportKey}
-        loadNsec={exportNsec}
-      />
-
-      <OverlayLayer {tooltip} />
-    </div>
-
-    <Orchestrator
-      {submit}
-      {deleteRequest}
-      {missionSubmit}
-      {importKeyRequest}
-      openDeepLink={deepLink}
-    />
-
-    <!-- Hidden while a window is open on a phone or in portrait — see the rule in <style>. -->
-    <button class="corner-btn mission-tv-btn" data-onboarding="missiontv" on:click={() => (missionTVOpen = true)} title="MissionTV">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="2" y="7" width="20" height="15" rx="2" ry="2"/>
-        <polyline points="17 2 12 7 7 2"/>
-      </svg>
-    </button>
-
-    {#if missionTVOpen}
-      <MissionTV on:close={() => (missionTVOpen = false)} />
-    {/if}
-
-    <button class="corner-btn about-btn" on:click={() => (aboutOpen = true)} title="About">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="10"/>
-        <line x1="12" y1="16" x2="12" y2="12"/>
-        <line x1="12" y1="8" x2="12.01" y2="8"/>
-      </svg>
-    </button>
-
-    {#if aboutOpen}
-      <About on:close={() => (aboutOpen = false)} on:openLink={openPastedLink} />
-    {/if}
-
-    {#if $appStore.liveRestored}
-      <button class="corner-btn locate-btn" on:click={() => entityLayer?.locateMe()} title="My location" aria-label="My location">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="3"/>
-          <circle cx="12" cy="12" r="8"/>
-          <line x1="12" y1="2" x2="12" y2="4"/>
-          <line x1="12" y1="20" x2="12" y2="22"/>
-          <line x1="2" y1="12" x2="4" y2="12"/>
-          <line x1="20" y1="12" x2="22" y2="12"/>
-        </svg>
-      </button>
-    {/if}
-
-    {#if onboardingOpen}
-      <Onboarding on:close={closeOnboarding} on:view={showTourView} />
-    {/if}
+    <Orchestrator />
 
   </div>
 {/if}
 </div>
-
-{#if offeredLink && appOpen}
-  <div class="link-backdrop">
-    <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Open link">
-      <p>Open <b>{shortLink(offeredLink)}</b> here? Unsaved changes will be lost.</p>
-      <div class="link-actions">
-        <button on:click={() => (offeredLink = null)}>No</button>
-        <button class="yes" on:click={openOfferedLink}>Yes</button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-{#if needApp}
-  <div class="link-backdrop">
-    <div class="link-dialog app-dialog glass-window" role="dialog" aria-modal="true" aria-label="Get the full app">
-      <ModalHeader title="Get the full app" onClose={() => (needApp = null)} />
-      <div class="app-body">
-        <p>{needApp}</p>
-        <div class="link-actions">
-          <a href={ANDROID_FILE}>Android</a>
-          <a href={WINDOWS_FILE}>Windows</a>
-        </div>
-      </div>
-    </div>
-  </div>
-{/if}
-
-{#if toast}
-  <button class="toast" aria-live="polite" on:click={() => (toast = '')}>{toast}</button>
-{/if}
-
-<!-- DIAG -->
-<LiveDiag />
 
 <style>
   :global(html),
@@ -516,8 +204,9 @@
     overflow: hidden; /* the globe layer is wider (or taller) than the screen */
 
     /* Distance of every corner button (MissionTV top right, About bottom
-       left, My location bottom right) from the screen edge. The
-       top/bottom edges add their safe-area inset on top of it. */
+       left, My location bottom right; see CornerButtons.svelte) from the
+       screen edge. The top/bottom edges add their safe-area inset on top
+       of it. */
     --edge-gap: 10px;
   }
 
@@ -531,31 +220,11 @@
     height: 100%;
   }
 
-  /* The half the menu does not take: the right half in landscape, the bottom half in portrait. */
-  .panel-layer {
-    position: absolute;
-    z-index: 20;
-    top: 0;
-    right: 0;
-    width: 50%;
-    height: 100%;
-  }
-
-  @media (orientation: portrait) {
-    .panel-layer {
-      top: auto;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      width: 100%;
-      height: 50%;
-    }
-  }
-
   /* The globe is centered in this box, and the box is a third
      larger than the screen and starts at its edge, so the centre of the globe sits two thirds across (two thirds down
      in portrait). z-index 5: above the hex background (HexGrid 2), below the menu hexagons (.hexmenu 10). Isolated, so
-     Cesium's own z-indexes cannot leak out. */
+     Cesium's own z-indexes cannot leak out. What the Overlay Layer puts on the globe's middle (the loading bar, the
+     tooltip, the notice of the location dialog) uses the same two thirds. */
   .cesium-layer {
     position: absolute;
     top: 0;
@@ -571,158 +240,6 @@
       width: 100%;
       height: 133.3333%;
     }
-  }
-
-  /* The layer only holds the panels and the tooltip. Its own box must not catch clicks meant for the globe underneath;
-     everything inside it still does (the tooltip layer ignores them on its own). */
-  .panel-layer {
-    pointer-events: none;
-  }
-
-  .panel-layer > :global(*:not(.overlay-layer)) {
-    pointer-events: auto;
-  }
-
-  /* The second window: nothing but where to go. */
-  .link-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 1100;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 1em;
-    background: rgba(0, 0, 0, 0.65);
-  }
-
-  .link-dialog {
-    width: min(24em, 100%);
-    padding: 1.4em;
-    color: #fff;
-    text-align: center;
-    font: 1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  }
-
-  .link-dialog b {
-    overflow-wrap: anywhere;
-  }
-
-  .link-actions {
-    display: flex;
-    gap: 0.7em;
-  }
-
-  .link-actions button {
-    flex: 1;
-    padding: 0.55em 1em;
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    background: transparent;
-    color: #fff;
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .link-actions a {
-    flex: 1;
-    padding: 0.55em 1em;
-    border-radius: 999px;
-    background: linear-gradient(90deg, #335bf4, #2ae9c9);
-    color: #0b0b0d;
-    font-weight: 600;
-    text-align: center;
-    text-decoration: none;
-  }
-
-  /* The header bar sits flush with the edge of the window. */
-  .app-dialog {
-    padding: 0;
-    overflow: hidden;
-  }
-
-  .app-body {
-    padding: 1.4em;
-  }
-
-  .link-actions button.yes {
-    border: none;
-    background: linear-gradient(90deg, #335bf4, #2ae9c9);
-    color: #0b0b0d;
-  }
-
-  .toast {
-    position: fixed;
-    left: 50%;
-    bottom: 5.5em;
-    transform: translateX(-50%);
-    z-index: 1100;
-    width: max-content;
-    max-width: calc(100vw - 2em);
-    padding: 0.7em 1.2em;
-    border-radius: 999px;
-    border: var(--glass-border);
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    color: #fff;
-    font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    cursor: pointer;
-  }
-
-  /* Round-cornered glass buttons (MissionTV, About, My location)
-     — look only, position comes from the per-button rules below */
-  .corner-btn {
-    position: absolute;
-    z-index: 1000;
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.1);
-    border: 1px solid rgba(255, 255, 255, 0.3);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
-    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    color: white;
-    padding: 0;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: all 0.2s;
-  }
-
-  .corner-btn:hover {
-    background: rgba(255, 255, 255, 0.2);
-    transform: translateY(-2px);
-    box-shadow: 0 6px 12px rgba(0, 0, 0, 0.2);
-  }
-
-  /* MissionTV button (top right) */
-  .mission-tv-btn {
-    z-index: 25; /* behind the LIVE panel (30), above the panel layer (20) */
-    top: calc(var(--edge-gap) + env(safe-area-inset-top, 0px));
-    right: var(--edge-gap);
-  }
-
-  /* On a phone, or in portrait, a window reaches this corner, so the button
-     would peek out behind it: it goes away while any window is open. */
-  @media (max-width: 700px), (orientation: portrait) {
-    :global(body:has(.modal-panel)) .mission-tv-btn {
-      display: none;
-    }
-  }
-
-  /* About button (bottom left) */
-  .about-btn {
-    bottom: calc(var(--edge-gap) + env(safe-area-inset-bottom, 0px));
-    left: var(--edge-gap);
-  }
-
-  /* My location button (bottom right) */
-  .locate-btn {
-    bottom: calc(var(--edge-gap) + env(safe-area-inset-bottom, 0px));
-    right: var(--edge-gap);
   }
 
   /* ---------------------------------------------------------------------- */

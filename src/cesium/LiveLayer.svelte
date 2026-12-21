@@ -2,26 +2,22 @@
   // cesium/LiveLayer.svelte
   //
   // What LIVE puts on the globe: the route with PICKUP and DROP, the rings of the other
-  // side, the camera on the route and the north-up lock. It only draws what it
-  // is given (liveMap() in live/liveView.ts) and knows nothing about the Store,
-  // the menu or the two sides of a ride. The own location rings are not its job.
+  // side, the camera on the route and the north-up lock. It draws what
+  // liveMap() (live/liveView.ts) makes of the ride and of what the menu has
+  // chosen (both in the Store) and knows nothing about the two sides of a
+  // ride. The own location rings are not its job.
 
   import { onMount, onDestroy } from 'svelte';
   import { camera, locationRings, ready, route as routeApi } from './api';
-  import type { LocationRings, LocationRingsOptions, RoutePreview } from './api';
+  import type { LocationRings, RoutePreview } from './api';
+  import { appStore } from '../orchestrator/appStore';
+  import { liveMap } from '../live/liveView';
 
-  type Point = { latitude: number; longitude: number };
-
-  export let route: {
-    key: string;
-    from: Point;
-    to: Point | null;
-    circle: { longitude: number; latitude: number; radius: number } | null;
-    draft: boolean;
-  } | null = null;
-  export let partner: LocationRingsOptions | null = null;
+  $: onMap = liveMap($appStore.live, $appStore.liveMenu.route, $appStore.liveNow);
+  $: route = onMap.route;
+  $: partner = onMap.partner;
   /** North stays up, no turning or tilting. */
-  export let northUp = false;
+  $: northUp = $appStore.liveMenu.active || !!$appStore.live;
 
   /** The other side's rings, told apart from one's own at a glance. */
   const PARTNER_COLOR = '#22C55E';

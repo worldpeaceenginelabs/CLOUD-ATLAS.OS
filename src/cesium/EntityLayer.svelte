@@ -5,10 +5,10 @@
   // never talks to Cesium — it only writes the Store. This component is
   // the other end of that boundary: it reads the same Store, keeps Cesium
   // entities in sync with whatever has a location in it, and turns a
-  // click on one of them into a Store lookup + details popup.
+  // click on one of them into a Store write (the selected record).
   //
   //   Cesium entity click → cesium/api.ts (pick.entity) → entity id
-  //     → Store lookup → EntityDetails.svelte
+  //     → selectKnownRecord() → EntityDetails.svelte (shown by OverlayLayer)
   //
   // EntityDetails.svelte is the single, universal viewer for every record
   // kind (Listing/Mission) — including Mission's owner-only Edit,
@@ -16,123 +16,67 @@
   // Mission is a different flow entirely (missions/SwarmGovernance.svelte,
   // Mission 2 in the HexMenu flow) and never runs through this component.
   //
-  // It knows only Cesium concepts (entities, picking, coordinates) plus
-  // the shape of a Store record — never LIVE/LISTING/Mission business
-  // logic, and it never calls into Orchestrator.svelte directly. The two
-  // exceptions are strictly one-directional pass-throughs: EntityDetails'
-  // owner-only Delete button dispatches a `delete` event, and its Mission
-  // Edit/Save dispatches `submit` — both simply re-dispatched upward for
-  // this component's own parent to turn into Orchestrator's
-  // `deleteRequest`/`missionSubmit` props. This component never calls
-  // Orchestrator or Nostr itself.
+  // It draws no windows: the details and the profile panel are components
+  // of the OverlayLayer that read the selection from the Store. It knows only
+  // Cesium concepts (entities, picking, coordinates) plus the shape of a
+  // Store record — never LIVE/LISTING/Mission business logic, and it never
+  // calls into Orchestrator.svelte or Nostr.
   //
   // The device's own location rings are drawn here, from the start of the app on;
-  // they follow the GPS.
+  // they follow the GPS. A click on the rings is not a record: it opens the
+  // profile panel (openProfile).
   //
-  // A click on the rings is not a record: it opens the
-  // profile panel (profile/ProfilePanel.svelte), which this component hosts
-  // next to EntityDetails. It is fed from the Store (own records, key import
-  // state) and only re-dispatches `importKey` upward — App.svelte turns that
-  // into Orchestrator's `importKeyRequest` prop, like `delete`/`missionSubmit`.
-  //
-  // `deepLink` (set by App.svelte from the current URL) reuses this exact
-  // same "look the record up in the Store and select it" mechanism — see
-  // selectRecordById below — rather than a second, parallel selection
-  // path, across listings *and* missions alike.
+  // `$appStore.deepLink` reuses this exact same "look the record up in the
+  // Store and select it" mechanism rather than a second, parallel selection
+  // path, across listings *and* missions alike. A request to show a record
+  // (`$appStore.openRequest`: a list row, a profile row, something just
+  // published) is acted on once: select it, or show it with a marker of its
+  // own, and fly to it.
   //
   // Mount once, alongside <Cesium /> (after it, so the viewer exists by
   // the time this tries to place entities — though placement/picking both
   // retry quietly either way if the viewer isn't ready yet):
   //
   //   <Cesium />
-  //   <EntityLayer {deepLink} on:delete={handleDeleteRequest} on:missionSubmit={handleMissionSubmit} />
+  //   <EntityLayer />
   // -----------------------------------------------------------------------
 
   import * as Cesium from 'cesium';
-  import { onMount, onDestroy, createEventDispatcher } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { camera, entity, pick, location, locationRings } from './api';
   import type { EntityOptions, LocationRings } from './api';
-  import { appStore, type AppState, type ListingRecord, type MissionRecord, type DeepLink } from '../orchestrator/appStore';
-  import EntityDetails from './EntityDetails.svelte';
-  import ProfilePanel from '../profile/ProfilePanel.svelte';
+  import {
+    appStore, selectRecord, selectKnownRecord, showTemporary, clearTemporary, openProfile,
+    type AppState, type ListingRecord, type MissionRecord, type DeepLink,
+  } from '../orchestrator/appStore';
   import { waitForGlobeLoaded } from './viewer';
-
-  /** Set by App.svelte from the current URL (see its own header comment) — the resource (author + d-tag) this deep link should open, once it's known locally. */
-  export let deepLink: DeepLink | null = null;
-
-  /** The page runs in a browser, not in an app: handed to EntityDetails, whose Edit and Delete then only say that they need the app. */
-  export let inBrowser = false;
-
-  /** Hands the secret key (`nsec…`) to the profile panel on click — supplied by App.svelte, this component never touches the key store. */
-  export let loadNsec: () => Promise<string>;
-
-  const dispatch = createEventDispatcher();
 
   /** What is drawn as a pin here. A LIVE ride is drawn by LiveLayer.svelte. */
   type EntityRecord = ListingRecord | MissionRecord;
 
-  /** The profile panel (own identity, listings, missions, key backup) — opened by a click on the device's own location rings. */
-  let profileOpen = false;
-
-  $: ownListings = Object.values($appStore.listings)
-    .filter((l) => l.author === $appStore.ownPubkey)
-    .sort((a, b) => b.createdAt - a.createdAt);
-
-  $: ownMissions = Object.values($appStore.missions)
-    .filter((m) => m.author === $appStore.ownPubkey)
-    .sort((a, b) => b.createdAt - a.createdAt);
-
-  /** A profile row: same path as clicking the record's pin. The profile stays open, the details panel opens above it. */
-  function openFromProfile(recordId: string) {
-    if (!selectRecordById(recordId)) return;
-
-    // `selectedRecord` is reactive and not updated yet — read the Store directly.
-    const state = appStore.get();
-    const record = state.listings[recordId] ?? state.missions[recordId];
-    if (record) flyToRecord(record);
-  }
-
   const activeMarkers = new Map<string, string>(); // record id -> the location its Cesium entity was drawn from
-  /**
-   * Only the *id* is kept — the record itself is looked up in the Store on
-   * every change (see selectedRecord below). Holding the record object would
-   * freeze it at click time: an edited mission's new version arrives as a
-   * new object in the Store, and the open panel would keep showing the old one.
-   */
-  let selectedId: string | null = null;
 
-  /**
-   * A record opened on request (a clicked list row, a deep link to someone
-   * else's listing) that is NOT part of the drawn set: it gets a marker of
-   * its own, and both go away together when its panel closes or the list
-   * that asked for it is closed. Shown as given — it is a snapshot.
-   */
-  let temporaryRecord: ListingRecord | MissionRecord | null = null;
-  let temporaryMarkerId: string | null = null;
+  /** The record of the marker that lives as long as its panel (`$appStore.temporaryRecord`), and the id of that marker. */
+  let temporaryMarker: { record: EntityRecord | null; id: string | null } = { record: null, id: null };
   /** The newest OpenRequest already acted on — a request stays in the Store, it must only act once. */
   let handledNonce = 0;
 
-  // ORDER MATTERS — keep these two reactive statements ABOVE
-  // `$: selectedRecord` below. Both only change `selectedId` /
-  // `temporaryRecord` from inside a function (handleOpenRequest,
-  // selectRecordById); Svelte cannot see that, so it does not re-sort
-  // the statements, and `selectedRecord` would be computed from the
-  // state BEFORE the request — the panel would then only appear on the
-  // next unrelated Store update (a click that "does nothing", a panel
-  // that pops up later for an entry clicked earlier).
   $: handleOpenRequest($appStore.openRequest);
+
+  // The marker of a temporary record follows the Store: drawn when one is shown, removed when it goes.
+  $: if (globeReady) syncTemporaryMarker($appStore.temporaryRecord);
 
   // Deep-link resolution: keeps checking every time the Store changes
   // (a fresh discovery result, a fetch Orchestrator triggered for this
-  // exact resource via its own `openDeepLink` prop, ...) until the target
+  // exact resource through `$appStore.deepLink`, ...) until the target
   // record shows up, then stops — `resolvedLink` also stops it from
   // reopening itself if the person closes the panel afterward.
   let resolvedLink: DeepLink | null = null;
 
-  $: if (deepLink && deepLink !== resolvedLink && $appStore) {
+  $: if ($appStore.deepLink && $appStore.deepLink !== resolvedLink) {
     const state = appStore.get();
 
-    const link = deepLink;
+    const link = $appStore.deepLink;
     const id = `${link.author}:${link.dTag}`;
 
     // The domain segment must agree with the record: `mission` only
@@ -145,41 +89,44 @@
           : undefined;
 
     if (match) {
-      selectRecordById(match.id);
+      selectRecord(match.id);
       resolvedLink = link;
     }
   }
 
-  /** Only what EntityDetails can show: a listing or a mission — always the Store's current version of the selected id (null once it's gone, e.g. deleted or expired). */
-  let selectedRecord: ListingRecord | MissionRecord | null = null;
-  $: selectedRecord = selectedId
-    ? ($appStore.listings[selectedId] ?? $appStore.missions[selectedId] ?? null)
-    : temporaryRecord;
   let globeReady = false;
 
-
-  /** The one place a record gets selected, regardless of why — an entity click or a resolved deep link both funnel through this, across every record kind. */
-  function selectRecordById(recordId: string): boolean {
-    const state = appStore.get();
-    const match = state.listings[recordId] ?? state.missions[recordId] ?? null;
-
-    closeTemporary();
-    selectedId = match ? recordId : null;
-    return !!match;
-  }
-
-  function closeTemporary() {
-    if (temporaryMarkerId) {
+  function removeTemporaryMarker() {
+    if (temporaryMarker.id) {
       try {
-        entity.remove(temporaryMarkerId);
+        entity.remove(temporaryMarker.id);
       } catch {
         // Cesium viewer already gone.
       }
-
-      temporaryMarkerId = null;
     }
 
-    temporaryRecord = null;
+    temporaryMarker = { record: null, id: null };
+  }
+
+  /** Does something only when the temporary record is another one than the marker was made for: the Store emits on every change. */
+  function syncTemporaryMarker(record: EntityRecord | null) {
+    if (record === temporaryMarker.record) return;
+
+    removeTemporaryMarker();
+
+    if (!record || !hasRenderableLocation(record)) {
+      temporaryMarker = { record, id: null };
+      return;
+    }
+
+    const id = `temp:${record.id}`;
+
+    try {
+      entity.add(id, entityOptionsFor(record));
+      temporaryMarker = { record, id };
+    } catch {
+      temporaryMarker = { record, id: null };
+    }
   }
 
   /** Brings the camera to a record: an area mission to its bounds, everything else to its point. A record without a place stays where the camera is. */
@@ -208,13 +155,13 @@
   }
 
   /**
-   * Acts on the Orchestrator's request to show a record (see OpenRequest
-   * in appStore.ts). A request that is gone (null) means the list that made
-   * it was closed: its temporary record and marker go with it.
+   * Acts on a request to show a record (see OpenRequest in appStore.ts).
+   * A request that is gone (null) means the list that made it was closed:
+   * its temporary record and marker go with it.
    */
   function handleOpenRequest(request: AppState['openRequest']) {
     if (!request) {
-      closeTemporary();
+      clearTemporary();
       return;
     }
 
@@ -222,23 +169,8 @@
 
     handledNonce = request.nonce;
 
-    closeTemporary();
-
-    if (request.temporary) {
-      selectedId = null;
-      temporaryRecord = request.record;
-
-      if (hasRenderableLocation(request.record)) {
-        try {
-          temporaryMarkerId = `temp:${request.record.id}`;
-          entity.add(temporaryMarkerId, entityOptionsFor(request.record));
-        } catch {
-          temporaryMarkerId = null;
-        }
-      }
-    } else {
-      selectedId = request.record.id;
-    }
+    if (request.temporary) showTemporary(request.record);
+    else selectRecord(request.record.id);
 
     if (request.fly) flyToRecord(request.record);
   }
@@ -361,11 +293,11 @@
           recordId === `${OWN_RINGS_ID}_outer` ||
           recordId === `${OWN_RINGS_ID}_inner`
         ) {
-          profileOpen = true;
+          openProfile();
           return;
         }
 
-        selectRecordById(recordId);
+        selectKnownRecord(recordId);
       });
     } catch {
       // Cesium viewer not mounted yet — try again shortly.
@@ -387,27 +319,12 @@
   // Without a new fix the rings stay where they were.
   $: if (globeReady && $devicePosition.fix) showOwnRings($devicePosition.fix);
 
-  const flyToPosition = (longitude: number, latitude: number, height = 10000000) =>
-    camera.flyTo({ longitude, latitude, height }, { duration: 1.5 });
-
   // Once, with the first position. Not before the start has looked for a stored
   // LIVE session: after a restart in the middle of a ride the camera belongs to the route.
   $: if (globeReady && !startFlightDone && $appStore.liveRestored && $devicePosition.fix) {
     startFlightDone = true;
-    if (!$appStore.live) void flyToPosition($devicePosition.fix.lon, $devicePosition.fix.lat);
-  }
-
-  /** The "My location" button zooms in to this height (a district), but never out. */
-  const LOCATE_HEIGHT_M = 3000;
-
-  /** The "My location" button: flies to the own position and comes down to that height if the camera is higher. */
-  export async function locateMe() {
-    try {
-      devicePosition.retry();
-      const { lat, lon } = await devicePosition.waitForFix();
-      await flyToPosition(lon, lat, Math.min(LOCATE_HEIGHT_M, camera.getState().height));
-    } catch (error) {
-      console.warn('[EntityLayer] User location unavailable:', error);
+    if (!$appStore.live) {
+      void camera.flyTo({ longitude: $devicePosition.fix.lon, latitude: $devicePosition.fix.lat, height: 10000000 }, { duration: 1.5 });
     }
   }
 
@@ -430,7 +347,7 @@
 
     activeMarkers.clear();
 
-    closeTemporary();
+    removeTemporaryMarker();
     releasePosition?.();
     // The viewer may be gone already, and the rings with it.
     try {
@@ -440,42 +357,3 @@
     }
   });
 </script>
-
-{#if profileOpen}
-  <ProfilePanel
-    ownPubkey={$appStore.ownPubkey}
-    listings={ownListings}
-    missions={ownMissions}
-    reloadRequired={$appStore.reloadRequired}
-    importError={$appStore.keyImportError}
-    {loadNsec}
-    {inBrowser}
-    on:open={(e) => openFromProfile(e.detail.id)}
-    on:importKey={(e) => dispatch('importKey', e.detail)}
-    on:reload={() => window.location.reload()}
-    on:close={() => (profileOpen = false)}
-  />
-{/if}
-
-{#if selectedRecord}
-<EntityDetails
-record={selectedRecord}
-ownPubkey={$appStore.ownPubkey}
-busy={$appStore.inFlight}
-{inBrowser}
-on:appOnly={() => dispatch('appOnly')}
-on:close={() => {
-selectedId = null;
-closeTemporary();
-}}
-on:delete={(e) => {
-dispatch('delete', e.detail);
-selectedId = null;
-closeTemporary();
-}}
-on:submit={(e) => dispatch('missionSubmit', e.detail)}
-/>
-{/if}
-
-<style>
-</style>

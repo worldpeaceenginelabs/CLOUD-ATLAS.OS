@@ -1,21 +1,35 @@
 /**
  * appStore.ts — The app's one Store instance (store.ts's generic
- * `createStore`) plus the shape it holds.
+ * `createStore`), the shape it holds, and the named functions that write
+ * the parts of it that belong to the screen.
  *
- * This is the RAM projection described throughout orchestrator-prompt.md:
- * Orchestrator.svelte is the only writer; the Cesium rendering layer (and
- * any future non-spatial listing UI) is a reader only. Kept in its own
- * file, rather than instantiated inside Orchestrator.svelte's component
- * script, so any consumer can import the same singleton without needing
- * a reference to the Orchestrator component instance — store.ts itself
- * stays framework/app-agnostic; this file is the one place that decides
+ * Two kinds of state live here:
+ *   - The RAM projection described throughout orchestrator-prompt.md
+ *     (records, the LIVE session, workflow status). The Orchestrator is the
+ *     only writer of it; everything else only reads.
+ *   - What the screen shows: hints, windows, tours, the selected record and
+ *     the requests that windows and menu send to the Orchestrator. Every
+ *     write to this part goes through one of the named functions at the
+ *     bottom of this file, so "who opens this window?" is answered by
+ *     searching for its function name.
+ *
+ * Kept in its own file, rather than instantiated inside Orchestrator.svelte's
+ * component script, so any consumer can import the same singleton without
+ * needing a reference to the Orchestrator component instance — store.ts
+ * itself stays framework/app-agnostic; this file is the one place that decides
  * what `T` is for this app (exactly what store.ts's own docstring asks
  * the "higher-level orchestration code" to do).
  */
 
+import { derived } from 'svelte/store';
+import { parseDeepLinkPath } from '../shared/windowLock';
 import { createStore, type Store } from '../store';
-import type { InteractionMode, VehicleDetails } from '../hexmenu/domains';
-import type { DeviceMemos } from './deviceStore';
+import type { InteractionMode, ModelConfig, VehicleDetails } from '../hexmenu/domains';
+import type { LocationResult } from '../hexmenu/Location';
+import type { LiveButton } from '../live/liveRuntime';
+import type { MenuRoute } from '../live/liveView';
+import type { OnboardingStep, TourMenu, TourView } from '../onboarding/steps';
+import type { DeviceFlag, DeviceMemos } from './deviceStore';
 
 /** A single LIVE match/claim record, as far as the rest of the app needs to see it. */
 export interface LiveRecord {
@@ -182,6 +196,82 @@ export interface OpenRequest {
   nonce: number;
 }
 
+/** What the HexMenu hands over on submit (domain, model, anypay and details as Nostr tags plus the JSON content). */
+export interface HexMenuPayload {
+  tags: string[][];
+  content: string;
+}
+
+/** A newly created or edited Mission, as the form hands it over. */
+export interface MissionSubmission {
+  /** Chosen by the form: the same for every try it makes, so a second try replaces the first. */
+  dTag: string;
+  title: string;
+  description: string;
+  location: MissionLocation;
+  lanes: MissionLanes;
+}
+
+/**
+ * Something a window or the menu asks the Orchestrator to do. It waits in `requests` until the Orchestrator
+ * takes it (takeRequests), so a request is carried out exactly once, in the order it was made.
+ */
+export type OrchestratorRequest =
+  | { type: 'submit'; payload: HexMenuPayload; action: 'offer' | 'search' }
+  /** Owner-initiated deletion; `kind` picks which of the two (otherwise identical) tombstone flows applies. */
+  | { type: 'delete'; id: string; kind: 'listing' | 'mission' }
+  | { type: 'mission'; mission: MissionSubmission }
+  /** A key pasted into the profile panel. */
+  | { type: 'importKey'; input: string }
+  /** A button of the LIVE card; `pillId` only with the quick replies. */
+  | { type: 'live'; button: LiveButton; pillId?: string }
+  /** A row of the result list was clicked. */
+  | { type: 'openFromList'; id: string }
+  | { type: 'listGap'; lo: number; hi: number }
+  | { type: 'listScope'; scope: 'nearby' | 'wider' }
+  | { type: 'closeList' }
+  /** The "Abort" of the status pill. */
+  | { type: 'abort' };
+
+/** What the tooltip over the globe says: the description and examples of the model that is chosen in the menu. */
+export type Tooltip = Pick<ModelConfig, 'description' | 'examples'>;
+
+/** A first-time tour that a window starts for itself; `flag` is what the device remembers once the tour was shown. */
+export interface WindowTour {
+  steps: OnboardingStep[];
+  align: 'center' | 'left';
+  flag: DeviceFlag;
+}
+
+/** What the share window needs: the record it is for. */
+export interface MarketingRequest {
+  domain: string;
+  author: string;
+  dTag: string;
+  title: string;
+}
+
+/** Who asked for the location dialog; the answer goes back to that one. */
+export type LocationAsker = 'entity' | 'mission';
+
+/** The location dialog is open for `asker`. */
+export interface LocationPick {
+  asker: LocationAsker;
+  geometry: 'point' | 'area';
+}
+
+/** What the location dialog came back with, until its asker has taken it. */
+export interface LocationAnswer {
+  asker: LocationAsker;
+  result: LocationResult;
+}
+
+/** What the menu says about LIVE for the map: whether LIVE is chosen, and the route that is chosen or still being picked. */
+export interface LiveMenu {
+  active: boolean;
+  route: MenuRoute | null;
+}
+
 export interface AppState {
   /** True while a discovery/synchronization cycle for the most recent payload is still running (orchestrator-prompt.md §7). */
   /** Set with the tap on submit, before anything else happens; HexMenu is locked while it is. */
@@ -215,6 +305,56 @@ export interface AppState {
   keyImportError: 'invalid' | 'failed' | null;
   /** What this device remembers (hints seen, choices made), loaded once at the start; see deviceStore.ts. Empty until then. */
   device: Partial<DeviceMemos>;
+
+  // ── Orchestrator status, shown by the status pill ──
+  /** How many relays are connected right now. */
+  connectedRelays: number;
+  /** Without a relay for a while, not just while the connections are built anew. */
+  relaysLost: boolean;
+  /** The running workflow publishes: it cannot be aborted. */
+  publishing: boolean;
+
+  // ── Requests to the Orchestrator (see OrchestratorRequest) ──
+  requests: OrchestratorRequest[];
+
+  // ── Hints ──
+  tooltip: Tooltip | null;
+  /** The text of the "Get the full app" window; null while it is closed. */
+  needApp: string | null;
+  /** The text of the toast; null while there is none. */
+  toast: string | null;
+
+  // ── Links (App.svelte reads the address; windowLock.ts takes the ones other windows leave) ──
+  /** A link that waits until the app is open and it is known whether a ride runs. */
+  pendingLink: DeepLink | null;
+  /** A link a second window has left, waiting for Yes or No. */
+  offeredLink: DeepLink | null;
+  /** The link that is opened now: fetched by the Orchestrator, selected by the EntityLayer. */
+  deepLink: DeepLink | null;
+
+  // ── Windows ──
+  aboutOpen: boolean;
+  missionTVOpen: boolean;
+  /** The first-run tour is open; `tourMenu` is what it wants the menu to show and keep lit. */
+  appTour: boolean;
+  tourMenu: (TourMenu & { lit: string[] }) | null;
+  /** The tour a window has started for itself. */
+  tour: WindowTour | null;
+  /** The event time whose three-way view is open (a local time with offset), or null. */
+  timeModal: string | null;
+  marketing: MarketingRequest | null;
+  locationPick: LocationPick | null;
+  locationAnswer: LocationAnswer | null;
+
+  // ── The record the details panel shows, and the profile panel ──
+  /** Only the id is kept: the record itself is looked up in the Store (see `selectedRecord`), so an edited version replaces the one on screen. */
+  selectedId: string | null;
+  /** A record opened on request that is not part of the drawn set. A snapshot: it gets a marker of its own that goes away with it. */
+  temporaryRecord: ListingRecord | MissionRecord | null;
+  profileOpen: boolean;
+
+  // ── What the menu tells the map ──
+  liveMenu: LiveMenu;
 }
 
 const initialState: AppState = {
@@ -234,6 +374,372 @@ const initialState: AppState = {
   reloadRequired: false,
   keyImportError: null,
   device: {},
+  connectedRelays: 0,
+  relaysLost: false,
+  publishing: false,
+  requests: [],
+  tooltip: null,
+  needApp: null,
+  toast: null,
+  pendingLink: null,
+  offeredLink: null,
+  deepLink: null,
+  aboutOpen: false,
+  missionTVOpen: false,
+  appTour: false,
+  tourMenu: null,
+  tour: null,
+  timeModal: null,
+  marketing: null,
+  locationPick: null,
+  locationAnswer: null,
+  selectedId: null,
+  temporaryRecord: null,
+  profileOpen: false,
+  liveMenu: { active: false, route: null },
 };
 
 export const appStore: Store<AppState> = createStore(initialState);
+
+// ═══════════════════════════════════════════════════════════════════
+// Named writes for what the screen shows
+// ═══════════════════════════════════════════════════════════════════
+//
+// Every window, hint and request is opened, closed and changed here and nowhere else. Components read the Store
+// and call these; the Orchestrator takes the requests (takeRequests).
+
+/** Live: from searching or offering until the ride is over. */
+export const isLive = (status: string | undefined) =>
+  status === 'searching' || status === 'confirming' || status === 'matched';
+
+// ─── Requests to the Orchestrator ────────────────────────────────
+
+function ask(request: OrchestratorRequest, patch: Partial<AppState> = {}) {
+  appStore.update((s) => ({ ...s, ...patch, requests: [...s.requests, request] }));
+}
+
+/** The tap on submit. The menu locks with it, before anything is awaited; the Orchestrator lets go once the submit is dealt with. */
+export function requestSubmit(payload: HexMenuPayload, action: 'offer' | 'search') {
+  ask({ type: 'submit', payload, action }, { submitting: true });
+}
+
+/** The owner's Delete of a listing or a mission. */
+export function requestDelete(id: string, kind: 'listing' | 'mission') {
+  ask({ type: 'delete', id, kind });
+}
+
+/** A newly created or edited mission. */
+export function requestMission(mission: MissionSubmission) {
+  ask({ type: 'mission', mission });
+}
+
+/** A key pasted into the profile panel. */
+export function requestKeyImport(input: string) {
+  ask({ type: 'importKey', input });
+}
+
+/** A button of the LIVE card. */
+export function tapLive(button: LiveButton, pillId?: string) {
+  ask({ type: 'live', button, pillId });
+}
+
+/** A row of the result list was clicked. */
+export function requestOpenFromList(id: string) {
+  ask({ type: 'openFromList', id });
+}
+
+/** "Load" on a gap in the result list: the stretch of time [lo, hi] (unix seconds). */
+export function requestListGap(lo: number, hi: number) {
+  ask({ type: 'listGap', lo, hi });
+}
+
+/** "Search wider area" / "Back to nearby". */
+export function requestListScope(scope: 'nearby' | 'wider') {
+  ask({ type: 'listScope', scope });
+}
+
+/** The ✕ of the result list. */
+export function requestCloseList() {
+  ask({ type: 'closeList' });
+}
+
+/** The "Abort" of the status pill. */
+export function requestAbort() {
+  ask({ type: 'abort' });
+}
+
+/** Hands the waiting requests, oldest first, to the Orchestrator and clears them: each is carried out once. */
+export function takeRequests(): OrchestratorRequest[] {
+  const { requests } = appStore.get();
+  if (!requests.length) return requests;
+  appStore.update((s) => ({ ...s, requests: [] }));
+  return requests;
+}
+
+// ─── Orchestrator status (the Orchestrator writes, the status pill and the LIVE card read) ───
+
+export function setConnectedRelays(count: number) {
+  appStore.update((s) => (s.connectedRelays === count ? s : { ...s, connectedRelays: count }));
+}
+
+export function setRelaysLost(lost: boolean) {
+  appStore.update((s) => (s.relaysLost === lost ? s : { ...s, relaysLost: lost }));
+}
+
+export function setPublishing(publishing: boolean) {
+  appStore.update((s) => (s.publishing === publishing ? s : { ...s, publishing }));
+}
+
+// ─── Hints ───────────────────────────────────────────────────────
+
+export function showTooltip(model: Tooltip | null) {
+  appStore.update((s) => (s.tooltip === model ? s : { ...s, tooltip: model }));
+}
+
+/** The text of the "Get the full app" window; a hex that needs the app says so. */
+export function askForApp(text: string) {
+  appStore.update((s) => ({ ...s, needApp: text }));
+}
+
+export function closeNeedApp() {
+  appStore.update((s) => ({ ...s, needApp: null }));
+}
+
+const TOAST_MS = 6000;
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function showToast(text: string) {
+  clearTimeout(toastTimer);
+  appStore.update((s) => ({ ...s, toast: text }));
+  toastTimer = setTimeout(closeToast, TOAST_MS);
+}
+
+export function closeToast() {
+  clearTimeout(toastTimer);
+  appStore.update((s) => (s.toast === null ? s : { ...s, toast: null }));
+}
+
+/** A hex or button that works only in the app. */
+export function showAppOnly() {
+  showToast('This works only in the Cloud Atlas OS app.');
+}
+
+/** The last error is cleared by the next tap on a hex. */
+export function clearError() {
+  appStore.update((s) => (s.lastError === null ? s : { ...s, lastError: null }));
+}
+
+// ─── Links ───────────────────────────────────────────────────────
+
+const NO_LINKS = 'You can’t open links while live.';
+const NOT_A_LINK = 'That is not a Cloud Atlas OS link.';
+
+/** A link the app was opened with, or one pasted into it: it waits until `settlePendingLink` may open it. */
+export function receiveLink(link: DeepLink) {
+  appStore.update((s) => ({ ...s, pendingLink: link }));
+}
+
+/** A link pasted into About: the whole https link or just the path; only the path counts. */
+export function receivePastedLink(text: string) {
+  const link = parseDeepLinkPath(text.trim().replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0]);
+  if (!link) {
+    showToast(NOT_A_LINK);
+    return;
+  }
+  closeAbout();
+  receiveLink(link);
+}
+
+/** A link a second window has left: asked about with Yes or No, but not while a ride runs. */
+export function offerLink(link: DeepLink) {
+  if (isLive(appStore.get().live?.status)) showToast(NO_LINKS);
+  else appStore.update((s) => ({ ...s, offeredLink: link }));
+}
+
+export function declineLink() {
+  appStore.update((s) => ({ ...s, offeredLink: null }));
+}
+
+/** "Yes": the offered link waits like any other until it may open. */
+export function acceptOfferedLink() {
+  appStore.update((s) => ({ ...s, pendingLink: s.offeredLink, offeredLink: null }));
+}
+
+/** The one way a link gets opened: never while a ride runs. The Orchestrator calls it once the app is open, the tour is closed and it is known whether a ride runs. */
+export function settlePendingLink() {
+  const { pendingLink, live } = appStore.get();
+  if (!pendingLink) return;
+  if (isLive(live?.status)) {
+    appStore.update((s) => ({ ...s, pendingLink: null }));
+    showToast(NO_LINKS);
+  } else {
+    // A copy, so that the same link opened twice is a new link for whoever watches `deepLink`.
+    appStore.update((s) => ({ ...s, pendingLink: null, deepLink: { ...pendingLink } }));
+  }
+}
+
+// ─── Windows ─────────────────────────────────────────────────────
+
+export function openAbout() {
+  appStore.update((s) => ({ ...s, aboutOpen: true }));
+}
+
+export function closeAbout() {
+  appStore.update((s) => ({ ...s, aboutOpen: false }));
+}
+
+export function openMissionTV() {
+  appStore.update((s) => ({ ...s, missionTVOpen: true }));
+}
+
+export function closeMissionTV() {
+  appStore.update((s) => ({ ...s, missionTVOpen: false }));
+}
+
+export function openAppTour() {
+  appStore.update((s) => ({ ...s, appTour: true }));
+}
+
+/** What the first-run tour is pointing at now: the menu rows it wants open, and the hexes it wants lit. */
+export function setTourMenu(view: TourView) {
+  const { menu, target } = view;
+  appStore.update((s) => ({ ...s, tourMenu: menu ? { ...menu, lit: [target ?? []].flat() } : null }));
+}
+
+export function closeAppTour() {
+  appStore.update((s) => ({ ...s, appTour: false, tourMenu: null }));
+}
+
+export function openTour(tour: WindowTour) {
+  appStore.update((s) => ({ ...s, tour }));
+}
+
+/** Closes the tour. Given its steps, only if that tour is the one open: a window going away takes down its own tour only. */
+export function closeTour(steps?: OnboardingStep[]) {
+  appStore.update((s) => (s.tour && (!steps || s.tour.steps === steps) ? { ...s, tour: null } : s));
+}
+
+export function openTime(value: string) {
+  appStore.update((s) => ({ ...s, timeModal: value }));
+}
+
+export function closeTime() {
+  appStore.update((s) => (s.timeModal === null ? s : { ...s, timeModal: null }));
+}
+
+export function openMarketing(request: MarketingRequest) {
+  appStore.update((s) => ({ ...s, marketing: request }));
+}
+
+export function closeMarketing() {
+  appStore.update((s) => (s.marketing === null ? s : { ...s, marketing: null }));
+}
+
+// ─── The location dialog: one dialog, asked by one window at a time ───
+
+export function pickLocation(pick: LocationPick) {
+  appStore.update((s) => ({ ...s, locationPick: pick, locationAnswer: null }));
+}
+
+/** The dialog was left without a choice, or its asker went away. Only the asker's own dialog is closed. */
+export function cancelLocationPick(asker: LocationAsker) {
+  appStore.update((s) => (s.locationPick?.asker === asker ? { ...s, locationPick: null } : s));
+}
+
+/** The dialog closes. With a result it goes to the asker, without one (cancel) nothing is handed over. */
+export function answerLocation(result: LocationResult | null) {
+  appStore.update((s) => {
+    if (!s.locationPick) return s;
+    return { ...s, locationPick: null, locationAnswer: result ? { asker: s.locationPick.asker, result } : null };
+  });
+}
+
+/** The answer meant for `asker`, once: null if there is none for it. */
+export function takeLocationAnswer(asker: LocationAsker): LocationResult | null {
+  const answer = appStore.get().locationAnswer;
+  if (answer?.asker !== asker) return null;
+  appStore.update((s) => ({ ...s, locationAnswer: null }));
+  return answer.result;
+}
+
+// ─── The record the details panel shows ──────────────────────────
+
+let openNonce = 0;
+
+/** Asks the map to show a record: select it (or, `temporary`, show it with a marker of its own) and fly to it if `fly`. EntityLayer acts on it once. */
+export function openRecord(record: ListingRecord | MissionRecord, how: { fly: boolean; temporary: boolean }) {
+  appStore.update((s) => ({ ...s, openRequest: { record, fly: how.fly, temporary: how.temporary, nonce: ++openNonce } }));
+}
+
+/** A row of the profile: the same path as a click on the record's pin, and the camera goes there. */
+export function openRecordById(recordId: string) {
+  const { listings, missions } = appStore.get();
+  const record = listings[recordId] ?? missions[recordId];
+  if (record) openRecord(record, { fly: true, temporary: false });
+}
+
+/** Selects a record by id (null: none) and drops a temporary one. The panel shows it once the Store has it. */
+export function selectRecord(recordId: string | null) {
+  appStore.update((s) => ({ ...s, selectedId: recordId, temporaryRecord: null }));
+}
+
+/** A pin click, a deep link or a row of the profile: selects the record only if the Store knows it. Returns whether it did. */
+export function selectKnownRecord(recordId: string): boolean {
+  const { listings, missions } = appStore.get();
+  const known = !!(listings[recordId] ?? missions[recordId]);
+  selectRecord(known ? recordId : null);
+  return known;
+}
+
+/** Shows a record that is not part of the drawn set. */
+export function showTemporary(record: ListingRecord | MissionRecord) {
+  appStore.update((s) => ({ ...s, selectedId: null, temporaryRecord: record }));
+}
+
+/** The list that asked for the temporary record was closed. */
+export function clearTemporary() {
+  appStore.update((s) => (s.temporaryRecord === null ? s : { ...s, temporaryRecord: null }));
+}
+
+/** The details panel closes. */
+export function closeSelection() {
+  selectRecord(null);
+}
+
+export function openProfile() {
+  appStore.update((s) => ({ ...s, profileOpen: true }));
+}
+
+export function closeProfile() {
+  appStore.update((s) => ({ ...s, profileOpen: false }));
+}
+
+/** Only what the details panel can show — always the Store's current version of the selected id (null once it is gone, e.g. deleted or expired). */
+export const selectedRecord = derived(appStore, (s): ListingRecord | MissionRecord | null =>
+  s.selectedId ? (s.listings[s.selectedId] ?? s.missions[s.selectedId] ?? null) : s.temporaryRecord
+);
+
+/** The caller's own records, newest first (for the profile panel). */
+export const ownListings = derived(appStore, (s) =>
+  Object.values(s.listings)
+    .filter((l) => l.author === s.ownPubkey)
+    .sort((a, b) => b.createdAt - a.createdAt)
+);
+
+export const ownMissions = derived(appStore, (s) =>
+  Object.values(s.missions)
+    .filter((m) => m.author === s.ownPubkey)
+    .sort((a, b) => b.createdAt - a.createdAt)
+);
+
+// ─── What the menu tells the map and the menu ────────────────────
+
+/** LIVE is chosen in the menu, and the route that is chosen or still being picked: LiveLayer draws it. */
+export function setLiveMenu(menu: LiveMenu) {
+  appStore.update((s) => ({ ...s, liveMenu: menu }));
+}
+
+/** The menu has opened the route dialog again after a "Search Again". */
+export function finishRepick() {
+  appStore.update((s) => (s.repick ? { ...s, repick: false } : s));
+}

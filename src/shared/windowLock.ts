@@ -3,9 +3,12 @@
  * A second one only shows where to go: it starts nothing and never takes the
  * first one's place. A link it was opened with can be left for the first one.
  * A link tapped outside the app (Android) arrives the same way, through the shell.
+ * Also here: what a link is (parseDeepLinkPath) and how it is shown (shortLink).
  */
 
 import { shell } from './shell';
+import { DOMAINS } from '../hexmenu/domains';
+import type { DeepLink } from '../orchestrator/appStore';
 
 const LOCK = 'cloudatlas-window';
 /** localStorage: which tab runs the app. */
@@ -68,3 +71,24 @@ export function takeHandedLink(): string | null {
     return null;
   }
 }
+
+/**
+ * Web deep link: the current URL, one a second window left, or one pasted:
+ * /<domain>/<author-pubkey-hex>/<dTag>, e.g. /move/<64 hex>/listing-<uuid> or /mission/<64 hex>/mission-<uuid>.
+ * `domain` is a real Cloud Atlas domain (move, goods, food, skills, ...) or the fixed segment `mission` — never
+ * "listing" (that's an operating mode, not a domain). The link addresses the replaceable resource (author + d-tag),
+ * so it survives edits. Any path that doesn't match this exact shape is no link (null). This is the only URL
+ * handling in the app — no router.
+ */
+export function parseDeepLinkPath(pathname: string): DeepLink | null {
+  const parts = pathname.split('/').filter(Boolean);
+  if (parts.length !== 3) return null;
+  const [domain, author, dTag] = parts;
+  if (domain !== 'mission' && !DOMAINS.some((d) => d.id === domain)) return null;
+  if (!/^[0-9a-f]{64}$/.test(author)) return null;
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dTag)) return null;
+  return { domain, author, dTag };
+}
+
+/** A link as the "Open link" question shows it. */
+export const shortLink = (link: DeepLink) => `…/${link.domain}/${link.author.slice(0, 4)}…${link.author.slice(-4)}/…`;

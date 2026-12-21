@@ -1,17 +1,19 @@
 <script>
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS, VEHICLE_DETAIL_MAX } from './domains';
   import { supportedTimeZones, deviceTimeZone, zonedFromLocalDateTime } from '../orchestrator/SharedValidationRules';
-  import TimeModal from '../shared/TimeModal.svelte';
+  import { openTime, closeTime } from '../orchestrator/appStore';
 
-  // The entered time as a moment (local time with offset), for the three-way view; null if nothing valid is entered.
-  let timeModalValue = null;
-
+  // The entered time as a moment (local time with offset), for the three-way view (shown by the OverlayLayer); nothing opens if no valid time is entered.
   function showTimes() {
     if (!values.date) return;
-    timeModalValue = zonedFromLocalDateTime(values.date, values.timeZone || deviceZone);
+    const moment = zonedFromLocalDateTime(values.date, values.timeZone || deviceZone);
+    if (moment) openTime(moment);
   }
+
+  // The window goes, its time view goes with it.
+  onDestroy(closeTime);
 
   // The time zone the date and time above are meant in: the place the event
   // happens in, which is not always where the person typing is. Defaults to
@@ -185,9 +187,6 @@
             {/each}
           </select>
           <button class="option choice" type="button" disabled={!values.date} on:click={showTimes}>Show this time in UTC and in your time</button>
-          {#if timeModalValue}
-            <TimeModal value={timeModalValue} on:close={() => (timeModalValue = null)} />
-          {/if}
           {#if !schema.date.required}
             <p class="subtle">Optional — leave empty for recurring or open-ended.</p>
           {/if}

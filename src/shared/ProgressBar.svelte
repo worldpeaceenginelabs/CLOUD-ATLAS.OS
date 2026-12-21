@@ -54,20 +54,27 @@
 {/if}
 
 <style>
-  /* Progress indicators (top left) */
+  /* On the middle of the globe: two thirds across in landscape, two thirds down in portrait (see .cesium-layer in App.svelte).
+     z-index 6: above the globe (5), below the menu hexagons (10). */
   .progress-container {
     position: absolute;
     top: 50%;
-    left: 50%;
+    left: 66.6667%;
     transform: translate(-50%, -50%);
-
-    z-index: 100;
+    z-index: 6;
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
     -webkit-backdrop-filter: var(--glass-blur);
     border: var(--glass-border);
     border-radius: var(--glass-radius);
     padding: 15px;
+  }
+
+  @media (orientation: portrait) {
+    .progress-container {
+      top: 66.6667%;
+      left: 50%;
+    }
   }
 
   .progress-item {

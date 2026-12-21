@@ -19,7 +19,9 @@
   // never runs its own enable/disable state machine — Location.svelte
   // is now the single place that owns that, plus the zoom-required
   // gate, same component the HexMenu location flow and
-  // EntityDetails.svelte's Mission edit form both use). It still calls
+  // EntityDetails.svelte's Mission edit form both use). The dialog is
+  // asked for through the Store (pickLocation) and shown by
+  // OverlayLayer.svelte; its answer comes back the same way. It still calls
   // cesium/api.ts directly for one thing Location.svelte deliberately
   // leaves to its caller: clearing the *confirmed* marker/rectangle
   // once this form's workflow ends (submit, or the form closing
@@ -32,13 +34,15 @@
 
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import { pick } from '../cesium/api';
-  import Location from '../hexmenu/Location.svelte';
+  import type { LocationResult } from '../hexmenu/Location';
   import MissionForm, { type LaneId } from './MissionForm.svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
-  import Onboarding from '../onboarding/Onboarding.svelte';
   import { MISSION2_STEPS } from '../onboarding/missionSteps';
-  import type { MissionLocation } from '../orchestrator/appStore';
-  import { isSet, remember } from '../orchestrator/deviceStore';
+  import {
+    appStore, pickLocation, cancelLocationPick, takeLocationAnswer, openTour, closeTour,
+    type MissionLocation,
+  } from '../orchestrator/appStore';
+  import { isSet } from '../orchestrator/deviceStore';
 
   const dispatch = createEventDispatcher();
 
@@ -115,26 +119,22 @@
   // above for the one direct pick.* use that remains: end-of-workflow
   // cleanup, not picking).
 
-  let locationPickerOpen = false;
-  let pickerGeometry: 'point' | 'area' = 'point';
+  /** The location dialog is open for this form. */
+  $: locationPickerOpen = $appStore.locationPick?.asker === 'mission';
 
   function openPicker(mode: 'point' | 'area') {
-    pickerGeometry = mode;
-    locationPickerOpen = true;
+    pickLocation({ asker: 'mission', geometry: mode });
   }
 
-  function onLocationConfirm(e) {
-    const d = e.detail;
-    if (d.geometry === 'point') {
+  // The dialog's answer, once it has been given (a cancel hands over nothing).
+  $: if ($appStore.locationAnswer?.asker === 'mission') applyLocation(takeLocationAnswer('mission'));
+
+  function applyLocation(d: LocationResult | null) {
+    if (d?.geometry === 'point') {
       pickedLocation = { kind: 'point', latitude: d.point.latitude, longitude: d.point.longitude };
-    } else if (d.geometry === 'area') {
+    } else if (d?.geometry === 'area') {
       pickedLocation = { kind: 'area', ...d.area };
     }
-    locationPickerOpen = false;
-  }
-
-  function onLocationCancel() {
-    locationPickerOpen = false;
   }
 
   // "Change" only drops the choice and its marker: Pick Point and Pick Area
@@ -160,7 +160,12 @@
   // this fires, Svelte destroys it first, which already disables/clears
   // its own in-progress preview — this call only concerns the separate,
   // already-confirmed marker.
-  onDestroy(clearPickerPreview);
+  onDestroy(() => {
+    clearPickerPreview();
+    // An open dialog or tour goes with the form.
+    cancelLocationPick('mission');
+    closeTour(MISSION2_STEPS);
+  });
 
   // ─── First-time spotlight tour ───
   // Shown the first time this form is opened on this device, remembered as a
@@ -169,20 +174,13 @@
   // attributes below. The short delay lets the person see the form before
   // the screen dims.
   const TOUR_DELAY_MS = 350;
-  let tourOpen = false;
 
   onMount(() => {
     const id = setTimeout(() => {
-      if (!isSet('tourMission2')) tourOpen = true;
+      if (!isSet('tourMission2')) openTour({ steps: MISSION2_STEPS, align: 'left', flag: 'tourMission2' });
     }, TOUR_DELAY_MS);
     return () => clearTimeout(id);
   });
-
-  function onTourClose(e: CustomEvent<{ completed: boolean }>) {
-    // completed=false: no target was found, nothing was shown — try again next time.
-    if (e.detail.completed) remember('tourMission2', true);
-    tourOpen = false;
-  }
 </script>
 
 <div class="modal-panel" class:picker-open={locationPickerOpen}>
@@ -202,19 +200,7 @@
     on:pick={(e) => openPicker(e.detail)}
     on:change={changeLocation}
   />
-
-  {#if locationPickerOpen}
-    <Location
-      geometry={pickerGeometry}
-      on:confirm={onLocationConfirm}
-      on:cancel={onLocationCancel}
-    />
-  {/if}
 </div>
-
-{#if tourOpen}
-  <Onboarding steps={MISSION2_STEPS} align="left" on:close={onTourClose} />
-{/if}
 
 <style>
   .modal-panel {

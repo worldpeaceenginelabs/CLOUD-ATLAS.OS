@@ -5,11 +5,10 @@
   // session. It draws what liveView() (liveView.ts) returns for what
   // liveRuntime.ts publishes ($appStore.live and liveStart, passed straight through) and
   // decides nothing itself: no texts per state, no logic about who sees what.
-  // It never touches the Store and knows nothing about Nostr, workflows or
-  // matching. Same "dumb component, Store flows down, events flow up"
-  // contract as cesium/EntityLayer.svelte.
+  // It reads the Store and knows nothing about Nostr, workflows or matching;
+  // OverlayLayer.svelte shows it from the tap that asks for a ride until "Close".
   //
-  // All state changes are dispatched as events, never called directly:
+  // Every tap goes to the Orchestrator as a request (tapLive), never as a call:
   // 'accept' / 'reject' (driver decision on the current offer), 'cancel'
   // (stop a still-running session), 'done' (the "Close" of a session that is
   // over), 'again', 'pill', 'abort' / 'finish' (cancel a match; the rider confirms the plate) and 'block' (the
@@ -18,21 +17,19 @@
   // The Orchestrator passes each one on to liveRuntime.ts (tap).
 
   import { slide } from 'svelte/transition';
-  import { createEventDispatcher, onDestroy } from 'svelte';
-  import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
-  import { liveView } from './liveView';
+  import { onDestroy } from 'svelte';
+  import { appStore, tapLive } from '../orchestrator/appStore';
+  import { liveView, type LiveButtonId } from './liveView';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import { isSet, remember } from '../orchestrator/deviceStore';
 
   /** Null while a ride from the menu has not started yet. */
-  export let record: LiveRecord | null;
-  export let start: LiveStart | null = null;
-  /** No relay is connected. */
-  export let offline = false;
+  $: record = $appStore.live;
+  $: start = $appStore.liveStart;
+  /** No relay is connected for a while. */
+  $: offline = $appStore.relaysLost;
   /** The validated time in unix seconds (for "40 s ago"); 0 while it is not known. */
-  export let now = 0;
-
-  const dispatch = createEventDispatcher();
+  $: now = $appStore.liveNow;
 
   $: view = liveView(record, now, start, offline);
 
@@ -97,15 +94,15 @@
     copiedTimer = setTimeout(() => (copied = false), 2000);
   }
 
-  function press(id: string) {
+  function press(id: LiveButtonId) {
     if (view?.confirm && (id === 'abort' || id === 'finish' || id === 'block')) asking = id;
-    else dispatch(id);
+    else tapLive(id);
   }
 
   function sure() {
     const id = asking;
     asking = null;
-    if (id) dispatch(id);
+    if (id) tapLive(id);
   }
 </script>
 
@@ -213,7 +210,7 @@
         {#if view.share.pills.length}
           <div class="pills">
             {#each view.share.pills as pill}
-              <button class="pill" class:sent={pill.mark} on:click={() => dispatch('pill', pill.id)}>
+              <button class="pill" class:sent={pill.mark} on:click={() => tapLive('pill', pill.id)}>
                 {pill.label}{pill.mark ? ` ${pill.mark}` : ''}
               </button>
             {/each}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, createEventDispatcher } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import Anypay from './hexmenu/Anypay.svelte';
   import Details from './hexmenu/Details.svelte';
   import Location from './hexmenu/Location.svelte';
@@ -22,8 +22,10 @@
     hexCenter, hexPath, computeNeededBox, computeBgHexes, wrapLabel, fitLabelFont,
   } from './hexmenu/geometry';
   import { pick, location as deviceLocation } from './cesium/api';
-
-  const dispatch = createEventDispatcher();
+  import { shell } from './shared/shell';
+  import {
+    appStore, askForApp, clearError, finishRepick, requestMission, requestSubmit, setLiveMenu, showTooltip,
+  } from './orchestrator/appStore';
 
   // HexMenu is the container for the whole hex system: it owns the
   // hex-root that deliberately spans the entire viewport (see below),
@@ -57,12 +59,12 @@
 
   // ─── USABLE MENU AREA ───
   // hex-root spans the full workspace (vw × vh above), but the
-  // *interactive* menu must only scale into the half of it the
-  // panel-layer doesn't cover — this mirrors the landscape/portrait
-  // 50/50 split App.svelte's CSS applies to .panel-layer. If that
-  // split ratio ever changes there, it needs to change here too; short
-  // of that, HexMenu no longer needs anything computed or passed in
-  // from App.svelte to know its own usable area.
+  // *interactive* menu must only scale into the half of it that belongs
+  // to the menu (left in landscape, top in portrait); the windows that
+  // use the other half stand in the OverlayLayer. If that split ever
+  // changes, it needs to change here and in those windows' CSS too;
+  // HexMenu needs nothing passed in from App.svelte to know its own
+  // usable area.
   // Same rule as CSS `orientation`: a square window is portrait.
   $: landscape  = vw > vh;
   $: menuWidth  = landscape ? vw / 2 : vw;
@@ -211,11 +213,15 @@
   let locationModalOpen = false;
 
   // The first-run tour opens rows just to point at them: no click, so no agreement and no events.
-  export let tour = null;
+  // It is applied once per tour step: `tourMenu` is a new object only when the tour moves on.
+  let tour = null;
+  $: if ($appStore.tourMenu !== tour) {
+    tour = $appStore.tourMenu;
+    applyTour(tour);
+  }
   // The page runs in a browser, not in an app: the hexes that need the app only say so (`requiresApp` in domains.ts).
-  export let inBrowser = false;
+  const inBrowser = !shell();
   let touring = false;
-  $: applyTour(tour);
 
   function applyTour(t) {
     if (!t && !touring) return;
@@ -250,13 +256,10 @@
   // m1/m2/m3 are wired; m4 is locked in domains.ts and never gets here.
   const MISSION_MODALS: Record<string, 1 | 2 | 3> = { m1: 1, m2: 2, m3: 3 };
 
-  // Forwards a newly-created mission's payload straight out to whatever
-  // mounts HexMenu (App.svelte) — the same "dispatch, don't reach past
-  // the parent" shape as offerSubmit/searchSubmit above, just its own
-  // event name since it's a different payload shape. Closes the modal
+  // Hands a newly-created mission to the Orchestrator. Closes the modal
   // optimistically, same as the rest of this file's submit flows.
   function handleMissionSubmit(e) {
-    dispatch('missionSubmit', e.detail);
+    requestMission(e.detail);
     missionModal = null;
   }
 
@@ -331,7 +334,7 @@
     : activeShortcut ? (currentDomain.models.find(m => m.id === selModel) || null)
     : hasModelChoice ? (listableModels.find(m => m.id === selModel) || null)
     : (listableModels[0] || null);
-  $: dispatch('tooltip', effectiveModel);
+  $: showTooltip(effectiveModel);
 
   // Assembles the outward-facing submit payload from the current
   // selections — unchanged from the existing implementation, just
@@ -374,7 +377,7 @@
     // While something is being submitted or a live ride is open, nothing here reacts.
     if (locked || didDrag) return;
 
-    dispatch('interaction');
+    clearError();
 
     // Hide the model tooltip as soon as the user interacts with any hex
     // in the form row (Location / Details / AnyPay / Submit).
@@ -384,7 +387,7 @@
         id === 'anypay' ||
         ACTIONS.some(a => a.submitNodeId === id)
       ) {
-        dispatch('tooltip', null);
+        showTooltip(null);
       }
 
     // A new HexMenu interaction closes an already-open Location modal —
@@ -409,7 +412,7 @@
     // Operator Agreement below opens only for a hex that can really be used.
     const lock = lockOf(id, inBrowser, missionsUnlocked);
     if (lock === 'app') {
-      dispatch('needApp', appTextOf(id));
+      askForApp(appTextOf(id));
       return;
     }
     if (lock === 'closed') return;
@@ -470,7 +473,7 @@
       return;
     }
     if (ACTIONS.some(a => a.submitNodeId === id)) {
-      // Hand off via the existing buildPayload()/submitEvent mechanism.
+      // Hand off via buildPayload() and the Orchestrator's request.
       // No state reset anymore — selections (including selAction)
       // persist after submit, so e.g. an OFFER can be followed by a
       // SEARCH on the same intent without re-entering anything.
@@ -481,7 +484,7 @@
 
         const payload = buildPayload();
         console.log(payload);
-        dispatch(actionCfg.submitEvent, payload);
+        requestSubmit(payload, actionCfg.id);
         return;
       }
 
@@ -789,7 +792,7 @@
   $: if (!locationModalOpen) draft = null;
 
   // For the map: whether LIVE is chosen, and the route: the draft while the dialog is open, else the one chosen.
-  $: dispatch('live', {
+  $: setLiveMenu({
     active: !!activeShortcut,
     route:
       locationSchema?.geometry !== 'route'
@@ -802,18 +805,18 @@
   });
 
   /** "Search Again" of a rider: once the ride is gone, the route dialog opens with the drop as it was and the pickup at the GPS position. */
-  export let repick = false;
+  $: repick = $appStore.repick;
   $: if (repick && !locked) {
     openLocation();
-    dispatch('repicked');
+    finishRepick();
   }
 
   /** Set while a submit is dealt with or a live ride is open. */
-  export let locked = false;
+  $: locked = $appStore.submitting || $appStore.inFlight || !!$appStore.live || !!$appStore.liveStart;
   /** Whether a live ride is open: after its "Close" the form starts afresh. */
-  export let liveOpen = false;
+  $: liveOpen = !!$appStore.live;
   /** Whether that ride was completed ("Done" by either side). */
-  export let rideDone = false;
+  $: rideDone = $appStore.live?.endReason === 'self_done' || $appStore.live?.endReason === 'partner_done';
 
   $: if (locked) {
     anypayModalOpen = false;
@@ -937,8 +940,6 @@
     resizeObserver.observe(rootEl);
 
     applySize(rootEl.clientWidth, rootEl.clientHeight);
-
-    dispatch('gridReady');
 
     moveLightInterval = setInterval(moveLight, 8000);
     showMessage();

@@ -100,8 +100,22 @@ export const location = {
   /** Whether the browser supports geolocation at all. Doesn't need a viewer. */
   isSupported: isGeolocationSupported,
   /** The one shared watch of the device position (see location.ts). */
-  position: devicePosition
+  position: devicePosition,
+  /** The "My location" button: flies to the own position and comes down to a district's height if the camera is higher. */
+  async locateMe(): Promise<void> {
+    try {
+      const viewer = requireViewer();
+      devicePosition.retry();
+      const { lat, lon } = await devicePosition.waitForFix();
+      await flyTo(viewer, { longitude: lon, latitude: lat, height: Math.min(LOCATE_HEIGHT_M, getCameraState(viewer).height) }, { duration: 1.5 });
+    } catch (error) {
+      console.warn('[api] User location unavailable:', error);
+    }
+  }
 };
+
+/** The "My location" button zooms in to this height (a district), but never out. */
+const LOCATE_HEIGHT_M = 3000;
 
 /* -------------------------------------------------------------------------- */
 /* Picking (globe position / entity / area)                                   */

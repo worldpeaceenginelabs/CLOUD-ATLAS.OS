@@ -3,30 +3,31 @@
   //
   // Presentational-only list of the active LISTING search — the same list
   // for the on-site (map) search and the online search. Reads the
-  // Orchestrator's own projection (`view`, i.e. $appStore.listingView passed
-  // straight through) and never touches the Store, Nostr or any workflow
-  // itself: same "dumb component, Store flows down, events flow up"
-  // contract as live/LiveOverlay.svelte.
+  // Orchestrator's own projection (`$appStore.listingView`) and knows no
+  // Nostr and no workflow itself: same contract as live/LiveOverlay.svelte.
+  // OverlayLayer.svelte shows it while there is a view.
   //
-  // Events (Orchestrator wires them in Orchestrator.svelte):
-  //   open   { id }      — a listing row was clicked
-  //   gap    { lo, hi }  — "Load missing listings" of one gap
-  //   widen / narrow     — map search: switch between the two areas
-  //   close              — ✕
+  // What the person taps goes to the Orchestrator as a request:
+  //   requestOpenFromList(id)   — a listing row was clicked
+  //   requestListGap(lo, hi)    — "Load missing listings" of one gap
+  //   requestListScope(…)       — map search: switch between the two areas
+  //   requestCloseList()        — ✕
   //
   // The only thing computed here is how the times read: "Updated 2 min ago"
   // is re-rendered on a timer from the fetch time it is given.
 
-  import { createEventDispatcher } from 'svelte';
   import { getNow } from '../orchestrator/TimeSync';
-  import type { ListingViewState } from '../orchestrator/appStore';
+  import {
+    appStore, requestOpenFromList, requestListGap, requestListScope, requestCloseList,
+    type ListingViewState,
+  } from '../orchestrator/appStore';
   import { INTERACTION_MODE_LABELS } from '../hexmenu/domains';
   import { formatExpiry } from '../shared/formatExpiry';
   import ModalHeader from '../shared/ModalHeader.svelte';
 
-  export let view: ListingViewState;
-
-  const dispatch = createEventDispatcher();
+  // Mounted only while there is a view; the last one stays while it closes.
+  let view: ListingViewState;
+  $: if ($appStore.listingView) view = $appStore.listingView;
 
   // A snapshot of the validated time, taken when the list is shown and again when a new search or submit replaces the view.
   // It stays as it is until then (no ticker).
@@ -64,7 +65,7 @@
 </script>
 
 <div class="list modal-panel" role="region" aria-label="Search results">
-  <ModalHeader title="Results" onClose={() => dispatch('close')} />
+  <ModalHeader title="Results" onClose={requestCloseList} />
 
   <div class="info">
     <span class="area">{view.areaLabel}</span>
@@ -77,7 +78,7 @@
   <div class="rows">
     {#each view.rows as row (row.type === 'listing' ? row.id : row.key)}
       {#if row.type === 'listing'}
-        <button type="button" class="row" on:click={() => dispatch('open', { id: row.id })}>
+        <button type="button" class="row" on:click={() => requestOpenFromList(row.id)}>
           <span class="title">{row.title}</span>
           <span class="meta">{row.category} · expires {formatExpiry(row.expiresAt, now)}</span>
           <span class="badge">{INTERACTION_MODE_LABELS[row.interactionMode]}</span>
@@ -87,7 +88,7 @@
           <span>
             Listings published between {when(row.lo)} and {when(row.hi)} may be missing.
           </span>
-          <button type="button" class="action" on:click={() => dispatch('gap', { lo: row.lo, hi: row.hi })}>
+          <button type="button" class="action" on:click={() => requestListGap(row.lo, row.hi)}>
             Load missing listings
           </button>
         </div>
@@ -102,11 +103,11 @@
   {#if view.canWiden || view.canNarrow}
     <div class="foot">
       {#if view.canWiden}
-        <button type="button" class="action" on:click={() => dispatch('widen')}>Search wider area</button>
+        <button type="button" class="action" on:click={() => requestListScope('wider')}>Search wider area</button>
       {/if}
 
       {#if view.canNarrow}
-        <button type="button" class="action" on:click={() => dispatch('narrow')}>Back to nearby</button>
+        <button type="button" class="action" on:click={() => requestListScope('nearby')}>Back to nearby</button>
       {/if}
     </div>
   {/if}
@@ -115,18 +116,17 @@
 <style>
   /*
    * Placement: the half of the screen that belongs to the HexMenu — the left
-   * half in landscape, the top half in portrait (the panel layer takes the
-   * other half, see App.svelte). Edge distances are the corner buttons' own
-   * (--edge-gap, defined on .workspace in App.svelte, safe-area insets added
-   * on top/bottom exactly like there), so the list lines up with them on
-   * every device.
+   * half in landscape, the top half in portrait. Edge distances are the
+   * corner buttons' own (--edge-gap, defined on .workspace in App.svelte,
+   * safe-area insets added on top/bottom exactly like there), so the list
+   * lines up with them on every device.
    *
-   * Stacking: HexMenu (<= 15) < this list < EntityDetails. The details live
-   * inside .panel-layer (z 20), so the list sits just below it (18).
+   * Stacking: HexMenu (<= 15) < this list (18) < the profile (19) < the
+   * details of a record (20/22).
    */
   .list {
     --gap: var(--edge-gap, 10px);
-    --btn: 40px; /* corner-btn size in App.svelte */
+    --btn: 40px; /* corner-btn size in CornerButtons.svelte */
 
     top: calc(var(--gap) + env(safe-area-inset-top, 0px));
     left: var(--gap);

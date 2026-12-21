@@ -17,36 +17,29 @@
   // Mounted once, persistently, alongside HexMenu/Cesium — it owns a
   // standing relay connection, the mission tombstone watcher, and whatever LIVE
   // heartbeat/expansion is currently in progress, none of which should be
-  // torn down between individual user actions. New work arrives purely
-  // through a prop, not an imperative method call: the parent tracks the
-  // current pending intent as local reactive state and passes it straight
-  // through — plain prop-down + a reactive statement, no event bus, no
-  // wrapper/controller layer.
+  // torn down between individual user actions. New work arrives through the
+  // Store: whoever wants something calls a request function of appStore.ts
+  // (requestSubmit, requestDelete, …), the Orchestrator takes the waiting
+  // requests and carries each out once — no prop, no event bus, no wrapper.
+  // What it shows on screen it does not draw itself: the status pill, the
+  // result list and the LIVE card are components of the OverlayLayer that read
+  // what the Orchestrator writes into the Store.
   //
   // Exactly one workflow (a LIVE search/offer, a LISTING search/offer, a
-  // listing gap load or area switch, or a Mission publish) may run at a time. A new `submit`
-  // or `missionSubmit` value while one is already active is ignored — the
-  // only way to stop a running workflow is the Abort control this
-  // component renders itself, right below the rest of its workflow-status
-  // UI (relay connection, in-flight/sync state, errors, the current LIVE
-  // match; the LISTING result list is its own component,
-  // ListingResultList). `$appStore.inFlight` reflects
-  // exactly this "a workflow is active" state for any other consumer that
-  // needs it. `missionSubmit` drives its workflow through the same
-  // beginWorkflow/endWorkflow/activeWorkflowToken mechanism as `submit` —
-  // it is not a bounded operation of its own, just another workflow kind
-  // funneled through the existing infrastructure.
+  // listing gap load or area switch, or a Mission publish) may run at a time. A
+  // 'submit' or 'mission' request while one is already active is ignored — the
+  // only way to stop a running workflow is the "Abort" request, sent by the
+  // status pill. `$appStore.inFlight` reflects exactly this "a workflow is
+  // active" state. A mission publish drives its workflow through the same
+  // beginWorkflow/endWorkflow/activeWorkflowToken mechanism as 'submit'.
   //
-  // Two more props follow the exact same prop-down + reactive-statement
-  // pattern as `submit`, each its own small isolated operation rather than
-  // a bounded workflow (neither runs *through* beginWorkflow/endWorkflow):
-  // `deleteRequest` (owner deletion, bubbled up from cesium/EntityDetails.svelte
-  // via its parent) and `openDeepLink` (deep-link resolution: fetches one
-  // specific replaceable resource by author + d-tag if it isn't already
-  // known — App.svelte sets this from the current URL). `deleteRequest` is
+  // 'delete', 'importKey' and the deep link in `$appStore.deepLink` (fetches
+  // one specific replaceable resource by author + d-tag if it isn't already
+  // known) are each their own small isolated operation rather than a bounded
+  // workflow (none runs *through* beginWorkflow/endWorkflow). A delete is
   // however *refused* while a workflow is active (a delete racing an
   // in-flight publish of the same entity could leave the store showing
-  // something already deleted); `openDeepLink` is a pure read and stays
+  // something already deleted); the deep link is a pure read and stays
   // ungated.
   // -----------------------------------------------------------------------
 
@@ -84,11 +77,18 @@
   import { getKeypair, restoreKey } from './orchestrator/keyManager';
   import {
     appStore,
+    takeRequests,
+    openRecord,
+    settlePendingLink,
+    setConnectedRelays,
+    setRelaysLost,
+    setPublishing,
     type AppState,
     type ListingRecord,
     type MissionRecord,
-    type MissionLocation,
-    type MissionLanes,
+    type MissionSubmission,
+    type HexMenuPayload,
+    type OrchestratorRequest,
     type DeepLink,
   } from './orchestrator/appStore';
   import { runRelayPages, type PagedEvent, type RelayPageQuery } from './orchestrator/pagedQuery';
@@ -124,11 +124,8 @@
   import { sweepExpired, SWEEP_INTERVAL_MS } from './orchestrator/dbSweep';
   import { isInteractionMode, type LocationValue } from './hexmenu/domains';
   import { createLiveRuntime, type IngestHooks } from './live/liveRuntime';
-  import LiveOverlay from './live/LiveOverlay.svelte';
   import { LIVE_OFFLINE_NOTICE_SECS } from './live/liveTimings';
   import { diagLine } from './live/liveDiag'; // DIAG
-  import ListingResultList from './listing/ListingResultList.svelte';
-
   // ─── Tuning constants (orchestrator's own policy, not infrastructure) ──
 
   const LISTING_SEARCH_PRECISION_INITIAL = 5;
@@ -151,40 +148,53 @@
   const MISSION_SYNC_RETRY_MAX_MS = 300_000;
 
   // ═══════════════════════════════════════════════════════════════════
-  // Entry point (§1) — plain prop, no exported imperative methods
+  // Entry point (§1) — the requests in the Store
   // ═══════════════════════════════════════════════════════════════════
 
-  interface HexMenuPayload {
-    tags: string[][];
-    content: string;
+  // Windows and the menu ask for something by calling one of appStore.ts's request functions (requestSubmit,
+  // requestDelete, …); the Orchestrator takes what is waiting and carries it out once, oldest first.
+  $: if ($appStore.requests.length) for (const request of takeRequests()) handleRequest(request);
+
+  function handleRequest(request: OrchestratorRequest) {
+    switch (request.type) {
+      case 'submit':
+        void handleSubmit(request.payload, request.action);
+        break;
+      case 'delete':
+        void deleteOwn(request.id, request.kind);
+        break;
+      case 'mission':
+        void publishMission(request.mission);
+        break;
+      case 'importKey':
+        void importKey(request.input);
+        break;
+      case 'live':
+        live.tap(request.button, request.pillId);
+        break;
+      case 'openFromList':
+        openFromList(request.id);
+        break;
+      case 'listGap':
+        void loadListingGap(request.lo, request.hi);
+        break;
+      case 'listScope':
+        void switchListingScope(request.scope);
+        break;
+      case 'closeList':
+        closeListingList();
+        break;
+      case 'abort':
+        abortActiveWorkflow();
+        break;
+    }
   }
 
-  export let submit: { payload: HexMenuPayload; action: 'offer' | 'search' } | null = null;
-
-  $: if (submit) handleSubmit(submit.payload, submit.action);
-
   /**
-   * Owner-initiated deletion of one of the caller's own listings or
-   * missions (see cesium/EntityDetails.svelte's and missions/
-   * SwarmGovernance.svelte's Delete buttons). Same prop-down pattern as
-   * `submit` — no exported imperative method, no bind:this. `id` is the
-   * `${author}:${dTag}` logical id shown in the store; `kind` picks which
-   * of the two (otherwise identical) tombstone flows applies.
+   * A key pasted into the profile panel (see profile/ProfilePanel.svelte): a small isolated operation, not a
+   * workflow. The outcome goes back through the Store only — the running client keeps its old key, so success
+   * sets `reloadRequired`.
    */
-  export let deleteRequest: { id: string; kind: 'listing' | 'mission' } | null = null;
-
-  $: if (deleteRequest) deleteOwn(deleteRequest.id, deleteRequest.kind);
-
-  /**
-   * A key pasted into the profile panel (see profile/ProfilePanel.svelte).
-   * Same prop-down pattern as `deleteRequest`: a small isolated operation,
-   * not a workflow. The outcome goes back through the Store only — the
-   * running client keeps its old key, so success sets `reloadRequired`.
-   */
-  export let importKeyRequest: { input: string } | null = null;
-
-  $: if (importKeyRequest) importKey(importKeyRequest.input);
-
   async function importKey(input: string) {
     appStore.update((s) => ({ ...s, keyImportError: null }));
 
@@ -195,39 +205,11 @@
     );
   }
 
-  /**
-   * A newly created or edited mission (see missions/SwarmGovernance.svelte's
-   * Submit/Save). Same prop-down pattern as `submit` — and, unlike
-   * `deleteRequest`/`openDeepLink` below, a full workflow in the same sense
-   * as a LIVE or LISTING submit: publishMission() runs through
-   * beginWorkflow/endWorkflow/activeWorkflowToken and is refused while
-   * another workflow is active, same as handleSubmit(). Fed from two
-   * places — HexMenu's own "new mission" modal, and
-   * cesium/EntityLayer.svelte's "existing mission" card — both funnel into
-   * this one prop, same as any other Svelte event forwarding in this app.
-   */
-  export let missionSubmit: {
-    /** Chosen by the form: the same for every try it makes, so a second try replaces the first. */
-    dTag: string;
-    title: string;
-    description: string;
-    location: MissionLocation;
-    lanes: MissionLanes;
-  } | null = null;
-
-  $: if (missionSubmit) publishMission(missionSubmit);
-
-  /**
-   * A deep link (author + d-tag + domain) to fetch and bring into the Store
-   * if it isn't already known — the network-side half of opening a deep
-   * link (cesium/EntityLayer.svelte does the Store-side half: selecting it
-   * once present, across both listings and missions). The URL's domain
-   * segment decides the kind (`mission` → MISSION_KIND, any other domain →
-   * LISTING_KIND); the fetched event then goes through the normal
-   * receive pipeline (ingestRaw) — not a second discovery mechanism.
-   */
-  export let openDeepLink: DeepLink | null = null;
-
+  // A deep link (author + d-tag + domain) in `$appStore.deepLink` is fetched and brought into the Store if it isn't
+  // already known — the network-side half of opening a deep link (cesium/EntityLayer.svelte does the Store-side half:
+  // selecting it once present, across both listings and missions). The URL's domain segment decides the kind
+  // (`mission` → MISSION_KIND, any other domain → LISTING_KIND); the fetched event then goes through the normal
+  // receive pipeline (ingestRaw) — not a second discovery mechanism.
   // When the link is fetched: see the statement below startTimeDependent.
 
   // ─── Single active workflow (§1/§2 of the second review) ────────────
@@ -248,13 +230,12 @@
   // which renders the actual Abort control.
 
   let activeWorkflowToken: symbol | null = null;
-  /** The running workflow publishes: it cannot be aborted. What was published is in the person's list, to be deleted there. */
-  let publishing = false;
+  // `publishing` (in the Store): the running workflow publishes and cannot be aborted. What was published is in the person's list, to be deleted there.
 
   function beginWorkflow(publishes = false): symbol {
     const token = Symbol('workflow');
     activeWorkflowToken = token;
-    publishing = publishes;
+    setPublishing(publishes);
     appStore.update((s) => ({ ...s, inFlight: true, lastError: null }));
     return token;
   }
@@ -262,7 +243,7 @@
   /** The one and only place inFlight goes back to false — clears the workflow token first, so any already-in-flight await's guard check fails from this point on. */
   function endWorkflow(patch: Partial<AppState> = {}) {
     activeWorkflowToken = null;
-    publishing = false;
+    setPublishing(false);
     // lastError is reset here too (a patch can still set a fresh one): otherwise
     // a "still busy" notice from rejectWhileBusy() would outlive the workflow
     // that caused it.
@@ -311,21 +292,19 @@
   // ─── Nostr client lifecycle ─────────────────────────────────────────
 
   let client: NostrClient | null = null;
-  let connectedRelays = 0;
-  // For the ride's card: without a relay for a while, not just while the connections are built anew.
-  let relaysLost = false;
+  // `relaysLost` (in the Store), for the ride's card: without a relay for a while, not just while the connections are built anew.
   let lostTimer: ReturnType<typeof setTimeout> | undefined;
-  $: if (connectedRelays > 0) stopLostTimer();
+  $: if ($appStore.connectedRelays > 0) stopLostTimer();
   else startLostTimer();
 
   function startLostTimer() {
-    lostTimer ??= setTimeout(() => (relaysLost = true), LIVE_OFFLINE_NOTICE_SECS * 1000);
+    lostTimer ??= setTimeout(() => setRelaysLost(true), LIVE_OFFLINE_NOTICE_SECS * 1000);
   }
 
   function stopLostTimer() {
     clearTimeout(lostTimer);
     lostTimer = undefined;
-    relaysLost = false;
+    setRelaysLost(false);
   }
   /** Runs the cleanup of expired records (dbSweep.ts) every SWEEP_INTERVAL_MS. */
   /** Stops the regular sync of the clock with the time services (TimeSync.ts). */
@@ -368,7 +347,6 @@
   let listingSession: ListingSearchSession | null = null;
   /** The workflow token of the listing workflow the open list started, so closing the list only aborts its own work. */
   let listingWorkflowToken: symbol | null = null;
-  let openNonce = 0;
 
   // ─── Mission tombstone watcher (§4) — runs for the component's whole lifetime ──
 
@@ -672,7 +650,7 @@
       const record = cachedListings.get(`${link.author}:${link.dTag}`);
 
       if (record && !get(appStore).listings[record.id]) {
-        requestOpen(record, {
+        openRecord(record, {
           fly: record.content.interactionMode !== 'online' && !!record.location,
           temporary: true,
         });
@@ -1060,7 +1038,7 @@
     const published = cachedListings.get(`${client.pubkey}:${dTag}`);
 
     if (published) {
-      requestOpen(published, {
+      openRecord(published, {
         fly: interactionMode !== 'online' && !!published.location,
         temporary: false,
       });
@@ -1535,28 +1513,13 @@
     closeListingSession();
   }
 
-  function requestOpen(
-    record: ListingRecord | MissionRecord,
-    how: { fly: boolean; temporary: boolean },
-  ) {
-    appStore.update((st) => ({
-      ...st,
-      openRequest: {
-        record,
-        fly: how.fly,
-        temporary: how.temporary,
-        nonce: ++openNonce,
-      },
-    }));
-  }
-
   /** A row of the list was clicked: show the listing — and fly to it if it has a place. A listing that is not on the map gets a marker that lives as long as its panel. */
   function openFromList(id: string) {
     const record = cachedListings.get(id);
 
     if (!record) return;
 
-    requestOpen(record, {
+    openRecord(record, {
       fly: record.content.interactionMode !== 'online' && !!record.location,
       temporary: !get(appStore).listings[id],
     });
@@ -1682,20 +1645,14 @@
   // Mission mode
   // ═══════════════════════════════════════════════════════════════════
 
-  async function publishMission(payload: {
-    dTag: string;
-    title: string;
-    description: string;
-    location: MissionLocation;
-    lanes: MissionLanes;
-  }) {
+  async function publishMission(payload: MissionSubmission) {
     if (!client) {
       setError('Not connected yet — try again in a moment.');
       return;
     }
 
     if (activeWorkflowToken) {
-      rejectWhileBusy('missionSubmit');
+      rejectWhileBusy('mission');
       return;
     }
 
@@ -1703,7 +1660,7 @@
     await orFailed(token, () => sendMission(payload, token));
   }
 
-  async function sendMission(payload: NonNullable<typeof missionSubmit>, token: symbol) {
+  async function sendMission(payload: MissionSubmission, token: symbol) {
     if (!client) return;
 
     const { dTag } = payload;
@@ -1757,7 +1714,7 @@
     const published = get(appStore).missions[`${client.pubkey}:${dTag}`];
 
     if (published) {
-      requestOpen(published, { fly: true, temporary: false });
+      openRecord(published, { fly: true, temporary: false });
     }
   }
 
@@ -2028,7 +1985,7 @@
     rebuildConnections();
     // Back on screen: what was lost in the background does not count.
     stopLostTimer();
-    if (connectedRelays === 0) startLostTimer();
+    if (get(appStore).connectedRelays === 0) startLostTimer();
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -2052,11 +2009,7 @@
       ownPubkey: client!.pubkey,
     }));
 
-    client.onRelayCountChange(
-      (connected) => {
-        connectedRelays = connected;
-      },
-    );
+    client.onRelayCountChange(setConnectedRelays);
 
     client.onRelayFault((url, reason) => {
       void pipeline.reportRelayFault(url, reason);
@@ -2194,15 +2147,19 @@
     return timeDependentStarting;
   }
 
-  // Every link App.svelte passes down (the one of the URL, or one handed over by a second window) is fetched once,
+  // Every link in `$appStore.deepLink` (the one of the URL, one handed over by a second window, or a pasted one) is fetched once,
   // and only after the Nostr client exists and the local records are loaded: what it fetches is then judged against
   // what we already hold.
   let recordsLoaded = false;
   let fetchedLink: DeepLink | null = null;
-  $: if (recordsLoaded && openDeepLink && openDeepLink !== fetchedLink) {
-    fetchedLink = openDeepLink;
-    void fetchEntityByDeepLink(openDeepLink);
+  $: if (recordsLoaded && $appStore.deepLink && $appStore.deepLink !== fetchedLink) {
+    fetchedLink = $appStore.deepLink;
+    void fetchEntityByDeepLink(fetchedLink);
   }
+
+  // A link that came in (the address, a second window, a pasted text) opens once the app is open — the tour is closed
+  // — and it is known whether a ride runs.
+  $: if ($appStore.pendingLink && $appStore.liveRestored && !$appStore.appTour) settlePendingLink();
 
   onDestroy(() => {
     stopLostTimer();
@@ -2224,148 +2181,7 @@
 
     client?.disconnect();
   });
-
-  // ═══════════════════════════════════════════════════════════════════
-  // Workflow-status UI
-  // ═══════════════════════════════════════════════════════════════════
-
-  /** The LiveView is on screen: everything about a LIVE ride is said there, and the pill below is not shown. */
-  $: liveScreen = !!($appStore.live || $appStore.liveStart);
-
-  $: statusVisible =
-    !liveScreen &&
-    (connectedRelays === 0 || $appStore.inFlight || !!$appStore.lastError);
 </script>
 
 <svelte:window on:online={onOnline} on:offline={onOffline} />
 <svelte:document on:visibilitychange={onVisibilityChange} />
-
-{#if statusVisible}
-  <div class="orchestrator-status">
-    {#if connectedRelays === 0}
-      <span class="row warn">
-        Connecting…
-      </span>
-    {:else}
-      <span class="row">
-        {connectedRelays}
-        relay{connectedRelays === 1 ? '' : 's'}
-        connected
-      </span>
-    {/if}
-
-    {#if $appStore.inFlight}
-      <span class="row busy">
-        Synchronizing…
-      </span>
-
-      {#if !publishing}
-        <button
-          class="abort"
-          on:click={abortActiveWorkflow}
-        >
-          Abort
-        </button>
-      {/if}
-    {/if}
-
-    {#if $appStore.lastError}
-      <span class="row error">
-        {$appStore.lastError}
-      </span>
-    {/if}
-
-  </div>
-{/if}
-
-<!--
-  The search result list: presentational only, driven by the Orchestrator's
-  own projection ($appStore.listingView) — same "dumb component, Store
-  flows down, events flow up" contract as LiveOverlay below.
--->
-{#if $appStore.listingView}
-  <ListingResultList
-    view={$appStore.listingView}
-    on:open={(e) => openFromList(e.detail.id)}
-    on:gap={(e) => loadListingGap(e.detail.lo, e.detail.hi)}
-    on:widen={() => switchListingScope('wider')}
-    on:narrow={() => switchListingScope('nearby')}
-    on:close={closeListingList}
-  />
-{/if}
-
-<!--
-  From the tap that asks for a ride until "Close": the ride, or what keeps it
-  from starting. It takes the place of the pill above.
--->
-{#if liveScreen}
-  <LiveOverlay
-    record={$appStore.live}
-    start={$appStore.liveStart}
-    offline={relaysLost}
-    now={$appStore.liveNow}
-    on:pill={(e) => live.tap('pill', e.detail)}
-    on:accept={() => live.tap('accept')}
-    on:reject={() => live.tap('reject')}
-    on:cancel={() => live.tap('cancel')}
-    on:done={() => live.tap('done')}
-    on:again={() => live.tap('again')}
-    on:abort={() => live.tap('abort')}
-    on:finish={() => live.tap('finish')}
-    on:block={() => live.tap('block')}
-  />
-{/if}
-
-<style>
-  .orchestrator-status {
-    position: fixed;
-    left: 50%;
-    bottom: 1.5em;
-    transform: translateX(-50%);
-    z-index: 30;
-    display: flex;
-    align-items: center;
-    gap: 0.75em;
-    padding: 0.5em 1em;
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: 999px;
-    color: #fff;
-    font: 0.8em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  }
-
-  .row {
-    white-space: nowrap;
-  }
-
-  .row.warn {
-    color: #ffcc66;
-  }
-
-  .row.busy {
-    color: #2ae9c9;
-  }
-
-  .row.error {
-    color: #ff6b6b;
-  }
-
-  .abort {
-    background: transparent;
-    border: 1px solid #ff6b6b;
-    color: #ff6b6b;
-    font-weight: 600;
-    padding: 0.3em 0.85em;
-    border-radius: 999px;
-    cursor: pointer;
-    font-size: 1em;
-  }
-
-  .abort:hover,
-  .abort:focus-visible {
-    background: rgba(255, 107, 107, 0.12);
-  }
-</style>
