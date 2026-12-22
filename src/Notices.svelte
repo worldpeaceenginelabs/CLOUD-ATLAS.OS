@@ -102,18 +102,18 @@
 {/if}
 
 <style>
-  /* Tooltip: on the middle of the globe — two thirds across the screen in landscape, in the half below the menu in
-     portrait. A tap on it closes it. z-index 21: above the profile (19), below the details' panel (22). */
+  /* Tooltip: always at the same place, in portrait and landscape alike — bottom right, right-aligned, just above the
+     My location button (which sits at --edge-gap * 2 + 40px from the bottom and is 40px high). It slides in from the
+     right edge. A tap on it closes it. z-index 21: above the profile (19), below the details' panel (22). */
   .model-tooltip {
-    position: absolute;
+    position: fixed;
     z-index: 21;
     pointer-events: auto;
 
-    top: calc(50% + max(16px, env(safe-area-inset-top)));
-    left: 50%;
-    transform: translateX(-50%);
+    right: var(--edge-gap, 10px);
+    bottom: calc(var(--edge-gap, 10px) * 2 + 40px + env(safe-area-inset-bottom, 0px));
 
-    width: min(320px, calc(100% - 32px));
+    width: min(320px, calc(100% - var(--edge-gap, 10px) * 2 - 30px));
 
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
@@ -129,13 +129,23 @@
     text-align: center;
 
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    animation: tooltip-in 150ms ease-out;
   }
 
-  @media (orientation: landscape) {
+  @keyframes tooltip-in {
+    from {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
     .model-tooltip {
-      top: max(16px, env(safe-area-inset-top));
-      left: 66.6667%;
-      width: min(320px, calc(50% - 32px));
+      animation: none;
     }
   }
 
