@@ -195,6 +195,8 @@ final class Page {
         settings.setDatabaseEnabled(true);
         settings.setGeolocationEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        // The device's font size setting would enlarge the text only, not the layout, and cut it off.
+        settings.setTextZoom(100);
         // Without this, a link for a new window loads over the page: the page gets "beforeunload" and the
         // app tears itself down, although the link then opens somewhere else.
         settings.setSupportMultipleWindows(true);
