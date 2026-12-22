@@ -156,7 +156,7 @@
   });
 </script>
 
-<div class="modal-panel" class:picker-open={locationPickerOpen}>
+<div class="modal-panel half" class:picker-open={locationPickerOpen}>
   <ModalHeader title="Swarm Governance" onClose={closeMenuWindow} />
 
   <MissionForm

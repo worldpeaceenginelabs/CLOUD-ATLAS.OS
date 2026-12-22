@@ -148,7 +148,7 @@
   $: if ($appStore.shared === 'mission1' && takeShare('mission1')) void earnStar();
 </script>
 
-<div class="modal-panel">
+<div class="modal-panel half">
   <ModalHeader title={missionTitleMain} onClose={closeMenuWindow} />
 
   <div class="mission-frame">

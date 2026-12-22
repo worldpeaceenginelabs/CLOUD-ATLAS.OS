@@ -21,7 +21,7 @@
   }
 </script>
 
-<div class="modal-panel">
+<div class="modal-panel half">
   <ModalHeader title="Operator Agreement" onClose={closeMenuWindow} />
 
   <div class="scroll">

@@ -65,3 +65,13 @@
     width: 100%;
   }
 }
+
+/* Landscape: a .half window takes the full width of the left half. */
+@media (orientation: landscape) {
+  .modal-panel.half {
+    left: 0;
+    transform: translateY(-50%);
+    width: 100%;
+    max-width: 780px;
+  }
+}

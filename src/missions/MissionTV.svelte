@@ -11,7 +11,7 @@
   import { closeMissionTV } from '../orchestrator/appStore';
 </script>
 
-<div class="modal-panel">
+<div class="modal-panel half">
   <ModalHeader title="MissionTV" onClose={closeMissionTV} />
 
   <div class="stage">
@@ -146,6 +146,12 @@
     line-height: 1.6;
     color: rgba(255, 255, 255, 0.8);
     margin: 0;
+  }
+
+  @media (orientation: landscape) {
+    .coming-soon {
+      max-width: none;
+    }
   }
 
   @keyframes gradientBG {

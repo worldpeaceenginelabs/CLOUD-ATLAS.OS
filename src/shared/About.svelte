@@ -27,7 +27,7 @@
   }
 </script>
 
-<div class="modal-panel">
+<div class="modal-panel half">
   <ModalHeader title="About" onClose={closeAbout} />
 
   <!-- Only this area scrolls; the link bar below stays put. -->

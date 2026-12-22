@@ -11,7 +11,7 @@
   import { closeMenuWindow } from '../orchestrator/appStore';
 </script>
 
-<div class="modal-panel">
+<div class="modal-panel half">
   <ModalHeader title="Omnipedia" onClose={closeMenuWindow} />
 
   <div class="stage">
@@ -187,6 +187,12 @@
 
   .description:last-child {
     margin-bottom: 0;
+  }
+
+  @media (orientation: landscape) {
+    .coming-soon {
+      max-width: none;
+    }
   }
 
   @keyframes gradientBG {
