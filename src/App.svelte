@@ -379,17 +379,46 @@
     }
   }
 
-  /* Landscape: the quote takes turns with THE WORLD PEACE GAME (same pulse, half a period later). */
+  /* Landscape: the quote and THE WORLD PEACE GAME share one middle line and take turns. Both animations
+     get their names here, so they start together, also after the device is turned. */
   @media (orientation: landscape) {
+    .enter-text,
+    .twpg-text.under-enter {
+      animation:
+        gradientBG 5s ease infinite,
+        turnOut 10s infinite;
+    }
+
     .quote:not(.elsewhere) {
       position: absolute;
-      top: calc(33% + 18cqw);
+      top: calc(33% + 23.25cqw); /* the middle of THE WORLD PEACE GAME: its top + half a 7cqw line */
       left: 0;
       right: 0;
+      transform: translateY(-50%);
       margin: 0;
       max-width: none;
       font-style: normal;
-      animation: pulse 10s -5s infinite;
+      animation: turnIn 10s infinite;
+    }
+  }
+
+  @keyframes turnOut {
+    0%, 100% {
+      opacity: 1;
+    }
+
+    50% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes turnIn {
+    0%, 100% {
+      opacity: 0;
+    }
+
+    50% {
+      opacity: 1;
     }
   }
 
