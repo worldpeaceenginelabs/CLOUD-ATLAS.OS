@@ -201,7 +201,7 @@
     100% { background-position: 0% 50%; }
   }
 
-  @media (max-width: 768px) {
+  @media (orientation: portrait) {
     h1 {
       font-size: 2em;
     }

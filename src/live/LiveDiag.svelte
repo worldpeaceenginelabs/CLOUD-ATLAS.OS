@@ -51,7 +51,7 @@
 <style>
   /* Always on the side the ride's own card (LiveOverlay) is not on:
      desktop: the card is at the bottom, this window at the top;
-     mobile (up to 700 px, like the card): the card is at the top, this window at the bottom. */
+     portrait (like the card): the card is at the top, this window at the bottom. */
   .diag {
     position: fixed;
     z-index: 10002; /* above every window, as the page had it before the windows moved into the workspace */
@@ -73,7 +73,7 @@
     height: auto;
   }
 
-  @media (max-width: 700px) {
+  @media (orientation: portrait) {
     .diag {
       top: auto;
       left: 0;

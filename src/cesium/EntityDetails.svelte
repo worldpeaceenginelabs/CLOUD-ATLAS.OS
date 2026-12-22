@@ -748,9 +748,9 @@
     }
   }
 
-  /* Mobile/narrow viewports: the panel sits in the top half of the screen,
+  /* Portrait: the panel sits in the top half of the screen,
      centred, at the top. */
-  @media (max-width: 700px) {
+  @media (orientation: portrait) {
     .modal-panel {
       top: 0;
       left: 50%;
@@ -767,7 +767,7 @@
       max-height: 100%;
     }
   }
-  @media (max-width: 700px) and (prefers-reduced-motion: no-preference) {
+  @media (orientation: portrait) and (prefers-reduced-motion: no-preference) {
     .modal-panel {
       animation: slide-in-mobile 0.18s ease-out;
     }

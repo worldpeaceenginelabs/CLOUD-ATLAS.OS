@@ -58,7 +58,7 @@
   z-index: 9999;
 }
 
-@media (max-width: 700px) {
+@media (orientation: portrait) {
   .modal-panel {
     left: 50%;
     transform: translate(-50%, -50%);

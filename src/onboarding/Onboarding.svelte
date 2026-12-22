@@ -56,8 +56,7 @@
   const RECT_PADDING = 2;    // ... and outside a rectangular target
   const RECT_FALLBACK_RADIUS = 10; // for a target without rounded corners of its own
   const CARD_MAX_W = 380;
-  const CARD_MAX_W_WIDE = 520;     // on a wide screen there is room for a roomier card
-  const WIDE_SCREEN = 900;
+  const CARD_MAX_W_WIDE = 520;     // in landscape there is room for a roomier card
   const CARD_MAX_W_WELCOME = 460; // welcome cards are read, not glanced at
   const CARD_MAX_W_FULLSCREEN = 640; // prologue: wide, type-driven, no card chrome
   // .onb itself fades in over 0.35s (see CSS) — start the cascade only once
@@ -321,7 +320,7 @@
 
   $: wide = !!step?.wide;
   $: landscape = W > H;
-  $: spotlightMaxW = W >= WIDE_SCREEN ? CARD_MAX_W_WIDE : CARD_MAX_W;
+  $: spotlightMaxW = landscape ? CARD_MAX_W_WIDE : CARD_MAX_W;
   // Where a card right of the highlights starts: at the rail, unless the target itself
   // lies beyond it (MissionTV), then right next to the target.
   $: startRight = target.cx - target.w / 2 < railX ? railX : target.cx + target.w / 2 + CARD_GAP;

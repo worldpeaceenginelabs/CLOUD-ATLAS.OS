@@ -74,9 +74,9 @@
     right: 0;
   }
 
-  /* On a phone, or in portrait, a window reaches this corner, so the button
+  /* In portrait a window reaches this corner, so the button
      would peek out behind it: it goes away while any window is open. */
-  @media (max-width: 700px), (orientation: portrait) {
+  @media (orientation: portrait) {
     :global(body:has(.modal-panel)) .mission-tv-btn {
       display: none;
     }

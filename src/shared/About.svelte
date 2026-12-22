@@ -426,27 +426,12 @@
     border-radius: 8px;
   }
 
-  @media (max-width: 600px) {
+  @media (orientation: portrait) {
     .headline {
       font-size: 19px;
     }
 
     .textbox {
-      font-size: 13px;
-    }
-  }
-
-  @media (max-width: 400px) {
-    .headline {
-      font-size: 17px;
-    }
-
-    .textbox {
-      font-size: 12.5px;
-      line-height: 1.55;
-    }
-
-    .tagline {
       font-size: 13px;
     }
   }

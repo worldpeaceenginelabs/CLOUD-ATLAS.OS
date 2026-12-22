@@ -119,7 +119,7 @@
   </div>
 {/if}
 <style>
-  /* Sits in the middle of the left half (top half on narrow screens) — the
+  /* Sits in the middle of the left half (top half in portrait) — the
      half that belongs to the menu. Glass and the rest come from .modal-panel. */
   .modal-panel {
     top: 50%;
@@ -129,7 +129,7 @@
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
-  @media (max-width: 700px) {
+  @media (orientation: portrait) {
     .modal-panel {
       top: 25%;
       left: 50%;

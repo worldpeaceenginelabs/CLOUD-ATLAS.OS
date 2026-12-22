@@ -363,8 +363,8 @@
     }
   }
 
-  /* Mobile Layout */
-  @media (max-width: 768px) and (orientation: portrait) {
+  /* Portrait */
+  @media (orientation: portrait) {
     .picture-container {
       background: black;
       justify-content: center;
@@ -440,13 +440,6 @@
 
     50% {
       opacity: 1;
-    }
-  }
-
-  /* Very small screens (under 400px) */
-  @media (max-width: 400px) {
-    .quote {
-      font-size: 1em;
     }
   }
 </style>

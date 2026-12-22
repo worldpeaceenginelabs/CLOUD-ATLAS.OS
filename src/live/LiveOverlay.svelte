@@ -293,9 +293,9 @@
     padding: 1.1em 1.3em;
   }
 
-  /* On a phone the card sits at the top and grows with its content, up to 60%
+  /* In portrait the card sits at the top and grows with its content, up to 60%
      of the screen; the rest stays map. */
-  @media (max-width: 700px) {
+  @media (orientation: portrait) {
     .live-overlay {
       top: 0;
       bottom: auto;

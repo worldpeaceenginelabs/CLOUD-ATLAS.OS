@@ -215,20 +215,13 @@
     cursor: not-allowed;
   }
 
-  @media (max-width: 600px) {
+  @media (orientation: portrait) {
     .textbox {
       font-size: 13px;
     }
 
     .top-line {
       font-size: 14px;
-    }
-  }
-
-  @media (max-width: 400px) {
-    .textbox {
-      font-size: 12.5px;
-      line-height: 1.55;
     }
   }
 </style>
