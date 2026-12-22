@@ -41,6 +41,8 @@ export type OnboardingStep = TourView & {
   text: string;
   /** Shows a "coming soon" chip next to the title. */
   comingSoon?: boolean;
+  /** Card as wide as its area: right of the BBQ hex in landscape, edge to edge in portrait. */
+  wide?: boolean;
   /** Overrides the "Next" button label for this step only. */
   cta?: string;
   /**
@@ -122,6 +124,7 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
     menu: { mode: 'next' },
     target: 'm2',
     title: 'FREE YOUR WORLD',
+    wide: true,
     quote: WORLD_QUOTE,
     text:
       'Swarm Governance. Flip the script on any bad news! ' +

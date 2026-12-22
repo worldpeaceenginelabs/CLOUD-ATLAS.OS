@@ -99,6 +99,9 @@
   // viewport), so safe-area offsets etc. never matter.
   let W = 0;
   let H = 0;
+  // Left and right edge of the app's frame: the edges every window keeps to.
+  let frameLeft = 0;
+  let frameRight = 0;
   let shape: 'hex' | 'rect' = 'hex';
   let pointy = true; // hex orientation, read from the measured box
 
@@ -141,6 +144,9 @@
     const root = rootEl.getBoundingClientRect();
     W = root.width;
     H = root.height;
+    const frame = document.querySelector('.app-container')!.getBoundingClientRect();
+    frameLeft = frame.left - root.left;
+    frameRight = frame.right - root.left;
 
     const found = targetsOf(view).map(findNode).filter((el): el is Element => !!el);
     if (!found.length) return null;
@@ -313,22 +319,27 @@
   $: if (scrollEl && step && cardH && cardW) measureCard();
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
+  $: wide = !!step?.wide;
+  $: landscape = W > H;
   $: spotlightMaxW = W >= WIDE_SCREEN ? CARD_MAX_W_WIDE : CARD_MAX_W;
   // Where a card right of the highlights starts: at the rail, unless the target itself
   // lies beyond it (MissionTV), then right next to the target.
   $: startRight = target.cx - target.w / 2 < railX ? railX : target.cx + target.w / 2 + CARD_GAP;
   $: spaceRight = W - EDGE - startRight;
   // The card sits there as long as at least the narrow width is free, and shrinks with
-  // the free space (no jumps while resizing).
-  $: fitsRight = !isWelcome && spaceRight >= CARD_MAX_W;
-  $: cardW = Math.min(
-    isFullscreen ? CARD_MAX_W_FULLSCREEN : isWelcome ? CARD_MAX_W_WELCOME : fitsRight ? Math.min(CARD_MAX_W_WIDE, spaceRight) : spotlightMaxW,
-    Math.max(0, W - 2 * EDGE)
-  );
+  // the free space (no jumps while resizing). A wide step always sits there in landscape.
+  $: fitsRight = !isWelcome && (wide ? landscape : spaceRight >= CARD_MAX_W);
+  $: cardW = wide
+    ? frameRight - (landscape ? startRight : frameLeft)
+    : Math.min(
+        isFullscreen ? CARD_MAX_W_FULLSCREEN : isWelcome ? CARD_MAX_W_WELCOME : fitsRight ? Math.min(CARD_MAX_W_WIDE, spaceRight) : spotlightMaxW,
+        Math.max(0, W - 2 * EDGE)
+      );
   $: spaceLeft = target.cx - target.w / 2 - CARD_GAP - EDGE;
   $: cardLeft =
     side === 'right' ? startRight
     : side === 'left' ? target.cx - target.w / 2 - CARD_GAP - cardW
+    : wide ? frameLeft
     : clamp(target.cx - cardW / 2, EDGE, Math.max(EDGE, W - cardW - EDGE));
   $: belowTop = target.cy + target.h / 2 + CARD_GAP;
   $: aboveTop = target.cy - target.h / 2 - CARD_GAP - cardH;
