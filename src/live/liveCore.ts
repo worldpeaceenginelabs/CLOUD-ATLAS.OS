@@ -263,10 +263,9 @@ export type LiveAction =
   /** Send the own position and quick reply; the executor reads the device position and builds the message from the state, then reports back with `positionResult`. */
   | { type: 'sendPosition' }
   /**
-   * The person is alerted: vibration (long, short, short) and a notification with the phone's tone.
-   * `queued`: a request that waited in the line (see `alertsNow`).
+   * The person is alerted: vibration (long, short, short) and a notification with the phone's tone if the app is not seen (the app around the page decides).
    */
-  | { type: 'vibrate'; queued?: boolean }
+  | { type: 'vibrate' }
   /** The session is over: everything it holds outside this state goes (subscriptions, storage, caches, locks). */
   | { type: 'destroy' }
   /** The picture of the session that is over is closed. */
@@ -610,9 +609,6 @@ function onUserEnd(state: LiveState, kind: 'abort' | 'done'): LiveStep {
  */
 export const isDriversRide = (s: LiveState): boolean => s.role === 'provider' && s.status === 'ended' && s.endReason === 'partner_done';
 
-/** A request from the waiting line only alerts a driver who is not looking at the app, and only once until he looks again. */
-export const alertsNow = (queued: boolean, hidden: boolean, queuedAlerted: boolean): boolean => !queued || (hidden && !queuedAlerted);
-
 /** The other side has ended the match. Nothing is sent back. */
 function onPartnerEnd(state: LiveState, input: Extract<LiveInput, { type: 'partnerEnd' }>, now: number): LiveStep {
   const partner = partnerOf(state);
@@ -656,7 +652,10 @@ export function backToSearching(state: LiveState, notice: LiveNoticeCode, now: n
   }
   // Deadlines are only set with a validated time; without one the new claim's answer sets them.
   if (now !== null) s = resumeSearch(s, now);
-  return { state: s, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'revert' }] };
+  const actions: LiveAction[] = [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'revert' }];
+  // A request that moves up from the line alerts like a new one.
+  if (s.role === 'provider' && s.currentOffer) actions.push({ type: 'vibrate' });
+  return { state: s, actions };
 }
 
 // ─── positions and quick replies ──────────────────────────────────────

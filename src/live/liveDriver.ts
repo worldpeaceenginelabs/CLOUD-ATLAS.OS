@@ -41,10 +41,10 @@ function isCoordinate(v: unknown): v is { latitude: number; longitude: number } 
 
 function advanceQueue(state: DriverState): LiveStep {
   const [next, ...rest] = state.candidateQueue;
-  // A request that comes onto the screen after waiting in the line alerts only a driver who is not looking (`alertsNow`).
+  // A request that moves up from the line alerts like a new one.
   return {
     state: { ...state, currentOffer: next ?? null, candidateQueue: rest },
-    actions: next ? [{ type: 'syncStore' }, { type: 'vibrate', queued: true }] : [{ type: 'syncStore' }],
+    actions: next ? [{ type: 'syncStore' }, { type: 'vibrate' }] : [{ type: 'syncStore' }],
   };
 }
 
@@ -145,7 +145,7 @@ function onRequest(state: DriverState, input: ClaimInput, body: any, now: number
 
   // A heartbeat of a request that is known already only moves its end on.
   if (s.currentOffer?.pubkey === input.pubkey) {
-    return { state: { ...s, currentOffer: candidate }, actions: s.currentOffer.requestId === input.requestId ? [] : [{ type: 'syncStore' }, { type: 'vibrate' }] };
+    return { state: { ...s, currentOffer: candidate }, actions: s.currentOffer.requestId === input.requestId ? [] : [{ type: 'syncStore' }] };
   }
   if (s.candidateQueue.some((c) => c.pubkey === input.pubkey)) {
     return { state: { ...s, candidateQueue: s.candidateQueue.map((c) => (c.pubkey === input.pubkey ? candidate : c)) }, actions: [] };

@@ -82,12 +82,8 @@ final class Page {
 
         @JavascriptInterface
         public void alert() {
-            KeepService.alert(app);
-        }
-
-        @JavascriptInterface
-        public boolean hidden() {
-            return Page.hidden;
+            // In the foreground the page's vibration is enough.
+            if (Page.hidden) KeepService.alert(app);
         }
 
         /** The link that waits for the page, once; empty if there is none. */

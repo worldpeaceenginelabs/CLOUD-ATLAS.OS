@@ -852,6 +852,24 @@ test('a request that waited in the line vibrates when it comes onto the screen',
   assert.equal(vibrations(driver), 2, 'nothing comes up');
 });
 
+test('a request that moves up after a failed handshake vibrates too', () => {
+  const world = new SimWorld();
+  const first = world.peer('rider');
+  const second = world.peer('rider2');
+  const driver = world.peer('driver');
+  driver.start('provider', DRIVER);
+  first.start('requester', RIDER);
+  second.start('requester', RIDER);
+  world.advance(1);
+  first.offline = true;
+
+  driver.feed({ type: 'userAccept' });
+  assert.equal(vibrations(driver), 1);
+  world.advance(liveTimings.handshakeSecs + 1);
+  assert.equal(driver.status, 'searching');
+  assert.equal(vibrations(driver), 2, 'the second one comes up');
+});
+
 test('the matched rider gets the driver\'s vehicle with his position, the driver gets none of the rider', () => {
   const { world, rider, driver } = pair();
   driver.vehicle = { plate: 'ABC 123', color: 'red' };

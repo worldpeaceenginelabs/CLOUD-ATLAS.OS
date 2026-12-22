@@ -20,7 +20,6 @@ namespace CloudAtlasOS
     [ComVisible(true)]
     public class Shell
     {
-        internal Func<bool> Hidden;
         internal Action Alert;
         internal Action<string> Identified;
         /// <summary>A LIVE ride is running: no update is taken then.</summary>
@@ -29,11 +28,6 @@ namespace CloudAtlasOS
         public void alert()
         {
             Alert();
-        }
-
-        public bool hidden()
-        {
-            return Hidden();
         }
 
         /// <summary>The page's public key, which goes into the user agent.</summary>
@@ -170,8 +164,12 @@ namespace CloudAtlasOS
                 }
             };
 
-            shell.Hidden = () => WindowState == FormWindowState.Minimized;
-            shell.Alert = () => tray.ShowBalloonTip(5000, "Cloud Atlas OS", "LIVE update", ToolTipIcon.None);
+            // No notification while the window is the one in use.
+            shell.Alert = () =>
+            {
+                if (WindowState == FormWindowState.Minimized || ActiveForm != this)
+                    tray.ShowBalloonTip(5000, "Cloud Atlas OS", "LIVE update", ToolTipIcon.None);
+            };
             shell.Identified = pubkey =>
             {
                 Directory.CreateDirectory(Updater.Data);

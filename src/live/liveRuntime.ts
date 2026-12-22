@@ -40,7 +40,6 @@ import {
   type ClaimPurpose,
   type DriverState,
   isDriversRide,
-  alertsNow,
 } from './liveMatch';
 import {
   LIVE_TTL_SECS,
@@ -112,8 +111,6 @@ export type LiveRuntimeApi = ReturnType<typeof createLiveRuntime>;
  */
 const WITHOUT_TIME: ReadonlySet<LiveInput['type']> = new Set(['dismiss', 'cancel', 'userEnd', 'userAccept', 'userReject', 'userPill', 'partnerBlocked', 'acceptTimeout']);
 
-const appHidden = (): boolean => shell()?.hidden() ?? (typeof document !== 'undefined' && document.visibilityState === 'hidden');
-
 /** Browser only; must run within the tap that starts a ride. The service worker is what may show notifications. */
 function askToNotify() {
   if (typeof Notification === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -148,13 +145,6 @@ export function createLiveRuntime(host: LiveHost) {
   function liveBusy(): boolean {
     return !!liveState && (liveState.status === 'searching' || liveState.status === 'confirming' || liveState.status === 'matched');
   }
-
-  /** A request from the waiting line has alerted since the app was last looked at. */
-  let queuedAlerted = false;
-  const onVisibility = () => {
-    if (!appHidden()) queuedAlerted = false;
-  };
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
 
   let liveWasBusy = false;
   let releasePosition: (() => void) | null = null;
@@ -604,8 +594,6 @@ export function createLiveRuntime(host: LiveHost) {
         return;
 
       case 'vibrate':
-        if (!alertsNow(!!action.queued, appHidden(), queuedAlerted)) return;
-        if (action.queued) queuedAlerted = true;
         alertPerson();
         return;
 
@@ -995,7 +983,6 @@ export function createLiveRuntime(host: LiveHost) {
   /** The page goes away. A running session is not ended: it is stored and picked up again. */
   function destroy() {
     gone = true;
-    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     lookAtWaiters();
     stopLiveRuntime();
     clearTimeout(liveOrdersTimer);
