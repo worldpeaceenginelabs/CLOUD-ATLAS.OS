@@ -51,7 +51,7 @@
   });
 </script>
 
-<div class="backdrop bleed" on:click|self={closeTime} role="presentation">
+<div class="backdrop" on:click|self={closeTime} role="presentation">
   <div class="modal glass-window" role="dialog" aria-label="Event time">
     <ModalHeader title="Time" onClose={closeTime} />
 
@@ -81,6 +81,8 @@
 
 <style>
   .backdrop {
+    position: fixed;
+    inset: 0;
     /* Above every window, also the menu's (9999): Details opens it too. */
     z-index: 10000;
     display: flex;

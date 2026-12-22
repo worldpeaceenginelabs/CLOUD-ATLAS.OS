@@ -395,7 +395,7 @@
 
 {#if record}
   {#if !(record.kind === 'mission' && editing)}
-    <div class="backdrop bleed" on:click={() => canCloseOnBackdrop && close()} />
+    <div class="backdrop" on:click={() => canCloseOnBackdrop && close()} />
   {/if}
 
   <div class="modal-panel" class:editing={record.kind === 'mission' && editing} class:picker-open={locationPickerOpen} role="dialog" aria-modal="true">
@@ -525,6 +525,8 @@
   }
 
   .backdrop {
+    position: fixed;
+    inset: 0;
     z-index: 20;
     background: rgba(0, 0, 0, 0.35);
   }

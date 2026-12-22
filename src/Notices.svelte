@@ -58,7 +58,7 @@
 
 <!-- The app was opened with a link while this window runs. -->
 {#if $appStore.offeredLink}
-  <div class="link-backdrop bleed">
+  <div class="link-backdrop">
     <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Open link">
       <p>Open <b>{shortLink($appStore.offeredLink)}</b> here? Unsaved changes will be lost.</p>
       <div class="link-actions">
@@ -71,7 +71,7 @@
 
 <!-- A window of the menu is asked for while another has unsaved work in it. -->
 {#if $appStore.menuSwitch}
-  <div class="link-backdrop bleed">
+  <div class="link-backdrop">
     <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Close window">
       <p>Close this window? Your input will be lost.</p>
       <div class="link-actions">
@@ -83,7 +83,7 @@
 {/if}
 
 {#if $appStore.needApp}
-  <div class="link-backdrop bleed">
+  <div class="link-backdrop">
     <div class="link-dialog app-dialog glass-window" role="dialog" aria-modal="true" aria-label="Get the full app">
       <ModalHeader title="Get the full app" onClose={closeNeedApp} />
       <div class="app-body">
@@ -214,6 +214,8 @@
 
   /* The questions and the toast sit above every window, the menu's (9999) included. */
   .link-backdrop {
+    position: fixed;
+    inset: 0;
     z-index: 10001;
     display: flex;
     align-items: center;

@@ -1,13 +1,4 @@
 :root {
-  /* The safety distance to the display edge. Controls keep it, backgrounds bleed over it. */
-  --safe-top: calc(10px + env(safe-area-inset-top, 0px));
-  --safe-right: calc(10px + env(safe-area-inset-right, 0px));
-  --safe-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-  --safe-left: calc(10px + env(safe-area-inset-left, 0px));
-  --safe: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
-  --bleed: calc(-1 * var(--safe-top)) calc(-1 * var(--safe-right))
-    calc(-1 * var(--safe-bottom)) calc(-1 * var(--safe-left));
-
   font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
   line-height: 1.5;
   font-weight: 400;
@@ -512,13 +503,4 @@ select {
 
 .choice.soon .soon-badge {
   margin-left: 8px;
-}
-
-/* A dimmed layer behind a dialog: painted to the display edge (under the transparent
-   border), its content box stays inside the safety distance. */
-.bleed {
-  position: fixed;
-  inset: var(--bleed);
-  border: solid transparent;
-  border-width: var(--safe);
 }

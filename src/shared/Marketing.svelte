@@ -89,7 +89,7 @@
 
 <svelte:window on:keydown={onKeydown} />
 
-<div class="backdrop bleed" on:click={closeMarketing} />
+<div class="backdrop" on:click={closeMarketing} />
 <div class="modal-panel" role="dialog" aria-modal="true">
   <ModalHeader {title} onClose={closeMarketing} />
 
@@ -125,6 +125,8 @@
 
 <style>
   .backdrop {
+    position: fixed;
+    inset: 0;
     z-index: 10000; /* above the windows of the menu (9999) and the details (22) */
     background: rgba(0, 0, 0, 0.35);
   }

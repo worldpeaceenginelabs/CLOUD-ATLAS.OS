@@ -236,7 +236,7 @@
 
   {#if guideFor}
     <!-- A tap beside the dialog closes it. -->
-    <div class="backdrop bleed" role="presentation" on:click|self={() => (guideFor = null)}>
+    <div class="backdrop" role="presentation" on:click|self={() => (guideFor = null)}>
       <div class="dialog glass-window" role="dialog" aria-modal="true" aria-label="Keep your position shared">
         <h3>Keep your position shared</h3>
         <ol class="steps">
@@ -253,7 +253,7 @@
   {/if}
 
   {#if asking && view.confirm?.[asking]}
-    <div class="backdrop bleed">
+    <div class="backdrop">
       <div class="dialog glass-window" role="dialog" aria-modal="true" aria-label={view.confirm[asking]?.title}>
         <h3>{view.confirm[asking]?.title}</h3>
         {#if view.confirm[asking]?.plate}
@@ -453,6 +453,8 @@
   }
 
   .backdrop {
+    position: fixed;
+    inset: 0;
     z-index: 40;
     display: flex;
     align-items: center;

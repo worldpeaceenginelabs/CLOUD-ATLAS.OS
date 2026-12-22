@@ -127,7 +127,7 @@
       <source src="./cloudatlas8kzip.mp4" type="video/mp4" />
     </video>
 
-    <div class="overlay bleed"></div>
+    <div class="overlay"></div>
 
     {#if elsewhere}
       <!-- A second window stays on this picture: it only says where to go. -->
@@ -174,10 +174,30 @@
 
   /* The frame keeps the safety distance. translateZ makes it the containing block
      of fixed elements too, so every component starts at 0. It clips nothing. */
+  /* The safety distance to the display edge. Controls keep it, backgrounds bleed over it. */
+  :global(:root) {
+    --safe-top: calc(10px + env(safe-area-inset-top, 0px));
+    --safe-right: calc(10px + env(safe-area-inset-right, 0px));
+    --safe-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    --safe-left: calc(10px + env(safe-area-inset-left, 0px));
+    --safe: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    --bleed: calc(-1 * var(--safe-top)) calc(-1 * var(--safe-right))
+      calc(-1 * var(--safe-bottom)) calc(-1 * var(--safe-left));
+  }
+
   .app-container {
     position: fixed;
     inset: var(--safe);
     transform: translateZ(0);
+  }
+
+  /* Every dimmed layer behind a dialog: painted to the display edge (under the transparent
+     border), its content box stays inside the safety distance. */
+  .app-container :global(.backdrop),
+  .app-container :global(.link-backdrop) {
+    inset: var(--bleed) !important; /* over the windows' own inset: 0 */
+    border: solid transparent;
+    border-width: var(--safe);
   }
 
   .workspace {
@@ -251,6 +271,8 @@
   }
 
   .overlay {
+    position: fixed;
+    inset: var(--bleed);
     background: radial-gradient(
       ellipse at center,
       rgba(0, 0, 0, 0.2),

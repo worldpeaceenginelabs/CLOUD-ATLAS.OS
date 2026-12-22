@@ -27,7 +27,7 @@
   }
 </script>
 
-<div class="backdrop bleed">
+<div class="backdrop">
   <div class="card glass-window" role="dialog" aria-modal="true" aria-label={strings.firstStart.heading}>
     <h2>{strings.firstStart.heading}</h2>
 
@@ -75,6 +75,8 @@
 <style>
   /* Above the splash; it shows through, darkened and blurred. */
   .backdrop {
+    position: fixed;
+    inset: 0;
     z-index: 1200;
     display: flex;
     align-items: center;
