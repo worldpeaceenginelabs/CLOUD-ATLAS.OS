@@ -110,10 +110,12 @@
     z-index: 21;
     pointer-events: auto;
 
+    left: 0;
     right: 0;
     bottom: 50px;
 
-    width: min(320px, 100%);
+    margin-left: auto;
+    max-width: 320px;
 
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
@@ -281,12 +283,12 @@
 
   .toast {
     position: fixed;
-    left: 50%;
+    left: 0;
+    right: 0;
+    margin: 0 auto;
     bottom: 5.5em;
-    transform: translateX(-50%);
     z-index: 10001;
-    width: max-content;
-    max-width: 100%;
+    width: fit-content;
     padding: 0.7em 1.2em;
     border-radius: 999px;
     border: var(--glass-border);
