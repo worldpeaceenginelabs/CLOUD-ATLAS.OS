@@ -113,7 +113,7 @@
     right: 0;
     bottom: 50px;
 
-    width: min(320px, calc(100% - 30px));
+    width: min(320px, 100%);
 
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
@@ -220,7 +220,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 1em;
     background: rgba(0, 0, 0, 0.65);
   }
 
@@ -287,7 +286,7 @@
     transform: translateX(-50%);
     z-index: 10001;
     width: max-content;
-    max-width: calc(100% - 2em);
+    max-width: 100%;
     padding: 0.7em 1.2em;
     border-radius: 999px;
     border: var(--glass-border);

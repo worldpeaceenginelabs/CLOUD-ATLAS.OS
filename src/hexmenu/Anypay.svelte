@@ -55,8 +55,8 @@
 
   .modal {
     position: relative;
-    width: min(340px, var(--modal-max-width));
-    max-height: var(--modal-max-height);
+    width: min(340px, 100%);
+    max-height: 100%;
 
     /* Column: only .scroll scrolls, the header stays put. */
     display: flex;

@@ -133,8 +133,8 @@
     .modal-panel {
       top: 25%;
       left: 50%;
-      width: min(360px, var(--modal-max-width));
-      max-height: calc(50% - 2 * var(--modal-gap));
+      width: min(360px, 100%);
+      max-height: 50%;
     }
   }
 

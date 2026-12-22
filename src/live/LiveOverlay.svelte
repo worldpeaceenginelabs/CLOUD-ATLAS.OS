@@ -278,8 +278,8 @@
     left: 50%;
     transform: translateX(-50%);
     z-index: 30;
-    width: min(22em, var(--modal-max-width));
-    max-height: calc(100% - 5.5em - var(--modal-gap));
+    width: min(22em, 100%);
+    max-height: calc(100% - 5.5em);
     color: #fff;
     font: 0.85em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     text-align: center;
@@ -297,10 +297,10 @@
      of the screen; the rest stays map. */
   @media (max-width: 700px) {
     .live-overlay {
-      top: var(--modal-gap);
+      top: 0;
       bottom: auto;
-      width: var(--modal-max-width);
-      max-height: calc(60% - var(--modal-gap));
+      width: 100%;
+      max-height: 60%;
     }
   }
 
@@ -459,7 +459,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 1em;
     background: rgba(0, 0, 0, 0.65);
   }
 

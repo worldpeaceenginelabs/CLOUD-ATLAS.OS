@@ -136,7 +136,7 @@
     left: 50%;
     transform: translate(-50%, -50%);
     z-index: 10000;
-    width: min(380px, var(--modal-max-width));
+    width: min(380px, 100%);
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }

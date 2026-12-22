@@ -55,8 +55,8 @@
   .diag {
     position: fixed;
     z-index: 10002; /* above every window, as the page had it before the windows moved into the workspace */
-    top: 5px;
-    right: 8px;
+    top: 0;
+    right: 0;
     width: min(26em, 40vw);
     height: 32vh;
     display: flex;
@@ -76,9 +76,9 @@
   @media (max-width: 700px) {
     .diag {
       top: auto;
-      left: 5px;
-      right: 5px;
-      bottom: 5px;
+      left: 0;
+      right: 0;
+      bottom: 0;
       width: auto;
     }
 

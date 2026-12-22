@@ -130,7 +130,7 @@
     z-index: 18;
     width: 50%;
     /* leaves room at the bottom for the About button (bottom left) */
-    max-height: calc(100% - var(--btn) - var(--modal-gap));
+    max-height: calc(100% - var(--btn) - 10px);
     color: #fff;
     font: 1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
@@ -141,7 +141,7 @@
     .list {
       width: auto;
       right: 0;
-      max-height: calc(50% - var(--modal-gap));
+      max-height: 50%;
     }
   }
 

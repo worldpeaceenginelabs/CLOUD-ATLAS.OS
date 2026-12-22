@@ -94,8 +94,8 @@
   .modal {
     position: relative;
     min-width: 260px;
-    max-width: var(--modal-max-width);
-    max-height: var(--modal-max-height);
+    max-width: 100%;
+    max-height: 100%;
     color: #fff;
     text-align: center;
 

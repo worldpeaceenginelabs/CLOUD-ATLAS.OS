@@ -81,7 +81,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 1em;
     background: rgba(0, 0, 0, 0.55);
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
@@ -90,7 +89,7 @@
   .card {
     box-sizing: border-box;
     width: min(26em, 100%);
-    max-height: calc(100% - 2em);
+    max-height: 100%;
     overflow-y: auto;
     padding: 1.4em;
     color: #fff;

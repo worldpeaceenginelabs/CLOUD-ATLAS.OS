@@ -749,14 +749,14 @@
   }
 
   /* Mobile/narrow viewports: the panel sits in the top half of the screen,
-     centred, with the usual gap to the top and the sides. */
+     centred, at the top. */
   @media (max-width: 700px) {
     .modal-panel {
-      top: var(--modal-gap);
+      top: 0;
       left: 50%;
       transform: translateX(-50%);
-      width: var(--modal-max-width);
-      max-height: calc(50% - var(--modal-gap));
+      width: 100%;
+      max-height: 50%;
     }
 
     /* The edit form needs the room: it is placed like every other window.
@@ -764,7 +764,7 @@
     .modal-panel.editing {
       top: 50%;
       transform: translate(-50%, -50%);
-      max-height: var(--modal-max-height);
+      max-height: 100%;
     }
   }
   @media (max-width: 700px) and (prefers-reduced-motion: no-preference) {
