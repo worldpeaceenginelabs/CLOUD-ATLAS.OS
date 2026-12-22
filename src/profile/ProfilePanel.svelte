@@ -200,24 +200,19 @@
 
 <style>
   /* Placement like the search result list: the half of the screen that belongs
-     to the HexMenu (left in landscape, top in portrait), same distance to the
-     edges as the corner buttons. Glass, header and the column come from the
+     to the HexMenu (left in landscape, top in portrait). Glass, header and the column come from the
      global .modal-panel. Below EntityDetails (z-index 20): a record opened from
      a row appears on top, the profile stays open. */
   .profile {
-    --gap: var(--edge-gap, 10px);
     --btn: 40px; /* corner-btn size in CornerButtons.svelte */
 
-    top: calc(var(--gap) + env(safe-area-inset-top, 0px));
-    left: var(--gap);
+    top: 0;
+    left: 0;
     transform: none;
     z-index: 19;
-    width: min(520px, calc(50vw - 2 * var(--gap)));
+    width: min(520px, 50%);
     /* leaves room at the bottom for the About button (bottom left) */
-    max-height: calc(
-      100dvh - (var(--gap) + env(safe-area-inset-top, 0px)) -
-        (2 * var(--gap) + var(--btn) + env(safe-area-inset-bottom, 0px))
-    );
+    max-height: calc(100% - var(--btn) - var(--modal-gap));
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
@@ -225,8 +220,8 @@
   @media (orientation: portrait) {
     .profile {
       width: auto;
-      right: var(--gap);
-      max-height: calc(50dvh - (var(--gap) + env(safe-area-inset-top, 0px)) - var(--gap));
+      right: 0;
+      max-height: calc(50% - var(--modal-gap));
     }
   }
 

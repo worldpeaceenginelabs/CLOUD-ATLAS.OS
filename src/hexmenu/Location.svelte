@@ -125,7 +125,7 @@
     top: 50%;
     left: 25%;
     transform: translate(-50%, -50%);
-    width: min(360px, 44vw);
+    width: min(360px, 44%);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
@@ -134,7 +134,7 @@
       top: 25%;
       left: 50%;
       width: min(360px, var(--modal-max-width));
-      max-height: calc(50dvh - 2 * var(--modal-gap) - env(safe-area-inset-top, 0px));
+      max-height: calc(50% - 2 * var(--modal-gap));
     }
   }
 

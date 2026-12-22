@@ -366,7 +366,7 @@
     justify-content: center;
     align-items: center;
     gap: 18px;
-    padding: 12px 1.5rem calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 12px 1.5rem;
     border-top: 1px solid rgba(255, 215, 0, 0.18);
     background: rgba(0, 0, 0, 0.22);
   }

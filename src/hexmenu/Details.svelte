@@ -71,7 +71,7 @@
   }
 </script>
 
-<div class="backdrop" on:click={onBackdrop}>
+<div class="backdrop bleed" on:click={onBackdrop}>
   <div class="modal glass-window" role="dialog" aria-modal="true" aria-label="Details">
     <ModalHeader title="Details" onClose={() => dispatch('close')} />
 
@@ -221,8 +221,6 @@
 
 <style>
   .backdrop {
-    position: fixed;
-    inset: 0;
     background: rgba(0, 0, 0, 0.6);
     display: flex;
     align-items: center;

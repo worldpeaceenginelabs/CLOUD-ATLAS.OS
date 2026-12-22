@@ -395,7 +395,7 @@
 
 {#if record}
   {#if !(record.kind === 'mission' && editing)}
-    <div class="backdrop" on:click={() => canCloseOnBackdrop && close()} />
+    <div class="backdrop bleed" on:click={() => canCloseOnBackdrop && close()} />
   {/if}
 
   <div class="modal-panel" class:editing={record.kind === 'mission' && editing} class:picker-open={locationPickerOpen} role="dialog" aria-modal="true">
@@ -525,8 +525,6 @@
   }
 
   .backdrop {
-    position: fixed;
-    inset: 0;
     z-index: 20;
     background: rgba(0, 0, 0, 0.35);
   }
@@ -752,11 +750,11 @@
      centred, with the usual gap to the top and the sides. */
   @media (max-width: 700px) {
     .modal-panel {
-      top: calc(var(--modal-gap) + env(safe-area-inset-top, 0px));
+      top: var(--modal-gap);
       left: 50%;
       transform: translateX(-50%);
       width: var(--modal-max-width);
-      max-height: calc(50dvh - var(--modal-gap) - env(safe-area-inset-top, 0px));
+      max-height: calc(50% - var(--modal-gap));
     }
 
     /* The edit form needs the room: it is placed like every other window.

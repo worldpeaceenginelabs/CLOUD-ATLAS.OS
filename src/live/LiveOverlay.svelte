@@ -236,7 +236,7 @@
 
   {#if guideFor}
     <!-- A tap beside the dialog closes it. -->
-    <div class="backdrop" role="presentation" on:click|self={() => (guideFor = null)}>
+    <div class="backdrop bleed" role="presentation" on:click|self={() => (guideFor = null)}>
       <div class="dialog glass-window" role="dialog" aria-modal="true" aria-label="Keep your position shared">
         <h3>Keep your position shared</h3>
         <ol class="steps">
@@ -253,7 +253,7 @@
   {/if}
 
   {#if asking && view.confirm?.[asking]}
-    <div class="backdrop">
+    <div class="backdrop bleed">
       <div class="dialog glass-window" role="dialog" aria-modal="true" aria-label={view.confirm[asking]?.title}>
         <h3>{view.confirm[asking]?.title}</h3>
         {#if view.confirm[asking]?.plate}
@@ -279,7 +279,7 @@
     transform: translateX(-50%);
     z-index: 30;
     width: min(22em, var(--modal-max-width));
-    max-height: calc(100dvh - 5.5em - var(--modal-gap) - env(safe-area-inset-top, 0px));
+    max-height: calc(100% - 5.5em - var(--modal-gap));
     color: #fff;
     font: 0.85em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     text-align: center;
@@ -297,10 +297,10 @@
      of the screen; the rest stays map. */
   @media (max-width: 700px) {
     .live-overlay {
-      top: calc(var(--modal-gap) + env(safe-area-inset-top, 0px));
+      top: var(--modal-gap);
       bottom: auto;
       width: var(--modal-max-width);
-      max-height: calc(60dvh - var(--modal-gap) - env(safe-area-inset-top, 0px));
+      max-height: calc(60% - var(--modal-gap));
     }
   }
 
@@ -453,8 +453,6 @@
   }
 
   .backdrop {
-    position: fixed;
-    inset: 0;
     z-index: 40;
     display: flex;
     align-items: center;

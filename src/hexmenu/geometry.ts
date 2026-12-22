@@ -27,10 +27,13 @@ export interface HexPoint {
     row_: number
   ): HexPoint {
     const absRow = aRow + lrow;
-    const xOffset = absRow % 2 === 1 ? col_ / 2 : 0;
+    const xOffset = absRow % 2 !== 0 ? col_ / 2 : 0;
     const colShift = (aRow % 2 === 1 && lrow % 2 === 1) ? 1 : 0;
-    const x = (col + colShift) * col_ + xOffset;
-    const y = absRow * row_;
+    const radius = row_ * (BASE_R / BASE_ROW);
+    const halfWidth = (Math.sqrt(3) / 2) * radius;
+    // hex (0,0) touches the top and left edge
+    const x = halfWidth + (col + colShift) * col_ + xOffset;
+    const y = radius + absRow * row_;
     return { x, y };
   }
   
@@ -59,32 +62,32 @@ export interface HexPoint {
     row_: number,
     r: number
   ): { width: number; height: number } {
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    let maxX = 0, maxY = 0;
     for (let lrow = 0; lrow < minRows; lrow++) {
       for (let col = 0; col < minCols; col++) {
         const { x, y } = hexCenter(col, lrow, aCol, aRow, col_, row_);
-        minX = Math.min(minX, x - r);
         maxX = Math.max(maxX, x + r);
-        minY = Math.min(minY, y - r);
         maxY = Math.max(maxY, y + r);
       }
     }
-    return { width: maxX - minX, height: maxY - minY };
+    return { width: maxX, height: maxY };
   }
   
   // Decorative full-area background hex tiling (col_/row_ already scaled
-  // by the caller). Covers (vw × vh) plus a one-hex margin on every side.
-  export function computeBgHexes(vw: number, vh: number, col_: number, row_: number): HexPoint[] {
+  // by the caller). Hex (0,0) is the origin; the tiling runs from it over
+  // (vw × vh) and on by (beyondX, beyondY) to every side.
+  export function computeBgHexes(
+    vw: number, vh: number, beyondX: number, beyondY: number, col_: number, row_: number
+  ): HexPoint[] {
     if (!col_ || !row_) return [];
-    const cols = Math.ceil(vw / col_) + 3;
-    const rows = Math.ceil(vh / row_) + 3;
+    const left = Math.ceil(beyondX / col_) + 1;
+    const top = Math.ceil(beyondY / row_) + 1;
+    const cols = Math.ceil((vw + beyondX) / col_) + 1;
+    const rows = Math.ceil((vh + beyondY) / row_) + 1;
     const out: HexPoint[] = [];
-    for (let r = -1; r < rows; r++) {
-      for (let c = -1; c < cols; c++) {
-        const isOdd = r % 2 === 1;
-        const x = c * col_ + (isOdd ? col_ / 2 : 0);
-        const y = r * row_;
-        out.push({ x, y });
+    for (let r = -top; r < rows; r++) {
+      for (let c = -left; c < cols; c++) {
+        out.push(hexCenter(c, r, 0, 0, col_, row_));
       }
     }
     return out;

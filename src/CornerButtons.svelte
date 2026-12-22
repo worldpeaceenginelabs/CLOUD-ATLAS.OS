@@ -40,9 +40,7 @@
 {/if}
 
 <style>
-  /* Round-cornered glass buttons — look only, position comes from the per-button rules below.
-     --edge-gap is the distance from the screen edge, defined on .workspace in App.svelte
-     (the top/bottom edges add their safe-area inset on top of it). */
+  /* Round-cornered glass buttons — look only, position comes from the per-button rules below. */
   .corner-btn {
     position: absolute;
     z-index: 1000;
@@ -72,8 +70,8 @@
   /* MissionTV button (top right) */
   .mission-tv-btn {
     z-index: 25; /* behind the LIVE panel (30), above the details (22) */
-    top: calc(var(--edge-gap) + env(safe-area-inset-top, 0px));
-    right: var(--edge-gap);
+    top: 0;
+    right: 0;
   }
 
   /* On a phone, or in portrait, a window reaches this corner, so the button
@@ -86,13 +84,13 @@
 
   /* About button (bottom left) */
   .about-btn {
-    bottom: calc(var(--edge-gap) + env(safe-area-inset-bottom, 0px));
-    left: var(--edge-gap);
+    bottom: 0;
+    left: 0;
   }
 
   /* My location button (bottom right) */
   .locate-btn {
-    bottom: calc(var(--edge-gap) + env(safe-area-inset-bottom, 0px));
-    right: var(--edge-gap);
+    bottom: 0;
+    right: 0;
   }
 </style>

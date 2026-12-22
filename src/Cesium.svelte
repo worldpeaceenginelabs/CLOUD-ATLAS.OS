@@ -47,7 +47,7 @@
     position: fixed !important;
     left: 50% !important;
     right: auto !important;
-    bottom: env(safe-area-inset-bottom, 0px) !important;
+    bottom: 0 !important;
     transform: translateX(-50%);
     text-align: center;
   }

@@ -58,7 +58,7 @@
 
 <!-- The app was opened with a link while this window runs. -->
 {#if $appStore.offeredLink}
-  <div class="link-backdrop">
+  <div class="link-backdrop bleed">
     <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Open link">
       <p>Open <b>{shortLink($appStore.offeredLink)}</b> here? Unsaved changes will be lost.</p>
       <div class="link-actions">
@@ -71,7 +71,7 @@
 
 <!-- A window of the menu is asked for while another has unsaved work in it. -->
 {#if $appStore.menuSwitch}
-  <div class="link-backdrop">
+  <div class="link-backdrop bleed">
     <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Close window">
       <p>Close this window? Your input will be lost.</p>
       <div class="link-actions">
@@ -83,7 +83,7 @@
 {/if}
 
 {#if $appStore.needApp}
-  <div class="link-backdrop">
+  <div class="link-backdrop bleed">
     <div class="link-dialog app-dialog glass-window" role="dialog" aria-modal="true" aria-label="Get the full app">
       <ModalHeader title="Get the full app" onClose={closeNeedApp} />
       <div class="app-body">
@@ -103,17 +103,17 @@
 
 <style>
   /* Tooltip: always at the same place, in portrait and landscape alike — bottom right, right-aligned, just above the
-     My location button (which sits at --edge-gap * 2 + 40px from the bottom and is 40px high). It slides in from the
+     My location button (which is 40px high). It slides in from the
      right edge. A tap on it closes it. z-index 21: above the profile (19), below the details' panel (22). */
   .model-tooltip {
     position: fixed;
     z-index: 21;
     pointer-events: auto;
 
-    right: var(--edge-gap, 10px);
-    bottom: calc(var(--edge-gap, 10px) * 2 + 40px + env(safe-area-inset-bottom, 0px));
+    right: 0;
+    bottom: 50px;
 
-    width: min(320px, calc(100% - var(--edge-gap, 10px) * 2 - 30px));
+    width: min(320px, calc(100% - 30px));
 
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
@@ -214,8 +214,6 @@
 
   /* The questions and the toast sit above every window, the menu's (9999) included. */
   .link-backdrop {
-    position: fixed;
-    inset: 0;
     z-index: 10001;
     display: flex;
     align-items: center;
@@ -287,7 +285,7 @@
     transform: translateX(-50%);
     z-index: 10001;
     width: max-content;
-    max-width: calc(100vw - 2em);
+    max-width: calc(100% - 2em);
     padding: 0.7em 1.2em;
     border-radius: 999px;
     border: var(--glass-border);

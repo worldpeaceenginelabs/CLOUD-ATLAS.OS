@@ -127,7 +127,7 @@
       <source src="./cloudatlas8kzip.mp4" type="video/mp4" />
     </video>
 
-    <div class="overlay"></div>
+    <div class="overlay bleed"></div>
 
     {#if elsewhere}
       <!-- A second window stays on this picture: it only says where to go. -->
@@ -172,22 +172,17 @@
     overflow: hidden;
   }
 
+  /* The frame keeps the safety distance. translateZ makes it the containing block
+     of fixed elements too, so every component starts at 0. It clips nothing. */
   .app-container {
-    height: 100dvh;
-    width: 100vw;
-    box-sizing: border-box;
+    position: fixed;
+    inset: var(--safe);
+    transform: translateZ(0);
   }
 
   .workspace {
     position: fixed;
     inset: 0;
-    overflow: hidden; /* the globe layer is wider (or taller) than the screen */
-
-    /* Distance of every corner button (MissionTV top right, About bottom
-       left, My location bottom right; see CornerButtons.svelte) from the
-       screen edge. The top/bottom edges add their safe-area inset on top
-       of it. */
-    --edge-gap: 10px;
   }
 
   .background-layer {
@@ -207,18 +202,19 @@
      tooltip, the notice of the location dialog) uses the same two thirds. */
   .cesium-layer {
     position: absolute;
-    top: 0;
-    left: 0;
+    top: calc(-1 * var(--safe-top));
+    left: calc(-1 * var(--safe-left));
     z-index: 5;
     isolation: isolate;
-    width: 133.3333%;
-    height: 100%;
+    /* the added width keeps the globe's middle two thirds across the frame */
+    width: calc(133.3333% + 2 * var(--safe-left));
+    height: calc(100% + var(--safe-top) + var(--safe-bottom));
   }
 
   @media (orientation: portrait) {
     .cesium-layer {
-      width: 100%;
-      height: 133.3333%;
+      width: calc(100% + var(--safe-left) + var(--safe-right));
+      height: calc(133.3333% + 2 * var(--safe-top));
     }
   }
 
@@ -233,18 +229,18 @@
     flex-direction: column;
     text-align: center;
     background-color: #000;
-    height: 100dvh;
-    width: 100vw;
+    height: 100%;
+    width: 100%;
     position: relative;
-    overflow: hidden;
+    container-type: inline-size;
   }
 
   .picture {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
+    position: fixed;
+    top: calc(-1 * var(--safe-top));
+    left: calc(-1 * var(--safe-left));
+    width: 100vw;
+    height: 100dvh;
     object-fit: cover;
     z-index: 1;
     cursor: pointer;
@@ -255,11 +251,6 @@
   }
 
   .overlay {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
     background: radial-gradient(
       ellipse at center,
       rgba(0, 0, 0, 0.2),
@@ -285,11 +276,10 @@
   .enter-text {
     position: absolute;
     top: 33%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 100%;
-    text-align: center;
-    font-size: 30vw;
+    left: 0;
+    right: 0;
+    transform: translateY(-50%);
+    font-size: 30cqw;
     line-height: 1.2;
     cursor: pointer;
     z-index: 4;
@@ -298,12 +288,11 @@
 
   .twpg-text.under-enter {
     position: absolute;
-    top: calc(33% + 18vw);
-    left: 50%;
-    transform: translateX(-50%);
-    font-size: 4.3vw;
-    width: fit-content;
-    max-width: 100%;
+    top: calc(33% + 18cqw);
+    left: 0;
+    right: 0;
+    font-size: 7cqw;
+    white-space: nowrap;
     z-index: 4;
     pointer-events: none;
   }
@@ -354,13 +343,11 @@
   }
 
   /* Mobile Layout */
-  @media (max-width: 768px) {
+  @media (max-width: 768px) and (orientation: portrait) {
     .picture-container {
       background: black;
       justify-content: center;
       align-items: center;
-      padding-top: env(safe-area-inset-top, 0px);
-      padding-bottom: env(safe-area-inset-bottom, 0px);
     }
 
     .picture {
@@ -371,7 +358,7 @@
     .quote {
       color: black;
       position: absolute;
-      bottom: calc(10% + env(safe-area-inset-bottom, 0px));
+      bottom: 10%;
       font-size: 1.1em;
       padding: 0 1em;
       text-align: center;
@@ -382,17 +369,27 @@
     .enter-text {
       position: relative;
       top: auto;
-      left: auto;
       transform: none;
-      font-size: 30vw;
     }
 
     .twpg-text.under-enter {
       position: relative;
       top: auto;
-      left: auto;
       transform: none;
-      font-size: 7vw;
+    }
+  }
+
+  /* Landscape: the quote takes turns with THE WORLD PEACE GAME (same pulse, half a period later). */
+  @media (orientation: landscape) {
+    .quote:not(.elsewhere) {
+      position: absolute;
+      top: calc(33% + 18cqw);
+      left: 0;
+      right: 0;
+      margin: 0;
+      max-width: none;
+      font-style: normal;
+      animation: pulse 10s -5s infinite;
     }
   }
 

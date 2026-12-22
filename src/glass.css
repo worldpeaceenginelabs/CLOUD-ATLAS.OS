@@ -38,25 +38,21 @@
 /*
  * Modal windows (About, missions, Details, Location, ...).
  * A window = header bar (ModalHeader, stays put) + scrolling content.
- * Distance to all four screen edges: --modal-gap (plus safe area).
+ * Distance to all four screen edges: --modal-gap (inside the frame of App.svelte).
  */
 :root {
   --modal-gap: 10px;
-  --modal-max-height: calc(
-    100dvh - 2 * var(--modal-gap) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
-  );
-  --modal-max-width: calc(
-    100vw - 2 * var(--modal-gap) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)
-  );
+  --modal-max-height: calc(100% - 2 * var(--modal-gap));
+  --modal-max-width: calc(100% - 2 * var(--modal-gap));
 }
 
 .modal-panel {
   position: fixed;
   top: 50%;
-  left: 4vw;
+  left: 4%;
   transform: translateY(-50%);
 
-  width: min(640px, 44vw, var(--modal-max-width));
+  width: min(640px, 44%, var(--modal-max-width));
   max-height: var(--modal-max-height);
   box-sizing: border-box;
 

@@ -46,7 +46,7 @@
   // of the rest of "MENU GEOMETRY", because the scale calculation
   // below needs their live values too — including while dragging.
   let anchorCol = 0;
-  let anchorRow = 1; // visual starting row — intentional, keep as is
+  let anchorRow = 0;
 
   function applySize(width, height) {
     vw = width;
@@ -104,7 +104,8 @@
   // ─── BACKGROUND HEX TILES ───
   // Computed here (HexMenu owns the hex-system's scaling/layout) and
   // handed down to HexGrid.svelte, which only draws them.
-  $: bgHexes = computeBgHexes(vw, vh, COL, ROW);
+  // What the window has beyond vw × vh bounds the safety distance on each side.
+  $: bgHexes = computeBgHexes(vw, vh, window.innerWidth - vw, window.innerHeight - vh, COL, ROW);
 
   // ─── AMBIENT LIGHT ───
   let light;
@@ -1012,9 +1013,15 @@
     position: relative;
     width: 100%;
     height: 100%;
-    overflow: hidden;
-    background: #2b2b2b;
 }
+
+  /* The hex background runs on to the display edge. */
+  .hex-root::before {
+    content: '';
+    position: absolute;
+    inset: var(--bleed);
+    background: #2b2b2b;
+  }
 
   .light {
     position: absolute;
