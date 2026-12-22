@@ -14,7 +14,7 @@
   import { recall, remember, readVehicleDetails, saveVehicleDetails } from './orchestrator/deviceStore';
   import {
     BASE_COL, BASE_ROW, BASE_R, MIN_COLS_VISIBLE, MIN_ROWS_VISIBLE,
-    hexCenter, hexPath, computeNeededBox, computeBgHexes, wrapLabel, fitLabelFont,
+    hexCenter, hexPath, computeNeededBox, computeBgHexes, globeMiddleX, wrapLabel, fitLabelFont,
   } from './hexmenu/geometry';
   import { pick, location as deviceLocation } from './cesium/api';
   import { shell } from './shared/shell';
@@ -106,6 +106,14 @@
   // handed down to HexGrid.svelte, which only draws them.
   // What the window has beyond vw × vh bounds the safety distance on each side.
   $: bgHexes = computeBgHexes(vw, vh, window.innerWidth - vw, window.innerHeight - vh, COL, ROW);
+
+  // ─── GLOBE MIDDLE ───
+  // The globe layer, the loading bar and the zoom notice stand on this one value (landscape only).
+  const BBQ_COL = MODES.findIndex((m) => m.id === 'bbq');
+  $: if (rootEl && vw) {
+    const x = globeMiddleX(BBQ_COL, window.innerWidth - rootEl.getBoundingClientRect().left, COL, ROW);
+    document.documentElement.style.setProperty('--globe-x', `${x}px`);
+  }
 
   // ─── AMBIENT LIGHT ───
   let light;

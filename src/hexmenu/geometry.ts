@@ -73,6 +73,14 @@ export interface HexPoint {
     return { width: maxX, height: maxY };
   }
   
+  // Landscape: the globe's middle lies halfway between the right edge of the header
+  // hex in column `col` (BBQ) and the right display edge, in the coordinates of the grid.
+  export function globeMiddleX(col: number, screenRight: number, col_: number, row_: number): number {
+    const hex = hexCenter(col, 0, 0, 0, col_, row_);
+    const hexRight = hex.x + (Math.sqrt(3) / 2) * row_ * (BASE_R / BASE_ROW);
+    return (hexRight + screenRight) / 2;
+  }
+
   // Decorative full-area background hex tiling (col_/row_ already scaled
   // by the caller). Hex (0,0) is the origin; the tiling runs from it over
   // (vw × vh) and on by (beyondX, beyondY) to every side.

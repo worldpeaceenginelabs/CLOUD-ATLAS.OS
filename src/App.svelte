@@ -215,19 +215,18 @@
     height: 100%;
   }
 
-  /* The globe is centered in this box, and the box is a third
-     larger than the screen and starts at its edge, so the centre of the globe sits two thirds across (two thirds down
-     in portrait). z-index 5: above the hex background (HexGrid 2), below the menu hexagons (.hexmenu 10). Isolated, so
-     Cesium's own z-indexes cannot leak out. What the Overlay Layer puts on the globe's middle (the loading bar, the
-     tooltip, the notice of the location dialog) uses the same two thirds. */
+  /* The globe is centered in this box. The box starts at the display edge and is larger than the screen, so the
+     globe's middle lies at --globe-x in landscape (set by HexMenu.svelte) and two thirds down in portrait. z-index 5:
+     above the hex background (HexGrid 2), below the menu hexagons (.hexmenu 10). Isolated, so Cesium's own z-indexes
+     cannot leak out. What the Overlay Layer puts on the globe's middle (the loading bar, the notice of the location
+     dialog) uses the same place. */
   .cesium-layer {
     position: absolute;
     top: calc(-1 * var(--safe-top));
     left: calc(-1 * var(--safe-left));
     z-index: 5;
     isolation: isolate;
-    /* the added width keeps the globe's middle two thirds across the frame */
-    width: calc(133.3333% + 2 * var(--safe-left));
+    width: calc(2 * (var(--globe-x) + var(--safe-left)));
     height: calc(100% + var(--safe-top) + var(--safe-bottom));
   }
 

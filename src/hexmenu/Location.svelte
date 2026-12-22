@@ -323,10 +323,10 @@
   }
 
   .zoom-required {
-    /* On the middle of the globe: two thirds across in landscape (see .cesium-layer in App.svelte). */
+    /* On the middle of the globe: --globe-x across in landscape (see .cesium-layer in App.svelte). */
     position: fixed;
     top: 50%;
-    left: 66.6667%;
+    left: var(--globe-x);
     transform: translate(-50%, -50%);
     z-index: 9999;
 

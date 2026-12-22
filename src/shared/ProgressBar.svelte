@@ -54,12 +54,12 @@
 {/if}
 
 <style>
-  /* On the middle of the globe: two thirds across in landscape, two thirds down in portrait (see .cesium-layer in App.svelte).
+  /* On the middle of the globe: --globe-x across in landscape, two thirds down in portrait (see .cesium-layer in App.svelte).
      z-index 6: above the globe (5), below the menu hexagons (10). */
   .progress-container {
     position: absolute;
     top: 50%;
-    left: 66.6667%;
+    left: var(--globe-x);
     transform: translate(-50%, -50%);
     z-index: 6;
     background: var(--glass-bg);
