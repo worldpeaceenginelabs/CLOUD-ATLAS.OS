@@ -89,7 +89,7 @@
   }
 </script>
 
-<div class="modal-panel profile" role="dialog" aria-label={strings.profile.heading}>
+<div class="modal-panel side profile" role="dialog" aria-label={strings.profile.heading}>
   <ModalHeader title={strings.profile.heading} onClose={closeProfile} />
 
   <div class="scroll">
@@ -199,30 +199,12 @@
 </div>
 
 <style>
-  /* Placement like the search result list: the half of the screen that belongs
-     to the HexMenu (left in landscape, top in portrait). Glass, header and the column come from the
-     global .modal-panel. Below EntityDetails (z-index 20): a record opened from
+  /* Placement: .modal-panel.side (glass.css). Below EntityDetails (z-index 20): a record opened from
      a row appears on top, the profile stays open. */
   .profile {
-    --btn: 40px; /* corner-btn size in CornerButtons.svelte */
-
-    top: 0;
-    left: 0;
-    transform: none;
     z-index: 19;
-    width: min(520px, 50%);
-    /* leaves room at the bottom for the About button (bottom left) */
-    max-height: calc(100% - var(--btn) - 10px);
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  }
-
-  @media (orientation: portrait) {
-    .profile {
-      width: auto;
-      right: 0;
-      max-height: 50%;
-    }
   }
 
   /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */

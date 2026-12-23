@@ -64,7 +64,7 @@
   $: hasListings = view.rows.some((r) => r.type === 'listing');
 </script>
 
-<div class="list modal-panel" role="region" aria-label="Search results">
+<div class="list modal-panel side" role="region" aria-label="Search results">
   <ModalHeader title="Results" onClose={requestCloseList} />
 
   <div class="info">
@@ -115,34 +115,15 @@
 
 <style>
   /*
-   * Placement: the half of the screen that belongs to the HexMenu — the left
-   * half in landscape, the top half in portrait.
+   * Placement: .modal-panel.side (glass.css).
    *
    * Stacking: HexMenu (<= 15) < this list (18) < the profile (19) < the
    * details of a record (20/22).
    */
   .list {
-    --btn: 40px; /* corner-btn size in CornerButtons.svelte */
-
-    top: 0;
-    left: 0;
-    transform: none;
     z-index: 18;
-    width: 50%;
-    /* leaves room at the bottom for the About button (bottom left) */
-    max-height: calc(100% - var(--btn) - 10px);
     color: #fff;
     font: 1em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  }
-
-  /* Portrait: top half of the screen, full width. The MissionTV button is
-     hidden while the list is open (App.svelte), so no room is kept for it. */
-  @media (orientation: portrait) {
-    .list {
-      width: auto;
-      right: 0;
-      max-height: 50%;
-    }
   }
 
   /* Area name and age of the results, right under the header. A long area

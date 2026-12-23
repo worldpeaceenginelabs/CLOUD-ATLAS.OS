@@ -398,7 +398,7 @@
     <div class="backdrop" on:click={() => canCloseOnBackdrop && close()} />
   {/if}
 
-  <div class="modal-panel" class:editing={record.kind === 'mission' && editing} class:picker-open={locationPickerOpen} role="dialog" aria-modal="true">
+  <div class="modal-panel" class:side={!(record.kind === 'mission' && editing)} class:half={record.kind === 'mission' && editing} class:picker-open={locationPickerOpen} role="dialog" aria-modal="true">
     <ModalHeader title={record.kind === 'mission' ? 'Mission' : 'Listing'} onClose={close} />
 
     {#if record.kind === 'mission' && editing}
@@ -531,7 +531,7 @@
     background: rgba(0, 0, 0, 0.35);
   }
 
-  /* Position, size and glass come from the global .modal-panel. */
+  /* Position, size and glass come from glass.css: .side, and .half while a mission is edited. */
   .modal-panel {
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -740,33 +740,14 @@
   @keyframes slide-in {
     from {
       opacity: 0;
-      transform: translateY(-50%) translateX(12px);
+      transform: translateX(12px);
     }
     to {
       opacity: 1;
-      transform: translateY(-50%) translateX(0);
+      transform: translateX(0);
     }
   }
 
-  /* Portrait: the panel sits in the top half of the screen,
-     centred, at the top. */
-  @media (orientation: portrait) {
-    .modal-panel {
-      top: 0;
-      left: 50%;
-      transform: translateX(-50%);
-      width: 100%;
-      max-height: 50%;
-    }
-
-    /* The edit form needs the room: it is placed like every other window.
-       While a location is picked it is hidden (.picker-open). */
-    .modal-panel.editing {
-      top: 50%;
-      transform: translate(-50%, -50%);
-      max-height: 100%;
-    }
-  }
   @media (orientation: portrait) and (prefers-reduced-motion: no-preference) {
     .modal-panel {
       animation: slide-in-mobile 0.18s ease-out;
@@ -775,11 +756,11 @@
   @keyframes slide-in-mobile {
     from {
       opacity: 0;
-      transform: translateX(-50%) scale(0.96);
+      transform: scale(0.96);
     }
     to {
       opacity: 1;
-      transform: translateX(-50%) scale(1);
+      transform: scale(1);
     }
   }
 </style>
