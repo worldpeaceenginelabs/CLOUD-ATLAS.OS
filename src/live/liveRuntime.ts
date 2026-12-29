@@ -26,8 +26,6 @@ import {
   counterTagOf,
   searchCells,
   watchedPeer,
-  categoriesOf,
-  anypayOf,
   vehiclesOf,
   matchValuesOf,
   nextDeadline,
@@ -77,7 +75,7 @@ import {
 } from './liveSessionStore';
 import { createLiveWakeLock } from './wakeLock';
 import { shell } from '../shared/shell';
-import { diagReset, diagInfo, diagClock, diagLine, diagConnected, diagFrame, diagLink } from './liveDiag'; // DIAG
+import { diagLine } from './liveDiag'; // DIAG
 
 /** The hooks the pipeline's results go to. */
 export interface IngestHooks {
@@ -194,7 +192,6 @@ export function createLiveRuntime(host: LiveHost) {
 
   /** The validated time for "40 s ago" (overlay and map): asked every few seconds. */
   async function refreshLiveNow() {
-    if (liveState) diagState(); // DIAG
     if (!liveState) return;
     const liveNow = await getNow();
     if (liveNow !== null) appStore.update((s) => (s.liveNow === liveNow ? s : { ...s, liveNow }));
@@ -241,9 +238,7 @@ export function createLiveRuntime(host: LiveHost) {
     }
 
     stopLiveRuntime();
-    diagReset(); // DIAG
     apply(started.state.dTag, started);
-    diagState(); // DIAG
     return true;
   }
 
@@ -532,34 +527,8 @@ export function createLiveRuntime(host: LiveHost) {
     if (now !== null) dispatch(dTag, { type: 'tick' }, now);
   }
 
-  /** DIAG */
-  function diagState() {
-    const client = host.getClient();
-    if (client) {
-      client.onFrame = diagFrame;
-      client.onLink = diagLink;
-      diagConnected(client.getConnectedRelayUrls());
-    }
-    const s = liveState;
-    if (!s) return;
-    diagInfo('Rolle', s.role === 'provider' ? 'Fahrer' : 'Fahrgast');
-    diagInfo('Session', s.dTag.slice(-6));
-    diagInfo('Eigener Schlüssel', s.ownPubkey.slice(0, 8));
-    diagInfo('Status', `${s.status}${s.endReason ? ' (' + s.endReason + ')' : ''}`);
-    if (s.status !== 'searching' && s.status !== 'confirming' && s.status !== 'matched') return;
-    diagInfo('Standort', s.location ? `${s.location.latitude.toFixed(5)}, ${s.location.longitude.toFixed(5)}` : 'keiner');
-    diagInfo('Geohash', `${s.geohash} (Suchstufe ${s.expandLevel})`);
-    diagInfo('Kategorie', categoriesOf(s.content).join(',') || 'KEINE');
-    diagInfo('Fahrzeug', vehiclesOf(s.content).join(',') || 'KEINE');
-    diagInfo('AnyPay', anypayOf(s.content).join(',') || 'KEINE');
-    const time = cachedNow();
-    if (time === null) diagInfo('Zeit (UTC)', 'nicht geprüft');
-    else diagClock(time);
-  }
-
   function syncLiveStore() {
     if (!liveState) return;
-    diagState(); // DIAG
     const record = toLiveRecord(liveState);
     if (liveState.role === 'provider') record.vehicle = readVehicleDetails(vehiclesOf(liveState.content)[0]);
     appStore.update((s) => ({ ...s, live: record }));
@@ -714,7 +683,6 @@ export function createLiveRuntime(host: LiveHost) {
       const what = e?.kind === LIVE_KIND ? (e.tags?.find((t) => t[0] === 't')?.[1] ?? 'Claim') : 'Position';
       diagLine(`Eingang ${what} von ${e?.pubkey?.slice(0, 8)}: ${res.status}${res.reason ? ' – ' + res.reason : ''}${res.blacklisted ? ' (ABSENDER GESPERRT)' : ''}`);
     });
-    if (liveState?.dTag === dTag && liveState.role === 'provider') diagInfo('Angebot auf dem Schirm', liveState.currentOffer ? 'ja' : 'nein');
   }
 
   /** Publishes the session's claim. Body and tags are built from the state as it is AFTER the time check. */

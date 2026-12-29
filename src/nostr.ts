@@ -180,6 +180,9 @@ import {
   /** How long to wait for a relay's `OK`; later ones are ignored. */
   export const PUBLISH_CONFIRM_TIMEOUT_MS = 5000;
 
+  /** What happened to a relay's connection: made, never made, lost after it was made, or let go by us. */
+  export type RelayLink = 'open' | 'failed' | 'lost' | 'dropped';
+
   export interface ConfirmOptions {
     timeoutMs?: number;
   }
@@ -315,7 +318,7 @@ import {
     private relayConnectCallback: ((url: string) => void) | null = null;
     private relayQueryCounter = 0;
     /** Sends that wait for a relay's `OK`, by event id. A relay that connects meanwhile gets the message too. */
-    private pendingAcks = new Map<string, { msg: string; done: (delivered: boolean) => void }>();
+    private pendingAcks = new Map<string, { message: unknown[]; done: (delivered: boolean) => void }>();
     private closed = false;
   
     constructor(secretKey: Uint8Array, options: NostrClientOptions = {}) {
@@ -430,6 +433,7 @@ import {
       ws.onclose = null;
       ws.onmessage = null;
       ws.close();
+      this.onLink?.(url, 'dropped'); // DIAG
       this.endQueries(url);
     }
 
@@ -510,34 +514,36 @@ import {
         const ws = new WebSocket(url);
         // Held from the start, so that one that is still connecting can be dropped too.
         this.sockets.set(url, ws);
+        let opened = false;
   
         ws.onopen = () => {
           if (this.closed || this.blockedRelays.has(url)) {
             ws.close();
             return;
           }
+          opened = true;
           this.reconnectAttempts.delete(url);
           this.emitRelayCount();
           this.log('info', `Connected to ${url}`);
   
           // What still waits for an `OK` goes to this newly connected relay too.
-          for (const pending of this.pendingAcks.values()) ws.send(pending.msg);
+          for (const pending of this.pendingAcks.values()) this.send(url, ws, pending.message);
   
           // Replay the standing subscriptions (single-relay ones only to their own relay). One-shot queries are not
           // asked again: the same events would arrive twice in one answer.
           for (const sub of this.subscriptions.values()) {
             if (sub.onGone || (sub.relayUrl && sub.relayUrl !== url)) continue;
-            ws.send(JSON.stringify(['REQ', sub.id, sub.filter]));
+            this.send(url, ws, ['REQ', sub.id, sub.filter]);
           }
 
-          this.onLink?.(url, true); // DIAG
+          this.onLink?.(url, 'open'); // DIAG
           this.relayConnectCallback?.(url);
         };
   
         ws.onclose = () => {
           this.sockets.delete(url);
           this.endQueries(url);
-          this.onLink?.(url, false); // DIAG
+          this.onLink?.(url, opened ? 'lost' : 'failed'); // DIAG
           this.emitRelayCount();
           this.scheduleReconnect(url);
         };
@@ -578,8 +584,11 @@ import {
       this.relayCountCallback(this.getConnectedRelayCount(), this.relays.length);
     }
   
-    /** DIAG: a connection was made, or closed by the other side or the network. */
-    onLink?: (relayUrl: string, up: boolean) => void;
+    /** DIAG: every change of a relay's connection. */
+    onLink?: (relayUrl: string, link: RelayLink) => void;
+
+    /** DIAG: sees every message sent to a relay. */
+    onSend?: (relayUrl: string, message: unknown[]) => void;
 
     /** DIAG: sees every message a relay sends. */
     onFrame?: (relayUrl: string, data: unknown[]) => void;
@@ -624,10 +633,16 @@ import {
 
     // ─── Publishing ─────────────────────────────────────────────────────
   
+    /** The one place where something is sent to a relay. */
+    private send(url: string, ws: WebSocket, message: unknown[]): void {
+      ws.send(JSON.stringify(message));
+      this.onSend?.(url, message); // DIAG
+    }
+
     /** Broadcast a signed event message to all connected relays. */
-    private broadcast(msg: string): void {
-      for (const ws of this.sockets.values()) {
-        if (ws.readyState === WebSocket.OPEN) ws.send(msg);
+    private broadcast(message: unknown[]): void {
+      for (const [url, ws] of this.sockets) {
+        if (ws.readyState === WebSocket.OPEN) this.send(url, ws, message);
       }
     }
   
@@ -643,7 +658,7 @@ import {
         content: input.content ?? '',
       };
       const event = finalizeEvent(template, this.sk);
-      this.broadcast(JSON.stringify(['EVENT', event]));
+      this.broadcast(['EVENT', event]);
       return event;
     }
 
@@ -664,10 +679,10 @@ import {
      * too. Afterwards the event is not held any more.
      */
     sendConfirmed(event: NostrEvent, options: ConfirmOptions = {}): Promise<boolean> {
-      const msg = JSON.stringify(['EVENT', event]);
+      const message = ['EVENT', event];
       return new Promise((resolve) => {
         const pending = {
-          msg,
+          message,
           done: (delivered: boolean) => {
             clearTimeout(timer);
             if (this.pendingAcks.get(event.id) === pending) this.pendingAcks.delete(event.id);
@@ -678,7 +693,7 @@ import {
 
         // Registered BEFORE sending, so no answer can slip by.
         this.pendingAcks.set(event.id, pending);
-        this.broadcast(msg);
+        this.broadcast(message);
       });
     }
 
@@ -711,7 +726,7 @@ import {
   
       for (const [url, ws] of this.sockets) {
         if (relayUrl && relayUrl !== url) continue;
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(['REQ', id, filter]));
+        if (ws.readyState === WebSocket.OPEN) this.send(url, ws, ['REQ', id, filter]);
       }
   
       return {
@@ -727,7 +742,7 @@ import {
       this.subscriptions.delete(id);
       for (const [url, ws] of this.sockets) {
         if (sub?.relayUrl && sub.relayUrl !== url) continue;
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(['CLOSE', id]));
+        if (ws.readyState === WebSocket.OPEN) this.send(url, ws, ['CLOSE', id]);
       }
     }
   
@@ -743,8 +758,8 @@ import {
       for (const [url, ws] of this.sockets) {
         if (sub.relayUrl && sub.relayUrl !== url) continue;
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(['CLOSE', id]));
-          ws.send(JSON.stringify(['REQ', id, newFilter]));
+          this.send(url, ws, ['CLOSE', id]);
+          this.send(url, ws, ['REQ', id, newFilter]);
         }
       }
     }
@@ -815,6 +830,7 @@ import {
   
       return new Promise((resolve) => {
         let settled = false;
+        let timeout: ReturnType<typeof setTimeout> | undefined;
         const finish = (timedOut: boolean) => {
           if (settled) return;
           settled = true;
@@ -841,7 +857,6 @@ import {
           });
         };
   
-        const timeout = setTimeout(() => finish(true), timeoutMs);
         const answered = (relayUrl: string) => {
           if (!open.delete(relayUrl) || open.size > 0) return;
           clearTimeout(timeout);
@@ -864,6 +879,9 @@ import {
           undefined,
           answered,
         );
+
+        // The wait starts once the request is sent: whoever times it from the send is done first.
+        timeout = setTimeout(() => finish(true), timeoutMs);
       });
     }
   
@@ -891,6 +909,7 @@ import {
 
       return new Promise((resolve) => {
         let settled = false;
+        let timeout: ReturnType<typeof setTimeout> | undefined;
 
         const finish = (complete: boolean) => {
           if (settled) return;
@@ -899,8 +918,6 @@ import {
           this.unsubscribe(subId);
           resolve({ complete, events });
         };
-
-        const timeout = setTimeout(() => finish(false), options.timeoutMs ?? 20000);
 
         this.subscribe(
           subId,
@@ -917,6 +934,9 @@ import {
             if (relayUrl === url) finish(false);
           },
         );
+
+        // As in query(): the wait starts once the request is sent.
+        timeout = setTimeout(() => finish(false), options.timeoutMs ?? 20000);
       });
     }
 
@@ -949,7 +969,7 @@ import {
      */
     sendEncrypted(toPubkey: string, plaintext: string, createdAt: number, tags: string[][] = [], kind?: number): NostrEvent {
       const event = this.signEncrypted(toPubkey, plaintext, createdAt, tags, kind);
-      this.broadcast(JSON.stringify(['EVENT', event]));
+      this.broadcast(['EVENT', event]);
       this.log('info', `Encrypted event sent to ${toPubkey.slice(0, 8)}`);
       return event;
     }

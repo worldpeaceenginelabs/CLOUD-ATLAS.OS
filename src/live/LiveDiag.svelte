@@ -1,10 +1,10 @@
 <script lang="ts">
-  // DIAG: temporary status window for LIVE (see liveDiag.ts). Mobile: at the bottom, desktop: on the right.
-  import { liveDiag, diagShown, diagKey, diagTyped, diagText, DIAG_VERSION } from './liveDiag';
+  // DIAG: temporary diagnosis window (see liveDiag.ts): a card over the whole screen.
+  import ModalHeader from '../shared/ModalHeader.svelte';
+  import { liveDiag, diagShown, diagKey, diagTyped, diagClose, diagOverview, diagRows, diagText, runConnectionTest, DIAG_COLUMNS, DIAG_VERSION } from './liveDiag';
 
-  let open = true;
   let copied = '';
-  let text: HTMLPreElement;
+  let body: HTMLDivElement;
 
   const isField = (t: EventTarget | null): t is HTMLInputElement | HTMLTextAreaElement =>
     t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement;
@@ -24,7 +24,7 @@
       copied = 'Kopiert';
     } catch {
       // No clipboard: select the text, so it can be copied by hand.
-      getSelection()?.selectAllChildren(text);
+      getSelection()?.selectAllChildren(body);
       copied = 'Markiert';
     }
     setTimeout(() => (copied = ''), 2000);
@@ -34,69 +34,116 @@
 <svelte:window on:keydown|capture={onKey} on:input|capture={onInput} />
 
 {#if $diagShown}
-  <div class="diag" class:closed={!open}>
-    <div class="head">
-      <strong>{DIAG_VERSION}</strong>
-      {#if open}
-        <button type="button" on:click={copy}>{copied || 'Kopieren'}</button>
-      {/if}
-      <button type="button" on:click={() => (open = !open)}>{open ? 'Zu' : 'Auf'}</button>
+  <div class="modal-panel diag">
+    <ModalHeader title={DIAG_VERSION} onClose={diagClose} />
+
+    <div class="body" bind:this={body}>
+      <div class="overview">
+        {#each diagOverview($liveDiag) as [label, value]}
+          <div>{label}: <strong>{value}</strong></div>
+        {/each}
+        <button type="button" disabled={$liveDiag.testing} on:click={runConnectionTest}>Verbindungstest</button>
+      </div>
+
+      <div class="table">
+        <table>
+          <thead>
+            <tr>
+              {#each DIAG_COLUMNS as column}
+                <th>{column}</th>
+              {/each}
+            </tr>
+          </thead>
+          <tbody>
+            {#each diagRows($liveDiag) as row}
+              <tr>
+                {#each row as cell}
+                  <td>{cell}</td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="log">
+        <div class="log-head">
+          <strong>Verlauf</strong>
+          <button type="button" on:click={copy}>{copied || 'Kopieren'}</button>
+        </div>
+        <pre>{$liveDiag.lines.join('\n')}</pre>
+      </div>
     </div>
-    {#if open}
-      <pre bind:this={text}>{diagText($liveDiag)}</pre>
-    {/if}
   </div>
 {/if}
 
 <style>
-  /* Always on the side the ride's own card (LiveOverlay) is not on:
-     desktop: the card is at the bottom, this window at the top;
-     portrait (like the card): the card is at the top, this window at the bottom. */
+  /* Placement and look: .modal-panel (glass.css), here over the whole screen and above every window. */
   .diag {
-    position: fixed;
-    z-index: 10002; /* above every window, as the page had it before the windows moved into the workspace */
-    top: 0;
-    right: 0;
-    width: min(26em, 40vw);
-    height: 32vh;
-    display: flex;
-    flex-direction: column;
-    background: rgba(10, 12, 18, 0.94);
-    border: 1px solid #ffd27a;
-    border-radius: 10px;
+    z-index: 10002;
+    width: 100%;
+    height: 100%;
     color: #fff;
+    text-align: left;
     font: 12px ui-monospace, Menlo, Consolas, monospace;
   }
 
-  .diag.closed {
-    width: auto;
-    height: auto;
-  }
-
-  @media (orientation: portrait) {
-    .diag {
-      top: auto;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      width: auto;
-    }
-
-    .diag.closed {
-      left: auto;
-    }
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
-  }
-
-  .head strong {
+  .body {
     flex: 1;
-    color: #ffd27a;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 14px 14px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .overview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 18px;
+  }
+
+  .table,
+  .log {
+    flex: 1;
+    min-height: 0;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .table {
+    overflow: auto;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  th,
+  td {
+    padding: 4px 8px;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  th {
+    color: rgba(255, 255, 255, 0.65);
+  }
+
+  .log {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .log-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 8px;
   }
 
   button {
@@ -106,6 +153,12 @@
     color: #fff;
     font: inherit;
     padding: 4px 12px;
+    cursor: pointer;
+  }
+
+  button:disabled {
+    opacity: 0.4;
+    pointer-events: none;
   }
 
   pre {
@@ -116,7 +169,5 @@
     overflow: auto;
     white-space: pre-wrap;
     word-break: break-all;
-    user-select: text;
-    -webkit-user-select: text;
   }
 </style>

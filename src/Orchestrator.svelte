@@ -73,7 +73,7 @@
     deviceTimeZone,
     type ListingModelPolicy,
   } from './orchestrator/SharedValidationRules';
-  import { getNow } from './orchestrator/TimeSync';
+  import { getNow, cachedNow } from './orchestrator/TimeSync';
   import { getKeypair, restoreKey } from './orchestrator/keyManager';
   import {
     appStore,
@@ -125,7 +125,7 @@
   import { isInteractionMode, type LocationValue } from './hexmenu/domains';
   import { createLiveRuntime, type IngestHooks } from './live/liveRuntime';
   import { LIVE_OFFLINE_NOTICE_SECS } from './live/liveTimings';
-  import { diagLine } from './live/liveDiag'; // DIAG
+  import { diagAttach, diagLine } from './live/liveDiag'; // DIAG
   // ─── Tuning constants (orchestrator's own policy, not infrastructure) ──
 
   const LISTING_SEARCH_PRECISION_INITIAL = 5;
@@ -2009,6 +2009,7 @@
       ownPubkey: client!.pubkey,
     }));
 
+    diagAttach(client, cachedNow); // DIAG: counts from the first connection on
     client.onRelayCountChange(setConnectedRelays);
 
     client.onRelayFault((url, reason) => {
