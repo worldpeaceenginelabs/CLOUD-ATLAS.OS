@@ -68,6 +68,25 @@ final class Page {
     /** The version whose deadline runs, 0 if none. */
     private static long awaited;
 
+    /** What the screen hears about the start of the page. */
+    interface Screen {
+        /** A page is loading; the message stays until it runs. */
+        void starting(String message);
+
+        /** The web app has reported that it runs. */
+        void running();
+
+        /** It did not in time, and there is no version to go back to. */
+        void notStarted();
+    }
+
+    /** The screen that shows the app, null while there is none. */
+    static Screen screen;
+    /** The page that was loaded last has reported that it runs. */
+    static volatile boolean running;
+    /** It did not in time and there was nothing to go back to: the next visit loads it again. */
+    static boolean failed;
+
     private Page() {}
 
     /** A WebView that never learns that its window is hidden, otherwise the page gets paused. */
@@ -101,6 +120,11 @@ final class Page {
         public void started(String relays) {
             Updater.confirm(app, loaded);
             Page.saveRelays(app, relays);
+            running = true;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                failed = false;
+                if (screen != null) screen.running();
+            });
         }
 
         /** The link that waits for the page, once; empty if there is none. */
@@ -259,8 +283,9 @@ final class Page {
                 Context base = ((MutableContextWrapper) v.getContext()).getBaseContext();
                 destroy();
                 WebView fresh = get(base);
-                if (parent != null) parent.addView(fresh);
-                load();
+                // Under everything else, as before.
+                if (parent != null) parent.addView(fresh, 0);
+                load(MainActivity.STARTING);
                 return true;
             }
         });
@@ -293,8 +318,11 @@ final class Page {
         return view;
     }
 
-    /** Shows the web app that is on the device, from its first page. */
-    static void load() {
+    /** Shows the web app that is on the device, from its first page. The message stays until it runs. */
+    static void load(String message) {
+        running = false;
+        failed = false;
+        if (screen != null) screen.starting(message);
         Context app = view.getContext().getApplicationContext();
         loaded = Updater.currentVersion(app);
         // A new deadline only for another version: a page that keeps crashing does not push it back.
@@ -304,7 +332,13 @@ final class Page {
             awaited = version;
             DEADLINE.postDelayed(() -> {
                 awaited = 0;
-                if (Updater.rollBack(app, version) && view != null) load();
+                if (running || view == null) return;
+                if (Updater.rollBack(app, version)) {
+                    load(MainActivity.WENT_BACK);
+                } else {
+                    failed = true;
+                    if (screen != null) screen.notStarted();
+                }
             }, START_DEADLINE_MS);
         }
         view.clearCache(true);
@@ -413,6 +447,8 @@ final class Page {
         if (view.getParent() != null) ((ViewGroup) view.getParent()).removeView(view);
         view.destroy();
         view = null;
+        running = false;
+        failed = false;
     }
 
     private static void openOutside(Context context, Uri url) {

@@ -98,6 +98,14 @@ namespace CloudAtlasOS
         /// <summary>The relay search gives its relays 5 seconds; this also covers loading its page.</summary>
         static readonly TimeSpan SearchWait = TimeSpan.FromSeconds(10);
 
+        const string Checking = "Checking for a newer version…";
+        const string Starting = "Starting Cloud Atlas OS…";
+        const string Kept = "The new version could not be downloaded. Starting the version you already have…";
+        const string WentBack = "The new version did not start. Going back to the previous version, which is still on this device…";
+        const string NotStarted = "The downloaded version did not start, and there is no earlier one on this device. "
+            + "Just open the app again later. It then updates itself if there is a newer version, and tries again. "
+            + "Below is the diagnosis log of the app.";
+
         readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
         readonly Panel notice = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black, Visible = false };
         readonly Label noticeText = new Label
@@ -106,6 +114,7 @@ namespace CloudAtlasOS
             ForeColor = Color.White,
             TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI", 12f),
+            Padding = new Padding(32),
         };
         readonly ProgressBar noticeBar = new ProgressBar { Dock = DockStyle.Bottom, Height = 8, Maximum = 100 };
         /// <summary>The diagnosis list over everything, see ShowDiagnosis.</summary>
@@ -147,6 +156,10 @@ namespace CloudAtlasOS
         long loaded;
         /// <summary>The version whose deadline runs, 0 if none.</summary>
         long awaited;
+        /// <summary>The page that was loaded last has reported that it runs.</summary>
+        bool running;
+        /// <summary>It did not in time and there was nothing to go back to: the next visit loads it again.</summary>
+        bool failed;
         bool checking;
         bool ready;
         bool diagnosisClosable;
@@ -200,6 +213,10 @@ namespace CloudAtlasOS
             {
                 Updater.Confirm(loaded);
                 Updater.SaveRelays(relays);
+                running = true;
+                failed = false;
+                notice.Visible = false;
+                if (!diagnosisClosable) diagnosis.Visible = false;
             };
             // Closing the app ends the timer: the version is tried again at the next start, with a new deadline.
             deadline.Tick += async (s, e) =>
@@ -207,8 +224,19 @@ namespace CloudAtlasOS
                 deadline.Stop();
                 long version = awaited;
                 awaited = 0;
-                if (Updater.RollBack(version)) await ShowPage(Updater.Current());
+                if (running) return;
+                if (Updater.RollBack(version))
+                {
+                    await ShowPage(Updater.Current(), WentBack, false);
+                }
+                else
+                {
+                    failed = true;
+                    notice.Visible = false;
+                    ShowDiagnosis(NotStarted, false);
+                }
             };
+            diagnosis.Resize += (s, e) => FitTitle();
 
             // Back in front: the page builds its connections anew, and takes a link that waits for it.
             Activated += async (s, e) =>
@@ -222,6 +250,7 @@ namespace CloudAtlasOS
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            ShowNotice(Checking, -1);
             try
             {
                 // No throttling: the page must keep its timers while the window is minimized.
@@ -308,6 +337,9 @@ namespace CloudAtlasOS
         {
             if (checking) return;
             checking = true;
+            // A running app is not covered while the search goes on.
+            if (!running) ShowNotice(Checking, -1);
+            var result = Updater.Result.None;
             if (shell.Live)
             {
                 Updater.Note("update skipped: a LIVE ride is running");
@@ -316,19 +348,21 @@ namespace CloudAtlasOS
             {
                 // The relays are asked while GitHub is.
                 Task<string> relaySearch = AskRelaysAsync();
-                await Task.Run(() => Updater.RefreshAsync(relaySearch, percent =>
+                result = await Task.Run(() => Updater.RefreshAsync(relaySearch, percent =>
                     BeginInvoke(new Action(() => ShowNotice("Updating Cloud Atlas OS… " + percent + " %", percent)))));
             }
             checking = false;
             string folder = Updater.Current();
             if (folder == null)
             {
+                notice.Visible = false;
                 ShowDiagnosis("Cloud Atlas OS needs an internet connection the first time you open it.", false);
                 return;
             }
-            notice.Visible = false;
-            if (!diagnosisClosable) diagnosis.Visible = false;
-            await ShowPage(folder);
+            string message = result == Updater.Result.Failed ? Kept : Starting;
+            if (running) notice.Visible = false;
+            else ShowNotice(message, -1);
+            await ShowPage(folder, message, failed);
         }
 
         /// <summary>Asks relays for latest.json with update.html (see update/update.js) in a WebView that is never shown.</summary>
@@ -359,10 +393,14 @@ namespace CloudAtlasOS
         void ShowNotice(string text, int percent)
         {
             noticeText.Text = text;
-            noticeBar.Visible = percent >= 0;
-            noticeBar.Value = Math.Max(percent, 0);
+            // Without a percentage the bar just moves.
+            noticeBar.Style = percent < 0 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
+            if (percent >= 0) noticeBar.Value = percent;
+            if (!diagnosisClosable) diagnosis.Visible = false;
             notice.Visible = true;
             notice.BringToFront();
+            // A diagnosis list that was asked for stays on top.
+            if (diagnosis.Visible) diagnosis.BringToFront();
         }
 
         /// <summary>
@@ -378,13 +416,27 @@ namespace CloudAtlasOS
             diagnosisClosable = closable;
             diagnosis.Visible = true;
             diagnosis.BringToFront();
+            FitTitle();
         }
 
-        /// <summary>A new version has a folder of its own: the name then points there and the page starts again.</summary>
-        async Task ShowPage(string folder)
+        /// <summary>A long title takes as many lines as it needs.</summary>
+        void FitTitle()
         {
-            if (folder == shownFolder) return;
+            diagnosisTitle.Height = Math.Max(36, TextRenderer.MeasureText(diagnosisTitle.Text, diagnosisTitle.Font,
+                new Size(diagnosis.ClientSize.Width, 0), TextFormatFlags.WordBreak).Height + 12);
+        }
+
+        /// <summary>
+        /// A new version has a folder of its own: the name then points there and the page starts again, also if
+        /// `again`. The message stays until the web app runs.
+        /// </summary>
+        async Task ShowPage(string folder, string message, bool again)
+        {
+            if (folder == shownFolder && !again) return;
             shownFolder = folder;
+            running = false;
+            failed = false;
+            ShowNotice(message, -1);
             CoreWebView2 core = web.CoreWebView2;
             loaded = Updater.CurrentVersion();
             // A new deadline only for another version.

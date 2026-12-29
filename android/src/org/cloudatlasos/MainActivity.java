@@ -25,9 +25,18 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** Asks for the permissions, brings the newest web app onto the device and shows it. */
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements Page.Screen {
+    private static final String CHECKING = "Checking for a newer version…";
+    static final String STARTING = "Starting Cloud Atlas OS…";
+    private static final String KEPT = "The new version could not be downloaded. Starting the version you already have…";
+    static final String WENT_BACK =
+        "The new version did not start. Going back to the previous version, which is still on this device…";
+    private static final String NOT_STARTED = "The downloaded version did not start, and there is no earlier one on "
+        + "this device. Just open the app again later. It then updates itself if there is a newer version, and tries "
+        + "again. Below is the diagnosis log of the app.";
+
     private FrameLayout root;
-    /** Shown instead of the page while an update loads, or when there is nothing to show yet. */
+    /** Over the page while it is not running yet, and while an update loads. */
     private LinearLayout notice;
     private TextView noticeText;
     private ProgressBar noticeBar;
@@ -60,6 +69,7 @@ public class MainActivity extends Activity {
             root.setFitsSystemWindows(true);
         }
         setContentView(root);
+        Page.screen = this;
         receive(getIntent());
 
         if (granted()) {
@@ -120,22 +130,47 @@ public class MainActivity extends Activity {
         if (checking) return;
         checking = true;
         Handler ui = new Handler(Looper.getMainLooper());
+        // A running app is not covered while the search goes on.
+        if (!Page.running) showNotice(CHECKING, -1);
         if (Page.live) Updater.note(this, "update skipped: a LIVE ride is running");
         new Thread(() -> {
-            boolean installed = !Page.live && Updater.refresh(this, percent ->
+            Updater.Result result = Page.live ? Updater.Result.NONE : Updater.refresh(this, percent ->
                 ui.post(() -> showNotice("Updating Cloud Atlas OS… " + percent + " %", percent)));
             ui.post(() -> {
                 checking = false;
                 if (isDestroyed()) return;
                 if (Updater.current(this) == null) {
+                    hideNotice();
                     showDiagnosis("Cloud Atlas OS needs an internet connection the first time you open it.", false);
                     return;
                 }
-                if (notice != null && notice.getParent() != null) root.removeView(notice);
-                if (diagnosis != null && !diagnosisClosable) root.removeView(diagnosis);
-                showPage(installed);
+                String message = result == Updater.Result.FAILED ? KEPT : STARTING;
+                if (Page.running) hideNotice();
+                else showNotice(message, -1);
+                showPage(result == Updater.Result.INSTALLED || Page.failed, message);
             });
         }).start();
+    }
+
+    @Override
+    public void starting(String message) {
+        showNotice(message, -1);
+    }
+
+    @Override
+    public void running() {
+        hideNotice();
+        if (diagnosis != null && !diagnosisClosable) root.removeView(diagnosis);
+    }
+
+    @Override
+    public void notStarted() {
+        hideNotice();
+        showDiagnosis(NOT_STARTED, false);
+    }
+
+    private void hideNotice() {
+        if (notice != null) root.removeView(notice);
     }
 
     private void showNotice(String text, int percent) {
@@ -144,6 +179,8 @@ public class MainActivity extends Activity {
             notice.setOrientation(LinearLayout.VERTICAL);
             notice.setGravity(Gravity.CENTER);
             notice.setBackgroundColor(Color.BLACK);
+            // Taps must not reach the page underneath.
+            notice.setClickable(true);
             int pad = (int) (32 * getResources().getDisplayMetrics().density);
             notice.setPadding(pad, pad, pad, pad);
             noticeText = new TextView(this);
@@ -157,9 +194,13 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         noticeText.setText(text);
-        noticeBar.setVisibility(percent < 0 ? android.view.View.GONE : android.view.View.VISIBLE);
-        noticeBar.setProgress(Math.max(percent, 0));
+        // Without a percentage the bar just moves.
+        noticeBar.setIndeterminate(percent < 0);
+        if (percent >= 0) noticeBar.setProgress(percent);
+        if (diagnosis != null && !diagnosisClosable) root.removeView(diagnosis);
         if (notice.getParent() == null) root.addView(notice);
+        // A diagnosis list that was asked for stays on top.
+        if (diagnosis != null && diagnosis.getParent() != null) diagnosis.bringToFront();
     }
 
     /**
@@ -202,15 +243,16 @@ public class MainActivity extends Activity {
         diagnosisClosable = closable;
         diagnosisClose.setVisibility(closable ? android.view.View.VISIBLE : android.view.View.GONE);
         if (diagnosis.getParent() == null) root.addView(diagnosis);
+        diagnosis.bringToFront();
     }
 
-    /** `reload`: a new version was installed, so the page starts again from the files that are there now. */
-    private void showPage(boolean reload) {
+    /** `reload`: the page starts again from the files that are there now. */
+    private void showPage(boolean reload, String message) {
         page = Page.get(this);
         boolean first = page.getUrl() == null;
         if (page.getParent() != null && page.getParent() != root) ((ViewGroup) page.getParent()).removeView(page);
         if (page.getParent() == null) root.addView(page, 0);
-        if (first || reload) Page.load();
+        if (first || reload) Page.load(message);
     }
 
     @Override
@@ -237,6 +279,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (Page.screen == this) Page.screen = null;
         if (page != null) {
             root.removeAllViews();
             Page.detach(getApplicationContext());

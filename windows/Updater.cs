@@ -48,6 +48,9 @@ namespace CloudAtlasOS
         /// <summary>The relay list of the web app, as it reported it.</summary>
         static readonly string RelaysFile = Path.Combine(Data, "relays.json");
 
+        /// <summary>What a search for updates ended with. Failed: there is a newer version, but it could not be installed.</summary>
+        public enum Result { None, Installed, Failed }
+
         [DataContract]
         sealed class Manifest
         {
@@ -98,8 +101,8 @@ namespace CloudAtlasOS
             return version > 0 ? Path.Combine(AppRoot, version.ToString()) : null;
         }
 
-        /// <summary>True if a newer version was installed. Whatever goes wrong, the version that is here stays.</summary>
-        public static async Task<bool> RefreshAsync(Task<string> relaySearch, Action<int> progress)
+        /// <summary>Installs a newer version if there is one. Whatever goes wrong, the version that is here stays.</summary>
+        public static async Task<Result> RefreshAsync(Task<string> relaySearch, Action<int> progress)
         {
             var texts = new List<string>();
             try
@@ -139,12 +142,12 @@ namespace CloudAtlasOS
             }
             // The highest version wins; every address that any of its files names is tried.
             Manifest best = offers.OrderByDescending(offer => offer.Version).FirstOrDefault();
-            if (best == null) return false;
+            if (best == null) return Result.None;
             long stored = CurrentVersion();
             if (best.Version <= stored)
             {
                 Note("no newer version (newest " + best.Version + ", here " + stored + ")");
-                return false;
+                return Result.None;
             }
             var addresses = offers.Where(offer => offer.Version == best.Version && offer.Sha256 == best.Sha256)
                 .SelectMany(offer => offer.Zip).Distinct();
@@ -157,7 +160,7 @@ namespace CloudAtlasOS
                     await DownloadAsync(address, best.Sha256, download, progress).ConfigureAwait(false);
                     Install(download, best.Version);
                     Note("installed version " + best.Version + " from " + address);
-                    return true;
+                    return Result.Installed;
                 }
                 catch (Exception e)
                 {
@@ -169,7 +172,7 @@ namespace CloudAtlasOS
                     if (File.Exists(download)) File.Delete(download);
                 }
             }
-            return false;
+            return Result.Failed;
         }
 
         /// <summary>The page of this version says that it runs: the versions before it are not needed any more.</summary>

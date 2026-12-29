@@ -76,6 +76,9 @@ final class Updater {
         void percent(int percent);
     }
 
+    /** What a search for updates ended with. FAILED: there is a newer version, but it could not be installed. */
+    enum Result { NONE, INSTALLED, FAILED }
+
     /** A latest.json with a valid signature. */
     private static final class Offer {
         long version;
@@ -120,8 +123,8 @@ final class Updater {
         return version > 0 ? new File(root(context), Long.toString(version)) : null;
     }
 
-    /** True if a newer version was installed. Whatever goes wrong, the version that is here stays. */
-    static boolean refresh(Context context, Progress progress) {
+    /** Installs a newer version if there is one. Whatever goes wrong, the version that is here stays. */
+    static Result refresh(Context context, Progress progress) {
         // The relays are asked while GitHub is.
         Search search = new Search(context);
         List<String> texts = new ArrayList<>();
@@ -148,11 +151,11 @@ final class Updater {
         for (Offer offer : offers) {
             if (best == null || offer.version > best.version) best = offer;
         }
-        if (best == null) return false;
+        if (best == null) return Result.NONE;
         long stored = number(root, "current");
         if (best.version <= stored) {
             note(context, "no newer version (newest " + best.version + ", here " + stored + ")");
-            return false;
+            return Result.NONE;
         }
         Set<String> addresses = new LinkedHashSet<>();
         for (Offer offer : offers) {
@@ -165,7 +168,7 @@ final class Updater {
                 download(address, best.sha256, archive, progress);
                 install(archive, root, best.version);
                 note(context, "installed version " + best.version + " from " + address);
-                return true;
+                return Result.INSTALLED;
             } catch (IOException | GeneralSecurityException e) {
                 // This address gave nothing usable; the next one may.
                 note(context, "update failed from " + address + ": " + e);
@@ -173,7 +176,7 @@ final class Updater {
                 archive.delete();
             }
         }
-        return false;
+        return Result.FAILED;
     }
 
     /** The page of this version says that it runs: the versions before it are not needed any more. */
