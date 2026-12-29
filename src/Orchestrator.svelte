@@ -53,6 +53,7 @@
     type RelayLine,
   } from './nostr';
   import { encode } from './orchestrator/geohash';
+  import { reportRelays } from './shared/shell';
   import {
     LIVE_G6_PRECISION,
   } from './live/liveMatch';
@@ -1976,7 +1977,10 @@
       client,
       ingest: (items) => ingestRaw(items),
       blocked: () => pipeline.blockedRelays(),
-      onList: setRelayList,
+      onList: (list) => {
+        setRelayList(list);
+        reportRelays(list.map((r) => r.url));
+      },
     });
     client.onRelayDown(relays.down);
 

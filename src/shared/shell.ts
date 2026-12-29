@@ -26,5 +26,8 @@ export interface Shell {
 
 export const shell = (): Shell | undefined => (globalThis as { CaosShell?: Shell }).CaosShell;
 
-/** Tells the app that the web app runs, with the addresses of the relay list. */
-export const reportStarted = () => shell()?.started(JSON.stringify(relays.map(([url]) => url)));
+/** Hands the app the addresses of the relay list, for its update search; each call also says that the web app runs. */
+export const reportRelays = (urls: string[]) => shell()?.started(JSON.stringify(urls));
+
+/** First of all at the start: the web app runs. The list it starts with goes along until the current one is loaded. */
+export const reportStarted = () => reportRelays(relays.map(([url]) => url as string));
