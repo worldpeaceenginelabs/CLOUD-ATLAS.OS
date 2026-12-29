@@ -52,6 +52,7 @@ public class KeepService extends Service implements LocationListener {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && EXIT.equals(intent.getAction())) {
+            Page.endDeadline();
             Page.destroy();
             getSystemService(ActivityManager.class).getAppTasks()
                 .forEach(ActivityManager.AppTask::finishAndRemoveTask);

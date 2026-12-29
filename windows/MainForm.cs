@@ -22,12 +22,19 @@ namespace CloudAtlasOS
     {
         internal Action Alert;
         internal Action<string> Identified;
+        internal Action<string> Started;
         /// <summary>A LIVE ride is running: no update is taken then.</summary>
         internal bool Live;
 
         public void alert()
         {
             Alert();
+        }
+
+        /// <summary>The web app runs: its version stays, and its relay list is kept for the update search.</summary>
+        public void started(string relays)
+        {
+            Started(relays);
         }
 
         /// <summary>The page's public key, which goes into the user agent.</summary>
@@ -86,6 +93,10 @@ namespace CloudAtlasOS
     {
         /// <summary>The page is served from the computer under this name. It never resolves, so no request ever leaves for it.</summary>
         const string Host = "app.cloudatlasos.invalid";
+        /// <summary>The relay search is served to its own hidden WebView under this name.</summary>
+        const string SearchHost = "update.cloudatlasos.invalid";
+        /// <summary>The relay search gives its relays 5 seconds; this also covers loading its page.</summary>
+        static readonly TimeSpan SearchWait = TimeSpan.FromSeconds(10);
 
         readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
         readonly Panel notice = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black, Visible = false };
@@ -126,8 +137,16 @@ namespace CloudAtlasOS
         readonly Shell shell = new Shell();
         readonly string pubkeyFile = Path.Combine(Updater.Data, "pubkey");
 
+        /// <summary>How long a freshly shown version has to say that it runs.</summary>
+        readonly System.Windows.Forms.Timer deadline = new System.Windows.Forms.Timer { Interval = 30_000 };
+
+        CoreWebView2Environment environment;
         string defaultAgent;
         string shownFolder;
+        /// <summary>The version that was loaded last.</summary>
+        long loaded;
+        /// <summary>The version whose deadline runs, 0 if none.</summary>
+        long awaited;
         bool checking;
         bool ready;
         bool diagnosisClosable;
@@ -177,6 +196,20 @@ namespace CloudAtlasOS
                 web.CoreWebView2.Settings.UserAgent = defaultAgent + " " + pubkey;
             };
 
+            shell.Started = relays =>
+            {
+                Updater.Confirm(loaded);
+                Updater.SaveRelays(relays);
+            };
+            // Closing the app ends the timer: the version is tried again at the next start, with a new deadline.
+            deadline.Tick += async (s, e) =>
+            {
+                deadline.Stop();
+                long version = awaited;
+                awaited = 0;
+                if (Updater.RollBack(version)) await ShowPage(Updater.Current());
+            };
+
             // Back in front: the page builds its connections anew, and takes a link that waits for it.
             Activated += async (s, e) =>
             {
@@ -194,7 +227,7 @@ namespace CloudAtlasOS
                 // No throttling: the page must keep its timers while the window is minimized.
                 var options = new CoreWebView2EnvironmentOptions(
                     additionalBrowserArguments: "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows");
-                CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Updater.Data, "webview"), options);
+                environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Updater.Data, "webview"), options);
                 await web.EnsureCoreWebView2Async(environment);
             }
             catch (WebView2RuntimeNotFoundException)
@@ -281,7 +314,9 @@ namespace CloudAtlasOS
             }
             else
             {
-                await Task.Run(() => Updater.RefreshAsync(percent =>
+                // The relays are asked while GitHub is.
+                Task<string> relaySearch = AskRelaysAsync();
+                await Task.Run(() => Updater.RefreshAsync(relaySearch, percent =>
                     BeginInvoke(new Action(() => ShowNotice("Updating Cloud Atlas OS… " + percent + " %", percent)))));
             }
             checking = false;
@@ -294,6 +329,31 @@ namespace CloudAtlasOS
             notice.Visible = false;
             if (!diagnosisClosable) diagnosis.Visible = false;
             await ShowPage(folder);
+        }
+
+        /// <summary>Asks relays for latest.json with update.html (see update/update.js) in a WebView that is never shown.</summary>
+        async Task<string> AskRelaysAsync()
+        {
+            CoreWebView2Controller search = await environment.CreateCoreWebView2ControllerAsync(Handle);
+            try
+            {
+                search.IsVisible = false;
+                CoreWebView2 core = search.CoreWebView2;
+                core.SetVirtualHostNameToFolderMapping(SearchHost,
+                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "update"), CoreWebView2HostResourceAccessKind.Allow);
+                await core.AddScriptToExecuteOnDocumentCreatedAsync("window.CaosUpdate = { input: () => JSON.stringify("
+                    + Updater.SearchInput() + "), done: found => window.chrome.webview.postMessage(found) };");
+                var answer = new TaskCompletionSource<string>();
+                core.WebMessageReceived += (s, e) => answer.TrySetResult(e.TryGetWebMessageAsString());
+                core.Navigate("https://" + SearchHost + "/update.html");
+                if (await Task.WhenAny(answer.Task, Task.Delay(SearchWait)) == answer.Task) return answer.Task.Result;
+                Updater.Note("relay search: no answer");
+                return "[]";
+            }
+            finally
+            {
+                search.Close();
+            }
         }
 
         void ShowNotice(string text, int percent)
@@ -326,6 +386,14 @@ namespace CloudAtlasOS
             if (folder == shownFolder) return;
             shownFolder = folder;
             CoreWebView2 core = web.CoreWebView2;
+            loaded = Updater.CurrentVersion();
+            // A new deadline only for another version.
+            if (awaited != loaded)
+            {
+                deadline.Stop();
+                awaited = loaded;
+                deadline.Start();
+            }
             core.ClearVirtualHostNameToFolderMapping(Host);
             core.SetVirtualHostNameToFolderMapping(Host, folder, CoreWebView2HostResourceAccessKind.Allow);
             await core.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache);

@@ -1,16 +1,25 @@
 package org.cloudatlasos;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Base64;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -32,22 +41,31 @@ import java.security.spec.RSAPublicKeySpec;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Brings the newest web app onto the device: reads latest.json, checks the signature, downloads the archive,
- * checks its hash and unpacks it. Page serves the files from there. Runs without the page, so a broken page
- * cannot hold an update back. It also keeps the diagnosis list, because every other part already knows it.
+ * Brings the newest web app onto the device: asks GitHub and relays for latest.json, checks the signature,
+ * downloads the archive, checks its hash and unpacks it. Page serves the files from there. The version before
+ * stays until the new one reports that it runs. Runs without the page, so a broken page cannot hold an update
+ * back. It also keeps the diagnosis list, because every other part already knows it.
  */
 final class Updater {
-    /** Where the signed archives are published, tried in this order. Each ends with a slash. */
-    private static final String[] SOURCES = {
-        "https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download/",
-    };
-    private static final int TIMEOUT_MS = 5_000;
+    /** Where latest.json is published besides the relays. */
+    private static final String GITHUB =
+        "https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download/latest.json";
+    private static final int CHECK_TIMEOUT_MS = 5_000;
+    private static final int DOWNLOAD_TIMEOUT_MS = 30_000;
+    /** The relay search gives its relays 5 seconds; this also covers loading its page. */
+    private static final int RELAY_SEARCH_MS = 10_000;
+    /** The relay search is served to its own WebView under this name. It never resolves. */
+    private static final String SEARCH_HOST = "update.cloudatlasos.invalid";
     private static final int DIAGNOSIS_LINES = 200;
     private static final String TIME_FORMAT = "yyyy-MM-dd HH:mm:ss";
     /** Every line of the diagnosis list starts with the time and two spaces. */
@@ -58,58 +76,212 @@ final class Updater {
         void percent(int percent);
     }
 
+    /** A latest.json with a valid signature. */
+    private static final class Offer {
+        long version;
+        String sha256;
+        final List<String> zip = new ArrayList<>();
+    }
+
     private Updater() {}
 
     private static File root(Context context) {
         return new File(context.getFilesDir(), "app");
     }
 
-    private static long storedVersion(File root) {
-        try (InputStream in = new FileInputStream(new File(root, "current"))) {
+    /**
+     * The version numbers that are kept, each in a file of its own: "current" is shown, "confirmed" has reported
+     * that it runs, "broken" never did and is not installed again. 0 if there is none.
+     */
+    private static long number(File root, String name) {
+        try (InputStream in = new FileInputStream(new File(root, name))) {
             return Long.parseLong(readText(in).trim());
         } catch (IOException | NumberFormatException e) {
             return 0;
         }
     }
 
+    /** Switches with one rename, so a stop in between leaves the old number. */
+    private static void setNumber(File root, String name, long value) throws IOException {
+        File next = new File(root, name + ".tmp");
+        try (OutputStream out = new FileOutputStream(next)) {
+            out.write(Long.toString(value).getBytes(StandardCharsets.UTF_8));
+        }
+        if (!next.renameTo(new File(root, name))) throw new IOException("Cannot write " + name);
+    }
+
+    static long currentVersion(Context context) {
+        return number(root(context), "current");
+    }
+
     /** The folder of the web app that is shown, or null as long as none has been downloaded. */
     static File current(Context context) {
-        File root = root(context);
-        long version = storedVersion(root);
-        return version > 0 ? new File(root, Long.toString(version)) : null;
+        long version = currentVersion(context);
+        return version > 0 ? new File(root(context), Long.toString(version)) : null;
     }
 
     /** True if a newer version was installed. Whatever goes wrong, the version that is here stays. */
     static boolean refresh(Context context, Progress progress) {
+        // The relays are asked while GitHub is.
+        Search search = new Search(context);
+        List<String> texts = new ArrayList<>();
+        try {
+            texts.add(readText(open(GITHUB + "?t=" + System.currentTimeMillis(), CHECK_TIMEOUT_MS).getInputStream()));
+        } catch (IOException e) {
+            note(context, "no latest.json from GitHub: " + e);
+        }
+        texts.addAll(search.answers(context));
+
         File root = root(context);
-        long stored = storedVersion(root);
-        for (String source : SOURCES) {
+        long broken = number(root, "broken");
+        List<Offer> offers = new ArrayList<>();
+        for (String text : texts) {
             try {
-                JSONObject manifest = new JSONObject(readText(open(source + "latest.json?t=" + System.currentTimeMillis())));
-                long version = manifest.getLong("version");
-                if (version <= stored) {
-                    note(context, "no newer version at " + source + " (there " + version + ", here " + stored + ")");
-                    return false;
-                }
-                String file = manifest.getString("file");
-                String sha256 = manifest.getString("sha256");
-                if (!file.matches("app-[0-9a-f]{12}\\.zip") || !sha256.matches("[0-9a-f]{64}")) {
-                    throw new IOException("Unexpected manifest");
-                }
-                verify(context, version + "\n" + file + "\n" + sha256, manifest.getString("signature"));
-                root.mkdirs();
-                File archive = download(source + file, sha256, new File(root, "download.tmp"), progress);
-                install(archive, root, version);
-                note(context, "installed version " + version + " from " + source);
-                return true;
+                Offer offer = read(context, text);
+                if (offer.version != broken) offers.add(offer);
             } catch (IOException | GeneralSecurityException | JSONException e) {
-                // This source gave nothing usable; the next one may.
-                note(context, "update failed from " + source + ": " + e);
+                note(context, "latest.json not usable: " + e);
+            }
+        }
+        // The highest version wins; every address that any of its files names is tried.
+        Offer best = null;
+        for (Offer offer : offers) {
+            if (best == null || offer.version > best.version) best = offer;
+        }
+        if (best == null) return false;
+        long stored = number(root, "current");
+        if (best.version <= stored) {
+            note(context, "no newer version (newest " + best.version + ", here " + stored + ")");
+            return false;
+        }
+        Set<String> addresses = new LinkedHashSet<>();
+        for (Offer offer : offers) {
+            if (offer.version == best.version && offer.sha256.equals(best.sha256)) addresses.addAll(offer.zip);
+        }
+        root.mkdirs();
+        File archive = new File(root, "download.tmp");
+        for (String address : addresses) {
+            try {
+                download(address, best.sha256, archive, progress);
+                install(archive, root, best.version);
+                note(context, "installed version " + best.version + " from " + address);
+                return true;
+            } catch (IOException | GeneralSecurityException e) {
+                // This address gave nothing usable; the next one may.
+                note(context, "update failed from " + address + ": " + e);
             } finally {
-                new File(root, "download.tmp").delete();
+                archive.delete();
             }
         }
         return false;
+    }
+
+    /** The page of this version says that it runs: the versions before it are not needed any more. */
+    static synchronized void confirm(Context context, long version) {
+        File root = root(context);
+        if (version != number(root, "current") || version == number(root, "confirmed")) return;
+        try {
+            setNumber(root, "confirmed", version);
+        } catch (IOException e) {
+            note(context, "version " + version + " not confirmed: " + e);
+            return;
+        }
+        deleteVersionsExcept(root, version, version);
+        note(context, "version " + version + " runs");
+    }
+
+    /**
+     * The page of this version has not said in time that it runs: the last one that did is shown again, and this
+     * one is not installed again. False if nothing changed.
+     */
+    static synchronized boolean rollBack(Context context, long version) {
+        File root = root(context);
+        long confirmed = number(root, "confirmed");
+        if (confirmed == 0 || confirmed == version || version != number(root, "current")) return false;
+        try {
+            setNumber(root, "broken", version);
+            setNumber(root, "current", confirmed);
+        } catch (IOException e) {
+            note(context, "cannot go back to version " + confirmed + ": " + e);
+            return false;
+        }
+        deleteVersionsExcept(root, confirmed, confirmed);
+        note(context, "version " + version + " did not start, back to " + confirmed);
+        return true;
+    }
+
+    /**
+     * Asks relays for latest.json with update.html (see update/update.js) in a WebView that is never shown.
+     * The page gets the relay list of the web app; the built-in one lies next to it in the assets.
+     */
+    public static final class Search {
+        private final Handler ui = new Handler(Looper.getMainLooper());
+        private final CountDownLatch done = new CountDownLatch(1);
+        private volatile String answer = "[]";
+        private final String input;
+        private WebView view;
+
+        Search(Context context) {
+            Context app = context.getApplicationContext();
+            String saved = app.getSharedPreferences("caos", Context.MODE_PRIVATE).getString("relays", "[]");
+            String text = null;
+            try {
+                text = "{\"key\":\"" + key(app).getString("nostr") + "\",\"saved\":" + saved + "}";
+            } catch (IOException | JSONException e) {
+                note(app, "no relay search: " + e);
+                done.countDown();
+            }
+            input = text;
+            if (input != null) ui.post(() -> start(app));
+        }
+
+        @SuppressLint("SetJavaScriptEnabled")
+        private void start(Context app) {
+            view = new WebView(app);
+            view.getSettings().setJavaScriptEnabled(true);
+            view.addJavascriptInterface(this, "CaosUpdate");
+            view.setWebViewClient(new WebViewClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
+                    if (!SEARCH_HOST.equals(request.getUrl().getHost())) return null;
+                    String name = request.getUrl().getLastPathSegment();
+                    try {
+                        return new WebResourceResponse(Page.mime(name), "utf-8", app.getAssets().open(name));
+                    } catch (IOException e) {
+                        note(app, "relay search: " + e);
+                        return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                    }
+                }
+            });
+            view.loadUrl("https://" + SEARCH_HOST + "/update.html");
+        }
+
+        @JavascriptInterface
+        public String input() {
+            return input;
+        }
+
+        @JavascriptInterface
+        public void done(String found) {
+            answer = found;
+            done.countDown();
+        }
+
+        /** Waits for the page and ends it. */
+        List<String> answers(Context context) {
+            List<String> texts = new ArrayList<>();
+            try {
+                if (!done.await(RELAY_SEARCH_MS, TimeUnit.MILLISECONDS)) note(context, "relay search: no answer");
+                JSONArray found = new JSONArray(answer);
+                for (int i = 0; i < found.length(); i++) texts.add(found.getString(i));
+            } catch (InterruptedException | JSONException e) {
+                note(context, "relay search failed: " + e);
+            }
+            ui.post(() -> {
+                if (view != null) view.destroy();
+            });
+            return texts;
+        }
     }
 
     /**
@@ -149,7 +321,7 @@ final class Updater {
             .append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
         PackageInfo web = WebView.getCurrentWebViewPackage();
         text.append("WebView ").append(web == null ? "none" : web.packageName + " " + web.versionName).append('\n');
-        text.append("Web app version here: ").append(storedVersion(root(context))).append('\n');
+        text.append("Web app version here: ").append(currentVersion(context)).append('\n');
         text.append("LIVE ride running: ").append(Page.live ? "yes" : "no").append("\n\n");
         text.append("Events, newest first:\n");
         try {
@@ -163,13 +335,13 @@ final class Updater {
         return text.toString();
     }
 
-    private static InputStream open(String address) throws IOException {
+    private static HttpURLConnection open(String address, int timeout) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
-        connection.setConnectTimeout(TIMEOUT_MS);
-        connection.setReadTimeout(TIMEOUT_MS);
+        connection.setConnectTimeout(timeout);
+        connection.setReadTimeout(timeout);
         connection.setRequestProperty("Cache-Control", "no-cache");
         if (connection.getResponseCode() != 200) throw new IOException("HTTP " + connection.getResponseCode());
-        return connection.getInputStream();
+        return connection;
     }
 
     private static String readText(InputStream in) throws IOException {
@@ -181,28 +353,45 @@ final class Updater {
         }
     }
 
-    /** The public key is in res/raw/update_key as {"n": ..., "e": ...}, both base64url. */
-    private static void verify(Context context, String message, String signature)
-            throws IOException, GeneralSecurityException, JSONException {
-        JSONObject key;
+    /** The public keys are in res/raw/update_key as {"n": ..., "e": ..., "nostr": ...}; n and e are base64url. */
+    private static JSONObject key(Context context) throws IOException, JSONException {
         try (InputStream in = context.getResources().openRawResource(R.raw.update_key)) {
-            key = new JSONObject(readText(in));
+            return new JSONObject(readText(in));
         }
+    }
+
+    /** latest.json as an offer, if it is complete and signed with the own key. */
+    private static Offer read(Context context, String text) throws IOException, GeneralSecurityException, JSONException {
+        JSONObject manifest = new JSONObject(text);
+        Offer offer = new Offer();
+        offer.version = manifest.getLong("version");
+        offer.sha256 = manifest.getString("sha256");
+        if (!offer.sha256.matches("[0-9a-f]{64}")) throw new IOException("Unexpected checksum");
+        StringBuilder message = new StringBuilder().append(offer.version).append('\n').append(offer.sha256);
+        JSONArray zip = manifest.getJSONArray("zip");
+        for (int i = 0; i < zip.length(); i++) {
+            String address = zip.getString(i);
+            if (!address.matches("https://\\S+")) throw new IOException("Unexpected ZIP address");
+            offer.zip.add(address);
+            message.append('\n').append(address);
+        }
+
+        JSONObject key = key(context);
         BigInteger modulus = new BigInteger(1, Base64.decode(key.getString("n"), Base64.URL_SAFE));
         BigInteger exponent = new BigInteger(1, Base64.decode(key.getString("e"), Base64.URL_SAFE));
         PublicKey publicKey = KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, exponent));
         Signature check = Signature.getInstance("SHA256withRSA");
         check.initVerify(publicKey);
-        check.update(message.getBytes(StandardCharsets.UTF_8));
-        if (!check.verify(Base64.decode(signature, Base64.DEFAULT))) throw new GeneralSecurityException("Bad signature");
+        check.update(message.toString().getBytes(StandardCharsets.UTF_8));
+        if (!check.verify(Base64.decode(manifest.getString("signature"), Base64.DEFAULT))) {
+            throw new GeneralSecurityException("Bad signature");
+        }
+        return offer;
     }
 
-    private static File download(String address, String sha256, File target, Progress progress)
+    private static void download(String address, String sha256, File target, Progress progress)
             throws IOException, GeneralSecurityException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
-        connection.setConnectTimeout(TIMEOUT_MS);
-        connection.setReadTimeout(TIMEOUT_MS);
-        if (connection.getResponseCode() != 200) throw new IOException("HTTP " + connection.getResponseCode());
+        HttpURLConnection connection = open(address, DOWNLOAD_TIMEOUT_MS);
         long total = connection.getContentLengthLong();
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream in = connection.getInputStream(); OutputStream out = new FileOutputStream(target)) {
@@ -220,26 +409,33 @@ final class Updater {
         StringBuilder hex = new StringBuilder();
         for (byte b : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", b));
         if (!hex.toString().equals(sha256)) throw new GeneralSecurityException("Bad hash");
-        return target;
     }
 
-    /** Unpacks next to the old version and switches with one rename, so a stop in between loses nothing. */
+    /**
+     * Unpacks next to the old version and switches to it. The version that last reported that it runs stays
+     * until the new one does.
+     */
     private static void install(File archive, File root, long version) throws IOException {
         File folder = new File(root, version + ".tmp");
         delete(folder);
         String base = folder.getCanonicalPath() + File.separator;
         try {
             unpack(archive, folder, base);
-            if (!folder.renameTo(new File(root, Long.toString(version)))) throw new IOException("Cannot move the new version");
+            synchronized (Updater.class) {
+                File target = new File(root, Long.toString(version));
+                delete(target);
+                if (!folder.renameTo(target)) throw new IOException("Cannot move the new version");
+                setNumber(root, "current", version);
+                deleteVersionsExcept(root, version, number(root, "confirmed"));
+            }
         } finally {
             delete(folder);
         }
-        File pointer = new File(root, "current.tmp");
-        try (OutputStream out = new FileOutputStream(pointer)) {
-            out.write(Long.toString(version).getBytes(StandardCharsets.UTF_8));
-        }
-        if (!pointer.renameTo(new File(root, "current"))) throw new IOException("Cannot switch to the new version");
-        File[] others = root.listFiles((dir, name) -> name.matches("\\d+") && !name.equals(Long.toString(version)));
+    }
+
+    private static void deleteVersionsExcept(File root, long first, long second) {
+        File[] others = root.listFiles((dir, name) -> name.matches("\\d+")
+            && !name.equals(Long.toString(first)) && !name.equals(Long.toString(second)));
         if (others != null) for (File other : others) delete(other);
     }
 

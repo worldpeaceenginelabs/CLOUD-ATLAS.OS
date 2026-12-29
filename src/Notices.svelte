@@ -239,6 +239,7 @@
 
   .link-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.7em;
   }
 
@@ -255,7 +256,7 @@
   }
 
   .link-actions a {
-    flex: 1;
+    flex: 1 1 40%;
     padding: 0.55em 1em;
     border-radius: 999px;
     background: linear-gradient(90deg, #335bf4, #2ae9c9);

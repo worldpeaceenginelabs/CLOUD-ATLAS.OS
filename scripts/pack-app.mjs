@@ -1,24 +1,35 @@
-// Packs dist/ for the Android and Windows apps and publishes it as a GitHub release.
+// Packs dist/ for the Android and Windows apps, signs it and tells the relays about it.
 //
 //   node scripts/pack-app.mjs keygen <private-key-file>   once: writes the private key there and update-key.pub here
-//   node scripts/pack-app.mjs release                      build, pack, sign, publish
-//   node scripts/pack-app.mjs pack <out-dir>               build, pack, sign, no publishing
+//   node scripts/pack-app.mjs pack [out-dir]              build, pack, sign; nothing is uploaded
+//   node scripts/pack-app.mjs update                      sign release/latest.json anew and send it to the relays
 //
 // The private key file is update-private.pem in this folder, or the file named by CAOS_UPDATE_KEY.
 //
-// latest.json = { version, file, sha256, signature }. The signature (RSA, PKCS#1 v1.5, SHA-256) covers
-// "<version>\n<file>\n<sha256>", so a signed archive cannot be replayed under another version number.
+// latest.json = { version, sha256, zip: [address, ...], signature }. The signature (RSA, PKCS#1 v1.5, SHA-256)
+// covers "<version>\n<sha256>\n<address>\n<address>...", so a signed archive cannot be replayed under another
+// version number and nobody can change where it is fetched from.
+//
+// The relays carry latest.json as the content of a Nostr event (kind 30083, d-tag UPDATE). Its Nostr key is
+// computed from the private key file; the public part is "nostr" in update-key.pub.
+
 import { spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
+import { finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools';
 
-const REPO = 'worldpeaceenginelabs/CLOUD-ATLAS.OS';
+const RELEASE_URL = 'https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download';
 const PUBLIC_KEY_FILE = 'update-key.pub';
 const PRIVATE_KEY_FILE = 'update-private.pem';
+const RELAYS_FILE = 'update/relays.json';
 const DIST = 'dist';
 const OUT = 'release';
+const UPDATE_KIND = 30083;
+const RELAY_KIND = 30082;
+/** How long one relay has to connect and answer. */
+const RELAY_TIMEOUT_MS = 10_000;
 
 // ─── zip (deterministic: sorted names, fixed time, so the same dist gives the same bytes) ───
 
@@ -91,6 +102,91 @@ function zip(dir) {
   return Buffer.concat([...parts, centralBytes, end]);
 }
 
+// ─── keys ───
+
+/** The secret of the Nostr key that sends the update events: the same private key file always gives the same one. */
+function nostrSecret(privateKey) {
+  const der = privateKey.export({ type: 'pkcs8', format: 'der' });
+  return new Uint8Array(createHash('sha256').update('caos-update').update(der).digest());
+}
+
+/** update-key.pub as the apps read it: the RSA key that signs and the Nostr key that sends. */
+function publicKeyText(privateKey) {
+  const { n, e } = createPublicKey(privateKey).export({ format: 'jwk' });
+  return JSON.stringify({ n, e, nostr: getPublicKey(nostrSecret(privateKey)) }) + '\n';
+}
+
+/** The private key, after checking that update-key.pub belongs to it; adds the Nostr part there if it is missing. */
+function ownKey() {
+  const keyFile = process.env.CAOS_UPDATE_KEY ?? PRIVATE_KEY_FILE;
+  if (!existsSync(keyFile)) throw new Error(`No private key file: put ${PRIVATE_KEY_FILE} in this folder or set CAOS_UPDATE_KEY to the file.`);
+  const privateKey = createPrivateKey(readFileSync(keyFile));
+  const published = JSON.parse(readFileSync(PUBLIC_KEY_FILE, 'utf8'));
+  const text = publicKeyText(privateKey);
+  const own = JSON.parse(text);
+  if (own.n !== published.n || own.e !== published.e) throw new Error(`${PUBLIC_KEY_FILE} does not belong to this private key.`);
+  if (own.nostr !== published.nostr) {
+    writeFileSync(PUBLIC_KEY_FILE, text);
+    console.log(`${PUBLIC_KEY_FILE} now holds the Nostr key: commit it and build the Android and Windows apps anew.`);
+  }
+  return privateKey;
+}
+
+// ─── latest.json ───
+
+function writeManifest(outDir, version, sha256, zipAddresses, privateKey) {
+  if (!zipAddresses.length || !zipAddresses.every((address) => /^https:\/\/\S+$/.test(address))) {
+    throw new Error('Every ZIP address must start with https:// and contain no spaces.');
+  }
+  const signature = sign('sha256', Buffer.from([version, sha256, ...zipAddresses].join('\n')), privateKey).toString('base64');
+  const manifest = { version, sha256, zip: zipAddresses, signature };
+  writeFileSync(join(outDir, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  return manifest;
+}
+
+// ─── relays ───
+
+/** One relay, one connection: sends `message` and hands every answer to `done` until it returns true. */
+function talk(url, message, done) {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(url);
+    let over = false;
+    const end = () => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      socket.close();
+      resolve();
+    };
+    const timer = setTimeout(end, RELAY_TIMEOUT_MS);
+    socket.onopen = () => socket.send(JSON.stringify(message));
+    socket.onmessage = ({ data }) => {
+      let answer;
+      try {
+        answer = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (done(answer)) end();
+    };
+    socket.onerror = socket.onclose = end;
+  });
+}
+
+/** The start relays plus every relay that a relay event of the start relays names and that has not expired. */
+async function allRelays(now) {
+  const start = JSON.parse(readFileSync(RELAYS_FILE, 'utf8')).map(([url]) => url);
+  const relays = new Set(start);
+  await Promise.allSettled(start.map((url) => talk(url, ['REQ', 'relays', { kinds: [RELAY_KIND] }], ([type, , event]) => {
+    if (type === 'EVENT' && verifyEvent(event)) {
+      const tag = (name) => event.tags.find((t) => t[0] === name)?.[1];
+      if (Number(tag('expiration')) > now && /^wss:\/\/\S+$/.test(tag('d'))) relays.add(tag('d'));
+    }
+    return type === 'EOSE' || type === 'CLOSED';
+  })));
+  return [...relays];
+}
+
 // ─── commands ───
 
 function run(command, args) {
@@ -101,42 +197,53 @@ function run(command, args) {
 function keygen(privateKeyFile) {
   if (!privateKeyFile) throw new Error('Usage: keygen <private-key-file>');
   if (existsSync(privateKeyFile) || existsSync(PUBLIC_KEY_FILE)) throw new Error('A key file exists already; nothing was overwritten.');
-  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 4096 });
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 4096 });
   writeFileSync(privateKeyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
-  const { n, e } = publicKey.export({ format: 'jwk' });
-  writeFileSync(PUBLIC_KEY_FILE, JSON.stringify({ n, e }) + '\n');
+  writeFileSync(PUBLIC_KEY_FILE, publicKeyText(privateKey));
   console.log(`Private key: ${privateKeyFile} (keep it on two media, never upload it)`);
   console.log(`Public key: ${PUBLIC_KEY_FILE} (goes into both apps)`);
 }
 
 function pack(outDir) {
-  const keyFile = process.env.CAOS_UPDATE_KEY ?? PRIVATE_KEY_FILE;
-  if (!existsSync(keyFile)) throw new Error(`No private key file: put ${PRIVATE_KEY_FILE} in this folder or set CAOS_UPDATE_KEY to the file.`);
-  const privateKey = createPrivateKey(readFileSync(keyFile));
-  const published = JSON.parse(readFileSync(PUBLIC_KEY_FILE, 'utf8'));
-  const own = createPublicKey(privateKey).export({ format: 'jwk' });
-  if (own.n !== published.n || own.e !== published.e) throw new Error(`${PUBLIC_KEY_FILE} does not belong to this private key.`);
+  const privateKey = ownKey();
 
   run('npx', ['vite', 'build']);
   const archive = zip(DIST);
   const sha256 = createHash('sha256').update(archive).digest('hex');
   const file = `app-${sha256.slice(0, 12)}.zip`;
   const version = Math.floor(Date.now() / 1000);
-  const signature = sign('sha256', Buffer.from(`${version}\n${file}\n${sha256}`), privateKey).toString('base64');
 
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, file), archive);
-  writeFileSync(join(outDir, 'latest.json'), JSON.stringify({ version, file, sha256, signature }, null, 2) + '\n');
+  writeManifest(outDir, version, sha256, [`${RELEASE_URL}/${file}`], privateKey);
   console.log(`${file}: ${(statSync(join(outDir, file)).size / 1048576).toFixed(1)} MB, version ${version}`);
-  return { version, file };
+}
+
+async function update() {
+  const privateKey = ownKey();
+  // The ZIP addresses may have been changed by hand; version and checksum stay.
+  const { version, sha256, zip: zipAddresses } = JSON.parse(readFileSync(join(OUT, 'latest.json'), 'utf8'));
+  const manifest = writeManifest(OUT, version, sha256, zipAddresses, privateKey);
+
+  const now = Math.floor(Date.now() / 1000);
+  const relays = await allRelays(now);
+  const event = finalizeEvent(
+    { kind: UPDATE_KIND, created_at: now, tags: [['d', 'UPDATE']], content: JSON.stringify(manifest) },
+    nostrSecret(privateKey),
+  );
+  let accepted = 0;
+  await Promise.allSettled(relays.map((url) => talk(url, ['EVENT', event], ([type, id, ok]) => {
+    if (type !== 'OK' || id !== event.id) return false;
+    if (ok) accepted++;
+    return true;
+  })));
+  console.log(`Version ${version}: accepted by ${accepted} of ${relays.length} relays.`);
+  if (!accepted) process.exitCode = 1;
 }
 
 const [command, argument] = process.argv.slice(2);
 if (command === 'keygen') keygen(argument);
 else if (command === 'pack') pack(argument ?? OUT);
-else if (command === 'release') {
-  const { version, file } = pack(OUT);
-  run('gh', ['release', 'create', `v${version}`, join(OUT, file), join(OUT, 'latest.json'),
-    '--repo', REPO, '--title', `App ${new Date(version * 1000).toISOString()}`, '--notes', '']);
-} else throw new Error('Usage: keygen <private-key-file> | pack [out-dir] | release');
+else if (command === 'update') await update();
+else throw new Error('Usage: keygen <private-key-file> | pack [out-dir] | update');

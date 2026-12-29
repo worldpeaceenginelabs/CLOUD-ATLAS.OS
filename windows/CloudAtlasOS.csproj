@@ -21,6 +21,8 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" />
     <!-- The public key of the web app archives, the same file the Android app takes. -->
     <EmbeddedResource Include="..\update-key.pub" LogicalName="update-key.pub" />
+    <!-- The relay search and the relay list, the same files the Android app takes. They lie next to the exe. -->
+    <None Include="..\update\*" Link="update\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

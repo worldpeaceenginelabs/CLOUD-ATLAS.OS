@@ -27,6 +27,9 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -57,6 +60,13 @@ final class Page {
     static volatile boolean live;
     /** The path of a link that was tapped outside and waits for the page. */
     static volatile String link;
+    /** How long a freshly shown version has to say that it runs. */
+    private static final int START_DEADLINE_MS = 30_000;
+    private static final Handler DEADLINE = new Handler(Looper.getMainLooper());
+    /** The version that was loaded last. */
+    private static volatile long loaded;
+    /** The version whose deadline runs, 0 if none. */
+    private static long awaited;
 
     private Page() {}
 
@@ -84,6 +94,13 @@ final class Page {
         public void alert() {
             // In the foreground the page's vibration is enough.
             if (Page.hidden) KeepService.alert(app);
+        }
+
+        /** The web app runs: its version stays, and its relay list is kept for the update search. */
+        @JavascriptInterface
+        public void started(String relays) {
+            Updater.confirm(app, loaded);
+            Page.saveRelays(app, relays);
         }
 
         /** The link that waits for the page, once; empty if there is none. */
@@ -118,6 +135,24 @@ final class Page {
         @JavascriptInterface
         public boolean saveKey(String record) {
             return Page.saveKey(app, record);
+        }
+    }
+
+    /** Keeps the addresses of the list that are plain wss:// addresses; they go into the relay search as they are. */
+    private static void saveRelays(Context app, String relays) {
+        try {
+            JSONArray list = new JSONArray(relays);
+            StringBuilder kept = new StringBuilder("[");
+            for (int i = 0; i < list.length(); i++) {
+                String address = list.getString(i);
+                if (!address.matches("wss://[^\\s\"\\\\<>]+")) continue;
+                if (kept.length() > 1) kept.append(',');
+                kept.append('"').append(address).append('"');
+            }
+            app.getSharedPreferences("caos", Context.MODE_PRIVATE).edit()
+                .putString("relays", kept.append(']').toString()).apply();
+        } catch (JSONException e) {
+            Updater.note(app, "relay list not readable: " + e.getMessage());
         }
     }
 
@@ -260,8 +295,26 @@ final class Page {
 
     /** Shows the web app that is on the device, from its first page. */
     static void load() {
+        Context app = view.getContext().getApplicationContext();
+        loaded = Updater.currentVersion(app);
+        // A new deadline only for another version: a page that keeps crashing does not push it back.
+        if (awaited != loaded) {
+            endDeadline();
+            long version = loaded;
+            awaited = version;
+            DEADLINE.postDelayed(() -> {
+                awaited = 0;
+                if (Updater.rollBack(app, version) && view != null) load();
+            }, START_DEADLINE_MS);
+        }
         view.clearCache(true);
         view.loadUrl("https://" + HOST + "/");
+    }
+
+    /** The app is closed: the version is tried again at the next start, with a new deadline. */
+    static void endDeadline() {
+        DEADLINE.removeCallbacksAndMessages(null);
+        awaited = 0;
     }
 
     /** One file of the web app, with the range that a video asks for. */
@@ -324,7 +377,7 @@ final class Page {
     }
 
     /** There is no web server to say what a file is, so the page gets it from here. */
-    private static String mime(String name) {
+    static String mime(String name) {
         String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         switch (extension) {
             case "js":

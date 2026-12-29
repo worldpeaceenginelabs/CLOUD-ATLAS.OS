@@ -7,7 +7,7 @@
   import Orchestrator from "./Orchestrator.svelte";
   import FirstStart from "./onboarding/FirstStart.svelte";
     import { claimWindow, handLinkOver, takeHandedLink, parseDeepLinkPath } from "./shared/windowLock";
-  import { shell } from "./shared/shell";
+  import { shell, reportStarted } from "./shared/shell";
   import { loadLiveSession } from "./live/liveSessionStore";
   import { checkFirstStart, isSet, loadDeviceMemos } from "./orchestrator/deviceStore";
   import { appStore, isLive, offerLink, openTour, receiveLink, type AppState, type DeepLink } from "./orchestrator/appStore";
@@ -100,6 +100,8 @@
   }
 
   onMount(() => {
+    // First of all, before the key question and ENTER: the app around the page keeps this version from now on.
+    reportStarted();
     void start();
   });
 

@@ -4,7 +4,7 @@
   "version": "1.1.0",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "dev": "vite",
@@ -12,8 +12,8 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "node tests/run.mjs",
-    "release": "node scripts/pack-app.mjs release",
-    "pack": "node scripts/pack-app.mjs pack"
+    "pack": "node scripts/pack-app.mjs pack",
+    "update": "node scripts/pack-app.mjs update"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^3.1.1",
