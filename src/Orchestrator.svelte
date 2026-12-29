@@ -146,7 +146,7 @@
   const MISSION_QUERY_TIMEOUT_MS = 20_000;
 
   /** Mission sync pages are requested newest-first and walk backwards through `until`. A relay may answer with fewer events than this (its own cap) — the sync keeps going until a page brings nothing new. */
-  const MISSION_SYNC_PAGE_LIMIT = 500;
+  const MISSION_SYNC_PAGE_LIMIT = 100;
   /** How far into the past a mission sync reaches beyond the last complete one, to absorb the clock skew of other clients and late propagation. */
   const MISSION_SYNC_OVERLAP_SECS = 3600;
   /** Missions are asked for at app start and then this often. */

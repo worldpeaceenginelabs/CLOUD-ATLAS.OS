@@ -67,7 +67,7 @@ export function startRelay(port = 0) {
           ws.send(JSON.stringify(['CLOSED', id, 'ERROR: bad req: too many tags in filter']));
           return;
         }
-        if (filters.some((f) => f.limit === 500 && f.kinds?.includes(30080))) {
+        if (filters.some((f) => f.limit === 100 && f.kinds?.includes(30080) && !f.authors)) {
           stats.missionAsked++;
           if (hold.promise) {
             hold.held++;
