@@ -151,7 +151,7 @@ export function stranger(port) {
       const tags = [['d', d], ['t', t], ['g', g], ['m', 'person:money:motorbike'], ['expiration', String(created_at + LIVE_TTL)]];
       if (accept) {
         const { to, requestId } = accept;
-        full.accept = nip44.encrypt(JSON.stringify({ requestId, since: created_at }), nip44.getConversationKey(sk, to));
+        full.accept = nip44.encrypt(JSON.stringify({ requestId, since: created_at, relays: ['wss://relay.example.com'] }), nip44.getConversationKey(sk, to));
         tags.push(['p', to]);
       }
       return publish({ kind: 30079, created_at, content: JSON.stringify(full), tags });

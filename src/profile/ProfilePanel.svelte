@@ -2,9 +2,10 @@
   // profile/ProfilePanel.svelte
   // -----------------------------------------------------------------------
   // Who this device is: the public identity, the caller's own listings and
-  // missions, and the means to back up or replace the key. Dumb: it reads
-  // the Store and asks it for what the person taps (openRecordById,
-  // requestKeyImport, closeProfile); OverlayLayer.svelte shows it. The secret
+  // missions, the relays, and the means to back up or replace the key. Dumb:
+  // it reads the Store and asks it for what the person taps (openRecordById,
+  // requestAddRelay, requestKeyImport, closeProfile); OverlayLayer.svelte
+  // shows it. The secret
   // key is only fetched, on click, by KeyBackup.svelte, and never lives in
   // the Store.
   //
@@ -20,7 +21,7 @@
   import { strings } from '../strings';
   import { LIMITS } from '../orchestrator/SharedValidationRules';
   import {
-    appStore, ownListings, ownMissions, openRecordById, requestKeyImport, closeProfile,
+    appStore, ownListings, ownMissions, openRecordById, requestAddRelay, requestKeyImport, closeProfile,
     type ListingRecord, type MissionRecord,
   } from '../orchestrator/appStore';
   import { shell } from '../shared/shell';
@@ -50,6 +51,21 @@
   let pubCopyFailed = false;
 
   let importInput = '';
+
+  /** The block with the relays starts folded. */
+  let relaysOpen = false;
+  let relayInput = '';
+
+  $: relaysUsed = $appStore.relays.filter((r) => r.strikes === 0 && !r.blocked);
+  $: relaysWithErrors = $appStore.relays.filter((r) => r.strikes > 0 || r.blocked);
+  $: relayAdd = $appStore.relayAdd;
+  // An added relay: the input is free for the next one.
+  $: if (relayAdd?.result === 'added') relayInput = '';
+
+  function addRelay() {
+    const input = relayInput.trim();
+    if (input) requestAddRelay(input);
+  }
 
   /** The block with the keys starts folded. */
   let keysOpen = false;
@@ -123,6 +139,59 @@
         </div>
       {:else}
         <p class="warning">{strings.profile.missionsEmpty}</p>
+      {/if}
+    </section>
+
+    <section class="block">
+      <button class="fold" type="button" aria-expanded={relaysOpen} on:click={() => (relaysOpen = !relaysOpen)}>
+        {strings.profile.relaysHeading}
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d={relaysOpen ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'} />
+        </svg>
+      </button>
+
+      {#if relaysOpen}
+      <h3 class="subheading">{strings.profile.relayAddHeading}</h3>
+      <input
+        class="input mono"
+        type="text"
+        inputmode="url"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        placeholder={strings.profile.relayPlaceholder}
+        aria-label={strings.profile.relayAddHeading}
+        bind:value={relayInput}
+      />
+      <div class="row">
+        <button class="button" disabled={!relayInput.trim() || relayAdd?.result === 'testing'} on:click={addRelay}>{strings.profile.relayAdd}</button>
+      </div>
+
+      {#if relayAdd}
+        <p class={relayAdd.result === 'added' || relayAdd.result === 'testing' ? 'warning result' : 'error'}>
+          {strings.profile.relayResult[relayAdd.result]}
+        </p>
+      {/if}
+
+      <h3 class="subheading">{strings.profile.relaysUsedHeading} ({relaysUsed.length})</h3>
+      <ul class="relays">
+        {#each relaysUsed as relay (relay.url)}
+          <li class="mono">{relay.url}</li>
+        {/each}
+      </ul>
+
+      <h3 class="subheading">{strings.profile.relaysErrorsHeading} ({relaysWithErrors.length})</h3>
+      <ul class="relays">
+        {#each relaysWithErrors as relay (relay.url)}
+          <li class="mono">
+            {relay.url}
+            <span class="strikes">
+              {#if relay.strikes > 0}{relay.strikes} {relay.strikes === 1 ? strings.profile.relayStrike : strings.profile.relayStrikes}{/if}
+              {#if relay.blocked}{strings.profile.relayBlocked}{/if}
+            </span>
+          </li>
+        {/each}
+      </ul>
       {/if}
     </section>
 
@@ -366,6 +435,28 @@
   .error {
     margin: 0.5rem 0 0;
     font-size: 0.8em;
+    color: #ff7b72;
+  }
+
+  .result {
+    margin-top: 0.5rem;
+  }
+
+  .relays {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .relays li + li {
+    margin-top: 4px;
+  }
+
+  .strikes {
+    display: block;
     color: #ff7b72;
   }
 

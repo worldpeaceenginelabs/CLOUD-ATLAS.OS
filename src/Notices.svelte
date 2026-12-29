@@ -19,7 +19,7 @@
   /** The LiveView is on screen: everything about a LIVE ride is said there, and the pill is not shown. */
   $: liveScreen = !!($appStore.live || $appStore.liveStart);
 
-  $: statusVisible = !liveScreen && ($appStore.connectedRelays === 0 || $appStore.inFlight || !!$appStore.lastError);
+  $: statusVisible = !liveScreen && ($appStore.connecting || $appStore.inFlight || !!$appStore.lastError);
 </script>
 
 {#if $appStore.tooltip}
@@ -32,14 +32,9 @@
 
 {#if statusVisible}
   <div class="orchestrator-status">
-    {#if $appStore.connectedRelays === 0}
+    <!-- Relays are connected when they are needed: only a search that reaches none says so. -->
+    {#if $appStore.connecting}
       <span class="row warn">Connecting…</span>
-    {:else}
-      <span class="row">
-        {$appStore.connectedRelays}
-        relay{$appStore.connectedRelays === 1 ? '' : 's'}
-        connected
-      </span>
     {/if}
 
     {#if $appStore.inFlight}

@@ -4,8 +4,8 @@
  * Built on the generic idb.ts; it knows the store names, key paths and
  * indexes, but nothing about Nostr, relays or what gets persisted when —
  * that is up to the callers (listingPersistence.ts, missionPersistence.ts,
- * coverageStore.ts, syncCursorStore.ts, dbSweep.ts and, later, the
- * receive pipeline).
+ * coverageStore.ts, relays.ts, dbSweep.ts and, later, the receive
+ * pipeline).
  *
  * WHY ONE DATABASE
  * IndexedDB transactions only span the stores of one database. Writing a
@@ -20,10 +20,10 @@
  *   tombstones  TombstoneRecord, key `id` (`${kind}:${author}:${dTag}`)
  *   blacklist   BlacklistRecord, key `pubkey`
  *   coverage    CoverageRecord, key `segment`
- *   sync-cursors SyncCursorRecord, key `relayUrl`
  *   relay-blocks RelayBlockRecord, key `url` (added in version 2)
  *   live-session LiveSessionRecord, key `id` (added in version 3): the one running LIVE session
  *   device      DeviceRecord, key `key` (added in version 4): what this device remembers (hints seen, choices made)
+ *   relays      RelayRecord, key `url` (added in version 5): what differs from the relay list the app starts with
  *
  * INDEXES
  *   byEventId    (listings, missions, tombstones; unique) "do we already
@@ -51,20 +51,21 @@ export const DB_NAME = 'cloudatlas';
  * Version 1: listings, missions, tombstones, blacklist, coverage, sync-cursors.
  * Version 2: relay-blocks.
  * Version 3: live-session.
- * Version 4: device. The upgrade only adds what is missing; existing
+ * Version 4: device.
+ * Version 5: relays. The upgrade only adds what is missing; existing
  * stores and their data stay as they are.
  */
-export const DB_VERSION = 4;
+export const DB_VERSION = 5;
 
 export const STORE_LISTINGS = 'listings';
 export const STORE_MISSIONS = 'missions';
 export const STORE_TOMBSTONES = 'tombstones';
 export const STORE_BLACKLIST = 'blacklist';
 export const STORE_COVERAGE = 'coverage';
-export const STORE_SYNC_CURSORS = 'sync-cursors';
 export const STORE_RELAY_BLOCKS = 'relay-blocks';
 export const STORE_LIVE_SESSION = 'live-session';
 export const STORE_DEVICE = 'device';
+export const STORE_RELAYS = 'relays';
 
 export const IDX_EVENT_ID = 'byEventId';
 export const IDX_EXPIRES_AT = 'byExpiresAt';
@@ -133,10 +134,15 @@ export interface CoverageRecord {
   intervals: Interval[];
 }
 
-export interface SyncCursorRecord {
-  relayUrl: string;
-  /** Unix seconds. The start of this relay's last completed sync. */
-  at: number;
+/** A relay that was added, or one of the start list that has had errors or has a relay event due (see relays.ts). */
+export interface RelayRecord {
+  url: string;
+  /** Errors in a row. */
+  strikes: number;
+  /** Unix seconds of the newest counted error. */
+  errorAt: number;
+  /** Unix seconds at which a relay event for it is due, or null. */
+  sendAt: number | null;
 }
 
 /** The key under which a tombstone is stored: one per kind and entity. */
@@ -166,10 +172,10 @@ const SCHEMA: IdbSchema = {
       ],
     },
     { name: STORE_COVERAGE, keyPath: 'segment' },
-    { name: STORE_SYNC_CURSORS, keyPath: 'relayUrl' },
     { name: STORE_RELAY_BLOCKS, keyPath: 'url', indexes: [{ name: IDX_EXPIRES_AT, keyPath: 'expiresAt' }] },
     { name: STORE_LIVE_SESSION, keyPath: 'id' },
     { name: STORE_DEVICE, keyPath: 'key' },
+    { name: STORE_RELAYS, keyPath: 'url' },
   ],
 };
 

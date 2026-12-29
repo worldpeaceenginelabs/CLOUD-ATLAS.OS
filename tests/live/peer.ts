@@ -125,7 +125,7 @@ if (before) {
 }
 
 const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
-const { appStore } = await import('../../src/orchestrator/appStore');
+const { appStore, requestSubmit, requestDelete, requestMission } = await import('../../src/orchestrator/appStore');
 const { setLiveTimings } = await import('../../src/live/liveTimings');
 const { devicePosition } = await import('../../src/cesium/location');
 const { loadDeviceMemos, remember } = await import('../../src/orchestrator/deviceStore');
@@ -136,7 +136,17 @@ remember('vehicleDetails.motorbike', { plate: 'ABC 123', color: 'red' });
 devicePosition.retain();
 setLiveTimings(timings);
 
-const component = new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
+new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
+// What the person sees and taps, mounted as OverlayLayer.svelte does: the LiveView while there is a ride, and the notices.
+const { default: LiveOverlay } = await import('../../src/live/LiveOverlay.svelte');
+const { default: Notices } = await import('../../src/Notices.svelte');
+new (Notices as any)({ target: dom.window.document.body });
+let liveView: any = null;
+appStore.subscribe((s: any) => {
+  const shown = !!(s.live || s.liveStart);
+  if (shown && !liveView) liveView = new (LiveOverlay as any)({ target: dom.window.document.body });
+  else if (!shown && liveView) (liveView.$destroy(), (liveView = null));
+});
 
 let last = '';
 appStore.subscribe((s: any) => {
@@ -162,7 +172,7 @@ rl.on('line', async (line) => {
     const location = JSON.parse(cmd.payload.content).location;
     devicePos ??= location?.from ?? location?.point ?? null;
     notifyWatchers();
-    component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
+    requestSubmit(cmd.payload, cmd.action);
   }
   if (cmd.cmd === 'click') click(cmd.label);
   if (cmd.cmd === 'screen') {
@@ -170,8 +180,8 @@ rl.on('line', async (line) => {
     const find = (selector: string) => dom.window.document.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
     log({ screen: { view: find('.live-overlay'), pill: find('.orchestrator-status') } });
   }
-  if (cmd.cmd === 'missionSubmit') component.$set({ missionSubmit: cmd.value });
-  if (cmd.cmd === 'delete') component.$set({ deleteRequest: { kind: cmd.kind, id: cmd.id } });
+  if (cmd.cmd === 'missionSubmit') requestMission(cmd.value);
+  if (cmd.cmd === 'delete') requestDelete(cmd.id, cmd.kind);
   if (cmd.cmd === 'position') {
     devicePos = cmd.value;
     notifyWatchers();
@@ -190,7 +200,7 @@ rl.on('line', async (line) => {
     writeFileSync(cmd.file, serialize({ databases, devicePos, timings, timeDown, deviceShiftMs }));
     process.exit(0);
   }
-  if (cmd.cmd === 'submitAgain') component.$set({ submit: { payload: cmd.payload, action: cmd.action } });
+  if (cmd.cmd === 'submitAgain') requestSubmit(cmd.payload, cmd.action);
   if (cmd.cmd === 'exit') process.exit(0);
 });
 

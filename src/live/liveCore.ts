@@ -106,6 +106,8 @@ export interface LiveOrder {
   to: string;
   /** The rider's claim id of this match. */
   requestId: string;
+  /** The relays of the match: the message goes over them. */
+  relays: string[];
 }
 
 export interface Deadlines {
@@ -193,6 +195,8 @@ interface LiveBase {
   partnerBlocked?: boolean;
   /** The end of the handshake window, from the accept on. */
   handshakeUntil?: number;
+  /** The relays of the match, from the accept on: chosen by the driver. */
+  matchRelays?: string[];
   /** Cells of positions the driver has left, still watched for a short while. */
   oldCells: { geohash: string; until: number }[];
   /** The first claim has not got through yet; it is sent again until it does. */
@@ -232,8 +236,8 @@ export type LiveInput =
   /** The driver's own position, read again before a renewal of his claim. */
   | { type: 'moved'; lat: number; lon: number }
   | { type: 'userAccept' }
-  /** Driver: time and relays are there, the waiting accept goes out now. */
-  | { type: 'acceptSend' }
+  /** Driver: time and relays are there, the waiting accept goes out now. `relays`: the ones of the match. */
+  | { type: 'acceptSend'; relays: string[] }
   /** Driver: the accept of this attempt has waited long enough. */
   | { type: 'acceptTimeout'; claimNo: number }
   | { type: 'userReject' }
@@ -333,7 +337,7 @@ export function watchedPeer(s: LiveState): string | null {
 export function acceptOf(s: LiveState): { to: string; body: LiveAccept } | null {
   if (s.role !== 'provider' || s.status !== 'confirming' || !s.currentOffer || s.acceptedAt === undefined) return null;
   // The time of the accept, not of the claim: the claim is renewed, the window must not start again.
-  return { to: s.currentOffer.pubkey, body: { requestId: s.currentOffer.requestId, since: s.acceptedAt } };
+  return { to: s.currentOffer.pubkey, body: { requestId: s.currentOffer.requestId, since: s.acceptedAt, relays: s.matchRelays! } };
 }
 
 /**
@@ -597,7 +601,10 @@ function onUserEnd(state: LiveState, kind: 'abort' | 'done'): LiveStep {
   // Only the rider completes a ride: he is the one who sees the plate.
   if (kind === 'done' && state.role !== 'requester') return none(state);
 
-  const tell: LiveAction = { type: 'order', order: { kind: kind === 'abort' ? 'cancel' : 'done', to: partner.pubkey, requestId: partner.requestId } };
+  const tell: LiveAction = {
+    type: 'order',
+    order: { kind: kind === 'abort' ? 'cancel' : 'done', to: partner.pubkey, requestId: partner.requestId, relays: state.matchRelays! },
+  };
 
   const ended = endSession(state, 'ended', kind === 'done' ? 'self_done' : 'self_aborted');
   return { state: ended.state, actions: [tell, ...ended.actions] };
@@ -815,7 +822,7 @@ export function restoreLive(state: LiveState, now: number): LiveStep {
   if (state.status === 'confirming') {
     if (state.role === 'requester' && state.handshakeUntil !== undefined && state.handshakeUntil <= now) {
       // The driver may show the match already: he still has to hear that it did not stand.
-      return dropped(state.attempt ? [{ type: 'order', order: { kind: 'failed', to: state.attempt.driver, requestId: claimIdOf(state) } }] : []);
+      return dropped(state.attempt ? [{ type: 'order', order: { kind: 'failed', to: state.attempt.driver, requestId: claimIdOf(state), relays: state.matchRelays! } }] : []);
     }
     if (state.role === 'provider') {
       if (state.acceptedAt === undefined) {

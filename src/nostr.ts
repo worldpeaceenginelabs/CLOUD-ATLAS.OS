@@ -3,10 +3,10 @@
  * ─────────────────────────────────────────────────────────────────────────
  * Generic Nostr infrastructure API.
  *
- * Provides the mechanisms for creating, signing, publishing, querying,
- * subscribing to, encrypting, and decrypting Nostr events, plus the
- * relay-connectivity and synchronization primitives needed to use those
- * mechanisms reliably over real WebSocket relays.
+ * Provides the mechanisms for creating, signing, sending, asking,
+ * subscribing to, encrypting and decrypting Nostr events over WebSocket
+ * relays. It has no relay list of its own: every call names its relays.
+ * A relay is connected only while somebody needs it.
  *
  * It is pure transport on the receiving side: whatever a relay sends is
  * handed on exactly as it came (as `unknown`, together with the relay it
@@ -53,21 +53,6 @@ import {
   // ═══════════════════════════════════════════════════════════════════════
   
   /**
-   * A small set of well-connected public relays, usable as a default when
-   * the caller doesn't want to supply its own relay list. Purely a
-   * convenience — any NostrClient can be constructed with a different list.
-   */
-  export const DEFAULT_RELAYS: readonly string[] = [
-    'wss://nos.lol',
-    'wss://nostr.mom',
-    'wss://relay.nostr.wirednet.jp',
-    'wss://relay.primal.net',
-    'wss://nostr.data.haus',
-    'wss://relay.ditto.pub',
-    'wss://relay.nostr.net',
-  ];
-  
-  /**
    * Default event kind used by signReplaceable() for NIP-33
    * parameterized-replaceable events. 30078 falls within the
    * parameterized-replaceable range (30000-39999) and is simply this
@@ -86,9 +71,6 @@ import {
    * may override it per-call via the `kind` parameter.
    */
   export const DEFAULT_ENCRYPTED_KIND = 14;
-  
-  const RECONNECT_BASE_MS = 1000;
-  const RECONNECT_MAX_MS = 30000;
   
   // ═══════════════════════════════════════════════════════════════════════
   // Generic protocol types
@@ -111,98 +93,54 @@ import {
     [tagFilter: `#${string}`]: string[] | number[] | number | string | undefined;
   }
   
-  export type RelaySyncStatus = 'synced' | 'partial' | 'failed';
-  
-  export interface RelayQueryMeta {
-    connectedAtStart: number;
-    eoseReceived: number;
-    retriesUsed: number;
-    timedOut: boolean;
-  }
-  
-  export interface RelayQueryResult {
-    status: RelaySyncStatus;
-    /** The events as the relays sent them, unchecked. */
-    events: unknown[];
-    /** The relay that delivered each event, in the order of `events`. */
-    relays: string[];
-    meta: RelayQueryMeta;
-  }
-  
   /** A handle returned by subscribe(), for ergonomic update/close without re-passing the id. */
   export interface SubscriptionHandle {
     id: string;
-    update: (filter: NostrFilter) => void;
+    update: (urls: readonly string[], filter: NostrFilter) => void;
     close: () => void;
   }
-  
-  interface StoredSubscription {
-    id: string;
-    /** If set, the subscription lives on this one relay only (see queryRelay) instead of on every connected relay. */
-    relayUrl?: string;
-    filter: NostrFilter;
-    /** Receives every event message of this subscription as the relay sent it: unchecked, undeduplicated. */
-    onEvent: (event: unknown, relayUrl: string) => void;
-    onEose?: () => void;
-    onEoseRelay?: (relayUrl: string) => void;
-    /** Set for a one-shot query: told when a relay's connection is lost, and never asked again on a new one. */
-    onGone?: (relayUrl: string) => void;
+
+  /** One relay's answer to one filter. `complete` is true only if it ended with EOSE. */
+  export interface RelayAnswer {
+    complete: boolean;
+    /** The events as the relay sent them, unchecked. */
+    events: unknown[];
   }
-  
-  export interface WaitReadyOptions {
-    /** Stop waiting early once this many relays are connected. */
-    expectedRelays?: number;
-    /** Consider the connection count "settled" after this many ms without a new connection. */
-    settleQuietMs?: number;
-    /** Minimum connected relays required to consider readiness successful. */
-    minRelaysAfterSettle?: number;
-    /** Hard timeout for the wait. */
-    timeoutMs?: number;
-    /** Poll interval while waiting. */
-    pollMs?: number;
+
+  /** One connected relay, held for the length of a job (see NostrClient.use). */
+  export interface RelayLine {
+    readonly url: string;
+    /** True once the connection is gone, which is nobody's fault until the relay cannot be reached. */
+    readonly lost: boolean;
+    /** Asks one filter. The time to answer runs from the send. */
+    request(filter: NostrFilter, timeoutMs?: number): Promise<RelayAnswer>;
+    /** Sends a signed event; true with the relay's `OK true`. */
+    send(event: NostrEvent, timeoutMs?: number): Promise<boolean>;
   }
-  
-  export interface WaitReadyResult {
-    ok: boolean;
-    connected: number;
-    relayUrls: string[];
-  }
-  
-  export interface QueryOptions extends WaitReadyOptions {
-    subIdPrefix?: string;
-    retries?: number;
-    retryBackoffMs?: number;
-    timeoutMs?: number;
-    onEvent?: (event: unknown) => void;
-    onMetrics?: (meta: RelayQueryMeta & { status: RelaySyncStatus }) => void;
-  }
-  
-  /** How long to wait for a relay's `OK`; later ones are ignored. */
+
+  /** What became of a job: the relay could not be connected, the caller gave up, or the job ran on it. */
+  export type RelayUse<T> =
+    | { state: 'unreachable' }
+    | { state: 'aborted' }
+    | { state: 'used'; value: T; lost: boolean };
+
+  /** How long a relay has to open a connection. */
+  export const CONNECT_TIMEOUT_MS = 10_000;
+  /** How long to wait for a relay's `OK`, from the send; later ones are ignored. */
   export const PUBLISH_CONFIRM_TIMEOUT_MS = 5000;
+  /** How long to wait for a relay's `EOSE`, from the send. */
+  export const REQUEST_TIMEOUT_MS = 15_000;
+  /** Most relays connected at the same time, unless relays are kept (a LIVE ride). */
+  export const MAX_OPEN_RELAYS = 15;
+  /** A kept relay that lost its connection is tried this long before it counts as down. */
+  export const RECONNECT_WINDOW_MS = 60_000;
+
+  const RECONNECT_BASE_MS = 1000;
+  const RECONNECT_MAX_MS = 30000;
 
   /** What happened to a relay's connection: made, never made, lost after it was made, or let go by us. */
   export type RelayLink = 'open' | 'failed' | 'lost' | 'dropped';
 
-  export interface ConfirmOptions {
-    timeoutMs?: number;
-  }
-
-  /** The outcome of a publish that waited for the relays' `OK` answers. */
-  export interface DeliveryResult {
-    event: NostrEvent;
-    /** At least one relay answered `OK true`. */
-    delivered: boolean;
-  }
-
-  export interface PublishOptions {
-    /** Event kind for a one-off (non-replaceable) publish. */
-    kind: number;
-    tags?: string[][];
-    content?: string;
-    /** The exact `created_at` (unix seconds) to sign with: the validated time from `getNow()`. There is no fallback to the device clock. */
-    createdAt: number;
-  }
-  
   export interface ReplaceableEventInput {
     /** NIP-33 `d` tag value identifying this replaceable event. */
     dTag: string;
@@ -213,7 +151,7 @@ import {
     /** The exact `created_at` (unix seconds) to sign with: the validated time from `getNow()`, raised by the caller above the newest known version if needed. There is no fallback to the device clock. */
     createdAt: number;
   }
-  
+
   // ═══════════════════════════════════════════════════════════════════════
   // Standalone key / crypto helpers (no relay state required)
   // ═══════════════════════════════════════════════════════════════════════
@@ -273,317 +211,388 @@ import {
   // ═══════════════════════════════════════════════════════════════════════
   // NostrClient
   // ═══════════════════════════════════════════════════════════════════════
-  
+
   export interface NostrClientOptions {
-    relays?: string[];
     /** Default kind used by signReplaceable() when not overridden per-call. */
     replaceableKind?: number;
-    /** Default kind used by sendEncrypted() when not overridden per-call. */
+    /** Default kind used by signEncrypted() when not overridden per-call. */
     encryptedKind?: number;
     /** Optional hook for structured logging; defaults to a no-op. */
     onLog?: (level: 'info' | 'warn', message: string) => void;
   }
-  
+
+  interface Connection {
+    ws: WebSocket;
+    open: boolean;
+    /** Jobs that are using it right now. */
+    users: number;
+    /** True once it is open, false if it never gets there. */
+    ready: Promise<boolean>;
+    settle: (open: boolean) => void;
+    /** Told when this connection is gone. */
+    gone: Set<() => void>;
+  }
+
+  interface Subscription {
+    urls: Set<string>;
+    filter: NostrFilter;
+    /** Receives every event message of this subscription as the relay sent it: unchecked, undeduplicated. */
+    onEvent: (event: unknown, relayUrl: string) => void;
+  }
+
+  /** A kept relay that is not open: how often it was tried, when next, and when it counts as down. */
+  interface Retry {
+    attempt: number;
+    timer?: ReturnType<typeof setTimeout>;
+    down?: ReturnType<typeof setTimeout>;
+  }
+
   /**
-   * A generic Nostr relay client.
+   * A generic Nostr relay client. No domain logic, no relay list.
    *
-   * Provides Nostr primitives with no domain-specific logic:
-   *   - WebSocket relay connections with exponential-backoff auto-reconnect
-   *   - Event creation and signing
-   *   - NIP-33 parameterized-replaceable events (NIP-40 expiration friendly)
-   *   - One-off event publishing
-   *   - Publishing that waits for a relay's `OK`
-   *   - Subscriptions with late-relay replay, EOSE tracking, and updates
-   *   - Reliable snapshot queries (settle-detection, timeout, retry)
-   *   - NIP-44 payload encryption/decryption and encrypted event sending
+   *   - `use`: connect one relay, ask it or send to it, let it go (at most MAX_OPEN_RELAYS at once)
+   *   - `keep` / `drop`: relays that stay connected, with reconnect
+   *   - `subscribe`: a standing request on kept relays
+   *   - event signing, NIP-33 replaceable events, NIP-44 encryption
    */
   export class NostrClient {
     private readonly sk: Uint8Array;
     private readonly pk: string;
-    private readonly relays: string[];
     private readonly replaceableKind: number;
     private readonly encryptedKind: number;
     private readonly log: (level: 'info' | 'warn', message: string) => void;
-  
-    private sockets = new Map<string, WebSocket>();
-    private subscriptions = new Map<string, StoredSubscription>();
-    private querySeq = 0;
+
+    private connections = new Map<string, Connection>();
+    /** Jobs that wait for a free connection, oldest first; true once served. */
+    private waiting: Array<() => boolean> = [];
+    /** Who keeps which relays connected. */
+    private keepers = new Map<string, Set<string>>();
+    private retries = new Map<string, Retry>();
+    private subscriptions = new Map<string, Subscription>();
+    /** Open one-shot requests, by subscription id. */
+    private requests = new Map<string, { event: (event: unknown) => void; end: (complete: boolean) => void }>();
+    /** Sends that wait for a relay's `OK`, by relay and event id. */
+    private acks = new Map<string, (ok: boolean) => void>();
+    private requestSeq = 0;
     private conversationKeys = new Map<string, Uint8Array>(); // peer pubkey -> NIP-44 key
-    private reconnectAttempts = new Map<string, number>();
-    private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    /** Relays that must not be used: no connection, no reconnect, nothing published to them. */
+    /** Relays that must not be used: no connection, nothing sent to them. */
     private blockedRelays = new Set<string>();
+    /** Told about every relay that gets connected (see whenConnected). */
+    private connected = new Set<(url: string) => void>();
     private relayFaultCallback: ((url: string, reason: string) => void) | null = null;
-    private relayCountCallback: ((connected: number, total: number) => void) | null = null;
-    private relayConnectCallback: ((url: string) => void) | null = null;
-    private relayQueryCounter = 0;
-    /** Sends that wait for a relay's `OK`, by event id. A relay that connects meanwhile gets the message too. */
-    private pendingAcks = new Map<string, { message: unknown[]; done: (delivered: boolean) => void }>();
+    private relayCountCallback: ((connected: number) => void) | null = null;
+    private relayDownCallback: ((url: string) => void) | null = null;
     private closed = false;
-  
+
     constructor(secretKey: Uint8Array, options: NostrClientOptions = {}) {
       this.sk = secretKey;
       this.pk = getPublicKey(secretKey);
-      this.relays = options.relays ?? [...DEFAULT_RELAYS];
       this.replaceableKind = options.replaceableKind ?? DEFAULT_REPLACEABLE_KIND;
       this.encryptedKind = options.encryptedKind ?? DEFAULT_ENCRYPTED_KIND;
       this.log = options.onLog ?? (() => {});
     }
-  
+
     /** Our Nostr public key (hex). */
     get pubkey(): string {
       return this.pk;
     }
-  
-    // ─── Connection ────────────────────────────────────────────────────
-  
-    /** Register a callback fired each time a relay (re)connects — after the stored subscriptions were replayed to it. `null` removes it. */
-    onRelayConnect(cb: ((url: string) => void) | null): void {
-      this.relayConnectCallback = cb;
-    }
+
+    // ─── Connections ───────────────────────────────────────────────────
 
     /** Register a callback fired when a relay sent something that cannot come from an honest relay (a message that is not JSON). The caller decides what to do about it. */
     onRelayFault(cb: (url: string, reason: string) => void): void {
       this.relayFaultCallback = cb;
     }
 
-    /**
-     * Stops using a relay: closes its connection, cancels its reconnect and
-     * keeps it out of every connect and publish until `unblockRelay`.
-     */
-    blockRelay(url: string): void {
-      this.blockedRelays.add(url);
-
-      const timer = this.reconnectTimers.get(url);
-      if (timer) clearTimeout(timer);
-      this.reconnectTimers.delete(url);
-      this.reconnectAttempts.delete(url);
-
-      this.dropSocket(url);
-      this.emitRelayCount();
-      this.log('warn', `Relay blocked: ${url}`);
-    }
-
-    /** Takes a relay back into use and connects to it. */
-    unblockRelay(url: string): void {
-      if (!this.blockedRelays.delete(url)) return;
-      this.log('info', `Relay unblocked: ${url}`);
-      this.connectRelay(url);
-    }
-
-    /** The relays that are configured and not blocked. */
-    getUsableRelayCount(): number {
-      return this.relays.filter((url) => !this.blockedRelays.has(url)).length;
+    /** Register a callback fired when a kept relay cannot be connected, or stayed away for RECONNECT_WINDOW_MS. */
+    onRelayDown(cb: (url: string) => void): void {
+      this.relayDownCallback = cb;
     }
 
     /** Register a callback fired whenever the connected-relay count changes. */
-    onRelayCountChange(cb: (connected: number, total: number) => void): void {
+    onRelayCountChange(cb: (connected: number) => void): void {
       this.relayCountCallback = cb;
       this.emitRelayCount();
     }
-  
-    /** Number of relays currently connected (readyState OPEN). */
-    getConnectedRelayCount(): number {
-      let count = 0;
-      for (const ws of this.sockets.values()) if (ws.readyState === WebSocket.OPEN) count++;
-      return count;
-    }
-  
-    /** URLs of relays currently connected (readyState OPEN). */
+
+    /** URLs of relays currently connected. */
     getConnectedRelayUrls(): string[] {
-      const urls: string[] = [];
-      for (const [url, ws] of this.sockets.entries()) if (ws.readyState === WebSocket.OPEN) urls.push(url);
-      return urls;
-    }
-  
-    /** Start connecting to all configured relays in the background (non-blocking). */
-    connect(): void {
-      for (const url of this.relays) this.connectRelay(url);
-    }
-  
-    /** Relays that wait for their next attempt are tried now; connected and connecting ones are left alone. */
-    reconnectNow(): void {
-      // A copy: a failed attempt puts its relay back into the map.
-      for (const [url, timer] of [...this.reconnectTimers]) {
-        clearTimeout(timer);
-        this.reconnectTimers.delete(url);
-        this.connectRelay(url);
-      }
-    }
-  
-    /** Every connection is built anew: after the device was offline or in the background, an open socket may be dead. */
-    reconnectAll(): void {
-      for (const url of this.relays) {
-        const timer = this.reconnectTimers.get(url);
-        if (timer) clearTimeout(timer);
-        this.reconnectTimers.delete(url);
-        this.reconnectAttempts.delete(url);
-        this.dropSocket(url);
-        this.connectRelay(url);
-      }
-      this.emitRelayCount();
+      return [...this.connections].filter(([, c]) => c.open).map(([url]) => url);
     }
 
-    /** Lets go of a relay's connection, open or not; nothing it still says is heard. */
-    private dropSocket(url: string): void {
-      const ws = this.sockets.get(url);
-      if (!ws) return;
-      this.sockets.delete(url);
+    /**
+     * Connects one relay (or takes the connection that is there), runs `job` on it and lets it go. Waits for a
+     * free place first. `signal` ends the waiting and whatever the job is waiting for.
+     */
+    async use<T>(url: string, job: (line: RelayLine) => Promise<T>, signal?: AbortSignal): Promise<RelayUse<T>> {
+      const connection = await this.take(url, signal);
+      if (!connection) return { state: 'aborted' };
+
+      let abort = () => {};
+      const aborted = new Promise<false>((resolve) => (abort = () => resolve(false)));
+      signal?.addEventListener('abort', abort);
+
+      try {
+        const open = await Promise.race([connection.ready, aborted]);
+        if (signal?.aborted || this.closed || this.blockedRelays.has(url)) return { state: 'aborted' };
+        if (!open) return { state: 'unreachable' };
+
+        const line = this.line(url, connection, signal);
+        const value = await job(line);
+        return signal?.aborted ? { state: 'aborted' } : { state: 'used', value, lost: line.lost };
+      } finally {
+        signal?.removeEventListener('abort', abort);
+        connection.users--;
+        this.letGo(url);
+      }
+    }
+
+    /** A connection for one more user, once there is room for it; null if the caller gave up meanwhile. */
+    private take(url: string, signal?: AbortSignal): Promise<Connection | null> {
+      return new Promise((resolve) => {
+        const serveOne = () => {
+          if (this.closed || signal?.aborted || this.blockedRelays.has(url)) {
+            resolve(null);
+            return true;
+          }
+          let connection = this.connections.get(url);
+          if (!connection && this.keepers.size === 0 && this.connections.size >= MAX_OPEN_RELAYS) return false;
+          connection ??= this.open(url);
+          connection.users++;
+          signal?.removeEventListener('abort', this.serve);
+          resolve(connection);
+          return true;
+        };
+        if (serveOne()) return;
+        this.waiting.push(serveOne);
+        signal?.addEventListener('abort', this.serve);
+      });
+    }
+
+    /** A place may have become free: the waiting jobs are served in their order. */
+    private serve = (): void => {
+      this.waiting = this.waiting.filter((serveOne) => !serveOne());
+    };
+
+    private isKept(url: string): boolean {
+      for (const urls of this.keepers.values()) if (urls.has(url)) return true;
+      return false;
+    }
+
+    /** Closes the connection of a relay nobody uses or keeps. */
+    private letGo(url: string): void {
+      const connection = this.connections.get(url);
+      if (connection && connection.users === 0 && !this.isKept(url)) this.close(url);
+    }
+
+    /**
+     * Keeps these relays connected (in place of what `owner` kept before) until `drop`. One that loses its
+     * connection is connected again.
+     */
+    keep(owner: string, urls: readonly string[]): void {
+      const before = this.keepers.get(owner) ?? new Set<string>();
+      this.keepers.set(owner, new Set(urls));
+      for (const url of urls) {
+        if (!this.connections.has(url) && !this.retries.has(url)) this.open(url);
+      }
+      this.release(before);
+    }
+
+    drop(owner: string): void {
+      const before = this.keepers.get(owner);
+      if (!before) return;
+      this.keepers.delete(owner);
+      this.release(before);
+    }
+
+    private release(urls: Set<string>): void {
+      for (const url of urls) {
+        if (this.isKept(url)) continue;
+        this.stopRetry(url);
+        this.letGo(url);
+      }
+      this.serve();
+    }
+
+    private stopRetry(url: string): void {
+      const retry = this.retries.get(url);
+      if (!retry) return;
+      clearTimeout(retry.timer);
+      clearTimeout(retry.down);
+      this.retries.delete(url);
+    }
+
+    private open(url: string): Connection {
+      let settle: (open: boolean) => void = () => {};
+      const ready = new Promise<boolean>((resolve) => (settle = resolve));
+      let ws: WebSocket;
+
+      try {
+        ws = new WebSocket(url);
+      } catch {
+        // An address that cannot even be opened: a connection that never gets there.
+        ws = { readyState: 3, send: () => {}, close: () => {} } as unknown as WebSocket;
+        setTimeout(() => this.ended(url, connection), 0);
+      }
+
+      const connection: Connection = { ws, open: false, users: 0, ready, settle, gone: new Set() };
+      this.connections.set(url, connection);
+      const timeout = setTimeout(() => this.ended(url, connection), CONNECT_TIMEOUT_MS);
+      connection.gone.add(() => clearTimeout(timeout));
+
+      ws.onopen = () => {
+        clearTimeout(timeout);
+        connection.open = true;
+        this.stopRetry(url);
+        this.emitRelayCount();
+        this.log('info', `Connected to ${url}`);
+        for (const [id, sub] of this.subscriptions) {
+          if (sub.urls.has(url)) this.send(url, connection.ws, ['REQ', id, sub.filter]);
+        }
+        this.onLink?.(url, 'open'); // DIAG
+        settle(true);
+        for (const told of [...this.connected]) told(url);
+      };
+      ws.onclose = () => this.ended(url, connection);
+      ws.onerror = () => {};
+      ws.onmessage = (msg) => this.handleMessage(msg.data as string, url);
+
+      return connection;
+    }
+
+    /** Lets go of a connection, open or not; nothing it still says is heard. */
+    private close(url: string): boolean {
+      const connection = this.connections.get(url);
+      if (!connection) return false;
+      this.connections.delete(url);
+      const { ws } = connection;
       ws.onopen = null;
       ws.onclose = null;
       ws.onmessage = null;
       ws.close();
+      connection.open = false;
+      connection.settle(false);
+      for (const told of [...connection.gone]) told();
+      connection.gone.clear();
       this.onLink?.(url, 'dropped'); // DIAG
-      this.endQueries(url);
+      this.emitRelayCount();
+      this.serve();
+      return true;
     }
 
-    /** The one-shot queries do not wait for a connection that is gone. */
-    private endQueries(url: string): void {
-      for (const sub of [...this.subscriptions.values()]) sub.onGone?.(url);
+    /** A connection ended without our doing: never made, or lost. */
+    private ended(url: string, connection: Connection): void {
+      if (this.connections.get(url) !== connection) return;
+      const opened = connection.open;
+      this.connections.delete(url);
+      connection.ws.onopen = null;
+      connection.ws.onclose = null;
+      connection.ws.onmessage = null;
+      connection.ws.close();
+      connection.open = false;
+      connection.settle(false);
+      for (const told of [...connection.gone]) told();
+      connection.gone.clear();
+      this.onLink?.(url, opened ? 'lost' : 'failed'); // DIAG
+      this.emitRelayCount();
+      if (this.isKept(url)) this.scheduleReconnect(url, opened);
+      this.serve();
     }
 
-    /** Disconnect from all relays and cancel pending reconnections. Clears cached/subscription state. */
+    /**
+     * Exponential backoff: 1s, 2s, 4s … 30s. A relay that was never reached is down at once; one that was lost,
+     * once it stayed away for RECONNECT_WINDOW_MS. It is still tried until nobody keeps it any more.
+     */
+    private scheduleReconnect(url: string, lost: boolean): void {
+      if (this.closed || this.blockedRelays.has(url)) return;
+
+      let retry = this.retries.get(url);
+      if (!retry) {
+        retry = { attempt: 0 };
+        this.retries.set(url, retry);
+        if (lost) retry.down = setTimeout(() => this.relayDownCallback?.(url), RECONNECT_WINDOW_MS);
+        else queueMicrotask(() => this.relayDownCallback?.(url));
+      }
+
+      clearTimeout(retry.timer);
+      const delay = Math.min(RECONNECT_BASE_MS * 2 ** retry.attempt, RECONNECT_MAX_MS);
+      retry.attempt++;
+      retry.timer = setTimeout(() => {
+        retry.timer = undefined;
+        if (this.isKept(url) && !this.connections.has(url)) this.open(url);
+      }, delay);
+    }
+
+    /** Resolves true once one of these relays is connected, at a later attempt too; false if none is after `timeoutMs`. */
+    whenConnected(urls: readonly string[], timeoutMs: number): Promise<boolean> {
+      if (urls.some((url) => this.connections.get(url)?.open)) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const done = (found: boolean) => {
+          clearTimeout(timer);
+          this.connected.delete(told);
+          resolve(found);
+        };
+        const told = (url: string) => {
+          if (urls.includes(url)) done(true);
+        };
+        const timer = setTimeout(() => done(false), timeoutMs);
+        this.connected.add(told);
+      });
+    }
+
+    /** Kept relays that wait for their next attempt are tried now. */
+    reconnectNow(): void {
+      for (const [url, retry] of this.retries) {
+        if (retry.timer === undefined) continue;
+        clearTimeout(retry.timer);
+        retry.timer = undefined;
+        this.open(url);
+      }
+    }
+
+    /**
+     * After the device was offline or in the background an open socket may be dead: every connection is let go, and
+     * only the kept ones are built anew. The rest connect when they are needed.
+     */
+    reconnectAll(): void {
+      for (const url of [...this.retries.keys()]) this.stopRetry(url);
+      for (const url of [...this.connections.keys()]) this.close(url);
+      for (const urls of this.keepers.values()) {
+        for (const url of urls) if (!this.connections.has(url)) this.open(url);
+      }
+      this.emitRelayCount();
+    }
+
+    /** Stops using a relay: closes its connection and keeps it out of everything until `unblockRelay`. */
+    blockRelay(url: string): void {
+      this.blockedRelays.add(url);
+      this.stopRetry(url);
+      this.close(url);
+      this.log('warn', `Relay blocked: ${url}`);
+    }
+
+    unblockRelay(url: string): void {
+      if (!this.blockedRelays.delete(url)) return;
+      this.log('info', `Relay unblocked: ${url}`);
+      if (this.isKept(url)) this.open(url);
+    }
+
+    /** Disconnect from all relays. Clears cached and subscription state. */
     disconnect(): void {
       this.closed = true;
-  
-      for (const timer of this.reconnectTimers.values()) clearTimeout(timer);
-      this.reconnectTimers.clear();
-      this.reconnectAttempts.clear();
-  
-      for (const ws of this.sockets.values()) ws.close();
-  
-      this.sockets.clear();
+      this.keepers.clear();
       this.subscriptions.clear();
+      for (const url of [...this.retries.keys()]) this.stopRetry(url);
+      for (const url of [...this.connections.keys()]) this.close(url);
+      this.serve();
       this.conversationKeys.clear();
-      for (const pending of [...this.pendingAcks.values()]) pending.done(false);
       this.log('info', 'Disconnected from all relays');
     }
-  
-    /**
-     * Wait until relay connectivity looks "ready": either the expected relay
-     * count is reached, or the connection count has gone quiet (no new
-     * connections for settleQuietMs) — whichever comes first, bounded by
-     * timeoutMs.
-     */
-    async waitReady(options: WaitReadyOptions = {}): Promise<WaitReadyResult> {
-      const expectedRelays = options.expectedRelays ?? this.relays.length;
-      const settleQuietMs = options.settleQuietMs ?? 3000;
-      const minRelaysAfterSettle = options.minRelaysAfterSettle ?? 1;
-      const timeoutMs = options.timeoutMs ?? 20000;
-      const pollMs = options.pollMs ?? 100;
-      // Timeouts are plain timers: no clock is read.
-      let timedOut = false;
-      const giveUp = setTimeout(() => (timedOut = true), timeoutMs);
-      let quiet = false;
-      let quietTimer: ReturnType<typeof setTimeout> | null = null;
-      const armQuiet = () => {
-        if (quietTimer) clearTimeout(quietTimer);
-        quiet = false;
-        quietTimer = setTimeout(() => (quiet = true), settleQuietMs);
-      };
 
-      let lastCount = this.getConnectedRelayCount();
-      if (lastCount > 0) armQuiet();
-
-      try {
-        while (!timedOut) {
-          const connected = this.getConnectedRelayCount();
-          if (connected > lastCount) armQuiet();
-          lastCount = connected;
-
-          if (connected >= expectedRelays || quiet) {
-            const relayUrls = this.getConnectedRelayUrls();
-            return { ok: relayUrls.length >= minRelaysAfterSettle, connected: relayUrls.length, relayUrls };
-          }
-
-          await sleep(pollMs);
-        }
-
-        const relayUrls = this.getConnectedRelayUrls();
-        return { ok: relayUrls.length >= minRelaysAfterSettle, connected: relayUrls.length, relayUrls };
-      } finally {
-        clearTimeout(giveUp);
-        if (quietTimer) clearTimeout(quietTimer);
-      }
-    }
-  
-    private connectRelay(url: string): void {
-      if (this.closed || this.blockedRelays.has(url)) return;
-  
-      try {
-        const ws = new WebSocket(url);
-        // Held from the start, so that one that is still connecting can be dropped too.
-        this.sockets.set(url, ws);
-        let opened = false;
-  
-        ws.onopen = () => {
-          if (this.closed || this.blockedRelays.has(url)) {
-            ws.close();
-            return;
-          }
-          opened = true;
-          this.reconnectAttempts.delete(url);
-          this.emitRelayCount();
-          this.log('info', `Connected to ${url}`);
-  
-          // What still waits for an `OK` goes to this newly connected relay too.
-          for (const pending of this.pendingAcks.values()) this.send(url, ws, pending.message);
-  
-          // Replay the standing subscriptions (single-relay ones only to their own relay). One-shot queries are not
-          // asked again: the same events would arrive twice in one answer.
-          for (const sub of this.subscriptions.values()) {
-            if (sub.onGone || (sub.relayUrl && sub.relayUrl !== url)) continue;
-            this.send(url, ws, ['REQ', sub.id, sub.filter]);
-          }
-
-          this.onLink?.(url, 'open'); // DIAG
-          this.relayConnectCallback?.(url);
-        };
-  
-        ws.onclose = () => {
-          this.sockets.delete(url);
-          this.endQueries(url);
-          this.onLink?.(url, opened ? 'lost' : 'failed'); // DIAG
-          this.emitRelayCount();
-          this.scheduleReconnect(url);
-        };
-  
-        ws.onerror = () => {};
-  
-        ws.onmessage = (msg) => this.handleMessage(msg.data as string, url);
-      } catch {
-        this.scheduleReconnect(url);
-      }
-    }
-  
-    /** Exponential-backoff reconnect: 1s -> 2s -> 4s -> ... -> 30s (capped). */
-    private scheduleReconnect(url: string): void {
-      if (this.closed || this.blockedRelays.has(url)) return;
-  
-      const attempt = this.reconnectAttempts.get(url) ?? 0;
-      const delay = Math.min(RECONNECT_BASE_MS * Math.pow(2, attempt), RECONNECT_MAX_MS);
-      this.reconnectAttempts.set(url, attempt + 1);
-  
-      const existing = this.reconnectTimers.get(url);
-      if (existing) clearTimeout(existing);
-  
-      this.reconnectTimers.set(
-        url,
-        setTimeout(() => {
-          this.reconnectTimers.delete(url);
-          if (!this.closed) {
-            this.log('info', `Reconnecting to ${url} (attempt ${attempt + 1}, delay ${delay}ms)`);
-            this.connectRelay(url);
-          }
-        }, delay),
-      );
-    }
-  
     private emitRelayCount(): void {
-      if (!this.relayCountCallback) return;
-      this.relayCountCallback(this.getConnectedRelayCount(), this.relays.length);
+      this.relayCountCallback?.(this.getConnectedRelayUrls().length);
     }
-  
+
     /** DIAG: every change of a relay's connection. */
     onLink?: (relayUrl: string, link: RelayLink) => void;
 
@@ -593,11 +602,15 @@ import {
     /** DIAG: sees every message a relay sends. */
     onFrame?: (relayUrl: string, data: unknown[]) => void;
 
-    // ─── Message handling ──────────────────────────────────────────────
+    // ─── Messages ──────────────────────────────────────────────────────
+
+    /** The one place where something is sent to a relay. */
+    private send(url: string, ws: WebSocket, message: unknown[]): void {
+      ws.send(JSON.stringify(message));
+      this.onSend?.(url, message); // DIAG
+    }
 
     private handleMessage(raw: string, relayUrl: string): void {
-      if (this.blockedRelays.has(relayUrl)) return;
-
       let data: unknown;
 
       try {
@@ -615,52 +628,130 @@ import {
       this.onFrame?.(relayUrl, data); // DIAG
 
       try {
-        if (data[0] === 'EVENT' && typeof data[1] === 'string' && data[2] !== undefined) {
+        const [type, id] = data;
+        if (typeof id !== 'string') return;
+        if (type === 'EVENT' && data[2] !== undefined) {
           // Handed on as it came: no verification, no deduplication, no special case for our own pubkey.
-          this.subscriptions.get(data[1])?.onEvent(data[2], relayUrl);
-        } else if (data[0] === 'EOSE' && data[1]) {
-          const sub = this.subscriptions.get(data[1] as string);
-          sub?.onEoseRelay?.(relayUrl);
-          sub?.onEose?.();
-        } else if (data[0] === 'OK' && typeof data[1] === 'string') {
-          // A relay's answer to an event we sent: only `true` counts.
-          if (data[2] === true) this.pendingAcks.get(data[1])?.done(true);
+          this.subscriptions.get(id)?.onEvent(data[2], relayUrl);
+          this.requests.get(id)?.event(data[2]);
+        } else if (type === 'EOSE') {
+          this.requests.get(id)?.end(true);
+        } else if (type === 'CLOSED') {
+          this.requests.get(id)?.end(false);
+        } else if (type === 'OK') {
+          this.acks.get(`${relayUrl} ${id}`)?.(data[2] === true);
         }
       } catch {
         // A handler failed; that is not the relay's doing.
       }
     }
 
-    // ─── Publishing ─────────────────────────────────────────────────────
-  
-    /** The one place where something is sent to a relay. */
-    private send(url: string, ws: WebSocket, message: unknown[]): void {
-      ws.send(JSON.stringify(message));
-      this.onSend?.(url, message); // DIAG
+    /** What a job can do with its relay. */
+    private line(url: string, connection: Connection, signal?: AbortSignal): RelayLine {
+      const client = this;
+      const lost = () => this.connections.get(url) !== connection;
+
+      /** Runs one wait on this connection: ended by its answer, its time limit, the connection or the caller. */
+      const wait = <T>(failed: () => T, timeoutMs: number, begin: (done: (value: T) => void) => () => void): Promise<T> =>
+        new Promise<T>((resolve) => {
+          if (lost() || signal?.aborted) {
+            resolve(failed());
+            return;
+          }
+          let cleanUp = () => {};
+          const done = (value: T) => {
+            clearTimeout(timer);
+            connection.gone.delete(fail);
+            signal?.removeEventListener('abort', fail);
+            cleanUp();
+            cleanUp = () => {};
+            resolve(value);
+          };
+          const fail = () => done(failed());
+          const timer = setTimeout(fail, timeoutMs);
+          connection.gone.add(fail);
+          signal?.addEventListener('abort', fail);
+          cleanUp = begin(done);
+        });
+
+      return {
+        url,
+        get lost() {
+          return lost();
+        },
+
+        request(filter, timeoutMs = REQUEST_TIMEOUT_MS) {
+          const events: unknown[] = [];
+          const id = `req-${++client.requestSeq}`;
+          return wait<RelayAnswer>(() => ({ complete: false, events }), timeoutMs, (done) => {
+            client.requests.set(id, { event: (e) => events.push(e), end: (complete) => done({ complete, events }) });
+            client.send(url, connection.ws, ['REQ', id, filter]);
+            return () => {
+              client.requests.delete(id);
+              if (!lost()) client.send(url, connection.ws, ['CLOSE', id]);
+            };
+          });
+        },
+
+        send(event, timeoutMs = PUBLISH_CONFIRM_TIMEOUT_MS) {
+          const key = `${url} ${event.id}`;
+          return wait<boolean>(() => false, timeoutMs, (done) => {
+            // Registered BEFORE sending, so no answer can slip by.
+            client.acks.set(key, done);
+            client.send(url, connection.ws, ['EVENT', event]);
+            return () => client.acks.delete(key);
+          });
+        },
+      };
     }
 
-    /** Broadcast a signed event message to all connected relays. */
-    private broadcast(message: unknown[]): void {
-      for (const [url, ws] of this.sockets) {
-        if (ws.readyState === WebSocket.OPEN) this.send(url, ws, message);
-      }
-    }
-  
+    // ─── Subscriptions ──────────────────────────────────────────────────
+
     /**
-     * Sign and publish a one-off (non-replaceable) event, without waiting for
-     * an answer.
+     * A standing request on the given relays, which are kept connected for it. A relay that is connected again is
+     * asked again.
      */
-    publish(input: PublishOptions): NostrEvent {
-      const template: EventTemplate = {
-        kind: input.kind,
-        created_at: input.createdAt,
-        tags: input.tags ?? [],
-        content: input.content ?? '',
+    subscribe(
+      id: string,
+      urls: readonly string[],
+      filter: NostrFilter,
+      onEvent: (event: unknown, relayUrl: string) => void,
+    ): SubscriptionHandle {
+      const owner = `sub:${id}`;
+      const put = (nextUrls: readonly string[], nextFilter: NostrFilter) => {
+        const before = this.subscriptions.get(id);
+        const next: Subscription = { urls: new Set(nextUrls), filter: nextFilter, onEvent };
+        this.subscriptions.set(id, next);
+        const changed = JSON.stringify(before?.filter) !== JSON.stringify(nextFilter);
+
+        for (const [url, connection] of this.connections) {
+          if (!connection.open) continue;
+          const had = before?.urls.has(url);
+          const has = next.urls.has(url);
+          if (had && (changed || !has)) this.send(url, connection.ws, ['CLOSE', id]);
+          if (has && (changed || !had)) this.send(url, connection.ws, ['REQ', id, nextFilter]);
+        }
+        // A relay that opens from here on gets the request with its connection.
+        this.keep(owner, nextUrls);
       };
-      const event = finalizeEvent(template, this.sk);
-      this.broadcast(['EVENT', event]);
-      return event;
+
+      put(urls, filter);
+
+      return {
+        id,
+        update: put,
+        close: () => {
+          const sub = this.subscriptions.get(id);
+          this.subscriptions.delete(id);
+          for (const [url, connection] of this.connections) {
+            if (connection.open && sub?.urls.has(url)) this.send(url, connection.ws, ['CLOSE', id]);
+          }
+          this.drop(owner);
+        },
+      };
     }
+
+    // ─── Signing ────────────────────────────────────────────────────────
 
     /** Signs a NIP-33 parameterized-replaceable event (identified by its `d` tag), without sending it. */
     signReplaceable(input: ReplaceableEventInput): NostrEvent {
@@ -674,273 +765,20 @@ import {
     }
 
     /**
-     * Sends a signed event and waits for a relay's `OK`: true as soon as one
-     * relay said `OK true`. A relay that connects while we wait gets the event
-     * too. Afterwards the event is not held any more.
+     * Signs an event with a NIP-44 encrypted payload for one pubkey. `tags` are additional plaintext tags (e.g.
+     * NIP-40 expiration); `p` is always added.
      */
-    sendConfirmed(event: NostrEvent, options: ConfirmOptions = {}): Promise<boolean> {
-      const message = ['EVENT', event];
-      return new Promise((resolve) => {
-        const pending = {
-          message,
-          done: (delivered: boolean) => {
-            clearTimeout(timer);
-            if (this.pendingAcks.get(event.id) === pending) this.pendingAcks.delete(event.id);
-            resolve(delivered);
-          },
-        };
-        const timer = setTimeout(() => pending.done(false), options.timeoutMs ?? PUBLISH_CONFIRM_TIMEOUT_MS);
-
-        // Registered BEFORE sending, so no answer can slip by.
-        this.pendingAcks.set(event.id, pending);
-        this.broadcast(message);
-      });
-    }
-
-    /** `signReplaceable`, then `sendConfirmed`. */
-    async publishReplaceableConfirmed(input: ReplaceableEventInput, options: ConfirmOptions = {}): Promise<DeliveryResult> {
-      const event = this.signReplaceable(input);
-      const delivered = await this.sendConfirmed(event, options);
-      this.log('info', `Replaceable event (kind=${event.kind}, d=${input.dTag}) ${delivered ? 'confirmed' : 'not confirmed'}`);
-      return { event, delivered };
-    }
-  
-    // ─── Subscriptions ──────────────────────────────────────────────────
-  
-    /**
-     * Subscribe to events matching a filter. Stored and replayed to
-     * late-connecting relays. onEose fires per relay (onEoseRelay) and once
-     * overall (onEose) — useful for detecting when stored-event backfill is
-     * complete. Returns a handle for convenient update/close.
-     */
-    subscribe(
-      id: string,
-      filter: NostrFilter,
-      onEvent: (event: unknown, relayUrl: string) => void,
-      onEose?: () => void,
-      onEoseRelay?: (relayUrl: string) => void,
-      relayUrl?: string,
-      onGone?: (relayUrl: string) => void,
-    ): SubscriptionHandle {
-      this.subscriptions.set(id, { id, relayUrl, filter, onEvent, onEose, onEoseRelay, onGone });
-  
-      for (const [url, ws] of this.sockets) {
-        if (relayUrl && relayUrl !== url) continue;
-        if (ws.readyState === WebSocket.OPEN) this.send(url, ws, ['REQ', id, filter]);
-      }
-  
-      return {
-        id,
-        update: (nextFilter: NostrFilter) => this.updateSubscription(id, nextFilter),
-        close: () => this.unsubscribe(id),
+    signEncrypted(toPubkey: string, plaintext: string, createdAt: number, tags: string[][] = [], kind?: number): NostrEvent {
+      const template: EventTemplate = {
+        kind: kind ?? this.encryptedKind,
+        created_at: createdAt,
+        tags: [['p', toPubkey], ...tags],
+        content: this.encrypt(toPubkey, plaintext),
       };
-    }
-  
-    /** Remove a subscription and send CLOSE to all connected relays. */
-    unsubscribe(id: string): void {
-      const sub = this.subscriptions.get(id);
-      this.subscriptions.delete(id);
-      for (const [url, ws] of this.sockets) {
-        if (sub?.relayUrl && sub.relayUrl !== url) continue;
-        if (ws.readyState === WebSocket.OPEN) this.send(url, ws, ['CLOSE', id]);
-      }
-    }
-  
-    /**
-     * Update an existing subscription with a new filter (same id, same
-     * callbacks). Sends CLOSE then REQ with the new filter to all connected
-     * relays — e.g. to expand a query's scope without tearing the subscription down.
-     */
-    updateSubscription(id: string, newFilter: NostrFilter): void {
-      const sub = this.subscriptions.get(id);
-      if (!sub) return;
-      sub.filter = newFilter;
-      for (const [url, ws] of this.sockets) {
-        if (sub.relayUrl && sub.relayUrl !== url) continue;
-        if (ws.readyState === WebSocket.OPEN) {
-          this.send(url, ws, ['CLOSE', id]);
-          this.send(url, ws, ['REQ', id, newFilter]);
-        }
-      }
-    }
-  
-    // ─── Reliable snapshot queries ──────────────────────────────────────
-  
-    /**
-     * Run a one-shot snapshot query: waits for relay readiness, subscribes,
-     * collects events until every connected relay has sent EOSE (or a
-     * timeout is hit), then closes the subscription. Retries on failure.
-     *
-     * This is the generic mechanism behind "give me all matching events
-     * right now" — the caller decides what the filter and events mean.
-     */
-    async query(filter: NostrFilter, options: QueryOptions = {}): Promise<RelayQueryResult> {
-      const timeoutMs = options.timeoutMs ?? 20000;
-      const retries = options.retries ?? 2;
-      const retryBackoffMs = options.retryBackoffMs ?? 500;
-      const subIdPrefix = options.subIdPrefix ?? 'query';
-  
-      let last: RelayQueryResult | null = null;
-  
-      for (let attempt = 0; attempt <= retries; attempt++) {
-        const ready = await this.waitReady(options);
-  
-        if (!ready.ok || ready.relayUrls.length === 0) {
-          last = {
-            status: 'failed',
-            events: [],
-            relays: [],
-            meta: { connectedAtStart: ready.connected, eoseReceived: 0, retriesUsed: attempt, timedOut: true },
-          };
-        } else {
-          const result = await this.runSingleQuery(filter, subIdPrefix, ready.relayUrls, timeoutMs, options.onEvent);
-          result.meta.retriesUsed = attempt;
-          last = result;
-          options.onMetrics?.({ ...result.meta, status: result.status });
-          if (result.status !== 'failed') return result;
-        }
-  
-        if (attempt < retries) await sleep(retryBackoffMs * (attempt + 1));
-      }
-  
-      const fallback: RelayQueryResult = last ?? {
-        status: 'failed',
-        events: [],
-        relays: [],
-        meta: { connectedAtStart: 0, eoseReceived: 0, retriesUsed: retries, timedOut: true },
-      };
-      options.onMetrics?.({ ...fallback.meta, status: fallback.status });
-      return fallback;
-    }
-  
-    private runSingleQuery(
-      filter: NostrFilter,
-      subIdPrefix: string,
-      connectedRelayUrls: string[],
-      timeoutMs: number,
-      onEvent?: (event: unknown) => void,
-    ): Promise<RelayQueryResult> {
-      const events: unknown[] = [];
-      const relays: string[] = [];
-      const expected = new Set(connectedRelayUrls);
-      /** Those still to answer: neither done nor gone. */
-      const open = new Set(connectedRelayUrls);
-      const seenEose = new Set<string>();
-      const subId = `${subIdPrefix}-${++this.querySeq}`;
-  
-      return new Promise((resolve) => {
-        let settled = false;
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        const finish = (timedOut: boolean) => {
-          if (settled) return;
-          settled = true;
-          this.unsubscribe(subId);
-  
-          if (expected.size === 0) {
-            resolve({
-              status: 'failed',
-              events,
-              relays,
-              meta: { connectedAtStart: 0, eoseReceived: 0, retriesUsed: 0, timedOut },
-            });
-            return;
-          }
-  
-          const allEose = seenEose.size >= expected.size;
-          const hasSomeEose = seenEose.size > 0;
-          const status: RelaySyncStatus = allEose ? 'synced' : hasSomeEose ? 'partial' : 'failed';
-          resolve({
-            status,
-            events,
-            relays,
-            meta: { connectedAtStart: expected.size, eoseReceived: seenEose.size, retriesUsed: 0, timedOut },
-          });
-        };
-  
-        const answered = (relayUrl: string) => {
-          if (!open.delete(relayUrl) || open.size > 0) return;
-          clearTimeout(timeout);
-          finish(false);
-        };
-  
-        this.subscribe(
-          subId,
-          filter,
-          (event, relayUrl) => {
-            events.push(event);
-            relays.push(relayUrl);
-            onEvent?.(event);
-          },
-          () => {},
-          (relayUrl) => {
-            if (expected.has(relayUrl)) seenEose.add(relayUrl);
-            answered(relayUrl);
-          },
-          undefined,
-          answered,
-        );
-
-        // The wait starts once the request is sent: whoever times it from the send is done first.
-        timeout = setTimeout(() => finish(true), timeoutMs);
-      });
-    }
-  
-    /**
-     * One-shot snapshot query against exactly one relay. `complete` is true
-     * only if that relay answered with EOSE; a relay that is not connected,
-     * stalls past the timeout, or drops mid-query yields `complete: false`
-     * (with whatever events arrived until then). There is no in-between: a
-     * caller walking a relay page by page knows for certain whether this
-     * relay delivered everything it was asked for.
-     */
-    queryRelay(
-      url: string,
-      filter: NostrFilter,
-      options: { timeoutMs?: number } = {},
-    ): Promise<{ complete: boolean; events: unknown[] }> {
-      const events: unknown[] = [];
-      const ws = this.sockets.get(url);
-
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
-        return Promise.resolve({ complete: false, events });
-      }
-
-      const subId = `relayq-${++this.relayQueryCounter}`;
-
-      return new Promise((resolve) => {
-        let settled = false;
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-
-        const finish = (complete: boolean) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timeout);
-          this.unsubscribe(subId);
-          resolve({ complete, events });
-        };
-
-        this.subscribe(
-          subId,
-          filter,
-          (event) => {
-            events.push(event);
-          },
-          undefined,
-          (relayUrl) => {
-            if (relayUrl === url) finish(true);
-          },
-          url,
-          (relayUrl) => {
-            if (relayUrl === url) finish(false);
-          },
-        );
-
-        // As in query(): the wait starts once the request is sent.
-        timeout = setTimeout(() => finish(false), options.timeoutMs ?? 20000);
-      });
+      return finalizeEvent(template, this.sk);
     }
 
-    // ─── NIP-44 encryption / encrypted events ──────────────────────────
+    // ─── NIP-44 encryption ──────────────────────────
   
     /** Get (or derive and cache) the NIP-44 conversation key for a peer. */
     private getConversationKey(peerPubkey: string): Uint8Array {
@@ -961,49 +799,4 @@ import {
     decrypt(peerPubkey: string, ciphertext: string): string {
       return nip44.decrypt(ciphertext, this.getConversationKey(peerPubkey));
     }
-  
-    /**
-     * Sign, NIP-44 encrypt, and publish a payload string to a specific
-     * pubkey. `tags` are additional plaintext tags (e.g. NIP-40 expiration);
-     * `p` is always added automatically per NIP-44 convention.
-     */
-    sendEncrypted(toPubkey: string, plaintext: string, createdAt: number, tags: string[][] = [], kind?: number): NostrEvent {
-      const event = this.signEncrypted(toPubkey, plaintext, createdAt, tags, kind);
-      this.broadcast(['EVENT', event]);
-      this.log('info', `Encrypted event sent to ${toPubkey.slice(0, 8)}`);
-      return event;
-    }
-
-    private signEncrypted(toPubkey: string, plaintext: string, createdAt: number, tags: string[][], kind?: number): NostrEvent {
-      const template: EventTemplate = {
-        kind: kind ?? this.encryptedKind,
-        created_at: createdAt,
-        tags: [['p', toPubkey], ...tags],
-        content: this.encrypt(toPubkey, plaintext),
-      };
-      return finalizeEvent(template, this.sk);
-    }
-
-    /** `sendEncrypted`, then waits for a relay's `OK` (see `sendConfirmed`). */
-    async sendEncryptedConfirmed(
-      toPubkey: string,
-      plaintext: string,
-      createdAt: number,
-      tags: string[][] = [],
-      kind?: number,
-      options: ConfirmOptions = {},
-    ): Promise<DeliveryResult> {
-      const event = this.signEncrypted(toPubkey, plaintext, createdAt, tags, kind);
-      const delivered = await this.sendConfirmed(event, options);
-      this.log('info', `Encrypted event to ${toPubkey.slice(0, 8)} ${delivered ? 'confirmed' : 'not confirmed'}`);
-      return { event, delivered };
-    }
-  }
-  
-  // ═══════════════════════════════════════════════════════════════════════
-  // Internal utilities
-  // ═══════════════════════════════════════════════════════════════════════
-  
-  function sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }

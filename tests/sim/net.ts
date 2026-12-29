@@ -306,7 +306,7 @@ export class SimPeer {
     const attempt = () => {
       const s = this.state;
       if (!s || s.role !== 'provider' || s.claimNo !== claimNo || s.status !== 'confirming' || s.acceptedAt !== undefined) return;
-      if (!this.noClock && !this.offline && s.currentOffer!.expiresAt > this.world.now) this.feed({ type: 'acceptSend' });
+      if (!this.noClock && !this.offline && s.currentOffer!.expiresAt > this.world.now) this.feed({ type: 'acceptSend', relays: ['wss://relay.example.com'] });
       else this.world.after(2, attempt);
     };
     attempt();

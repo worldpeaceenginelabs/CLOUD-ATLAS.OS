@@ -3,6 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setup, sleep, RIDER_CONTENT, DRIVER_CONTENT } from './harness.mjs';
+import { readFileSync } from 'node:fs';
+
+/** The half of each relay of the start list: every section has relays of both. */
+const HALF = new Map(JSON.parse(readFileSync('update/relays.json', 'utf8')).map(([url, , half]) => [url, half]));
 
 /** Waits until the relay holds a claim with this `t` prefix (searching is shown before the claim has arrived). */
 async function claimOnRelay(relay, prefix) {
@@ -180,11 +184,11 @@ test('a first claim that no relay confirms is sent again until one does', async 
   } finally { close(); }
 });
 
-test('one answering relay is enough', async () => {
+test('one OK of every section is enough', async () => {
   const { relay, peers: [rider], close } = await setup(['rider']);
   try {
-    // Only one of the seven relay URLs answers.
-    relay.faults.handle = (url) => (url.includes('nos.lol') ? 'ok' : 'silent');
+    // Only one half of the relay list answers: every section has one that confirms.
+    relay.faults.handle = (url) => (HALF.get(url) === 0 ? 'ok' : 'silent');
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'searching');
     await sleep(6500);
@@ -335,6 +339,7 @@ test('reload while searching: the session is back, goes on searching and still g
   try {
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    await confirmed(relay);
     await rider.reload();
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching again after the reload');
 
@@ -402,10 +407,11 @@ test('from the tap to "Close" there is no pill: no Abort button, everything is i
 });
 
 test('the session is not ended by a reload even when nobody comes: the rider still searches after it', async () => {
-  const { peers: [rider], close } = await setup(['rider']);
+  const { relay, peers: [rider], close } = await setup(['rider']);
   try {
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    await confirmed(relay);
     await rider.reload();
     await sleep(1500);
     assert.equal(rider.live?.status, 'searching');
@@ -603,84 +609,56 @@ test('a reload during the match keeps the other side\'s last position', async ()
 
 // ─── Step 7: a live ride has the phone to itself ───
 
-const openSubs = (relay, id) => [...relay.subs].filter((s) => s.id === id).length;
-
-test('while a live ride runs the mission subscriptions are closed; when it is over they come back', async () => {
-  const { relay, peers: [rider], close } = await setup(['rider']);
-  try {
-    await sleepUntil(() => openSubs(relay, 'missions-live') > 0, 'the mission subscription is up');
-    assert.ok(openSubs(relay, 'tombstones-mission') > 0);
-
-    rider.submit('search', RIDER_CONTENT);
-    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
-    await sleepUntil(() => openSubs(relay, 'missions-live') === 0 && openSubs(relay, 'tombstones-mission') === 0, 'both closed during the ride');
-
-    rider.click(null);
-    await rider.waitFor((p) => p.live === null, 'ride cancelled');
-    await sleepUntil(() => openSubs(relay, 'missions-live') > 0 && openSubs(relay, 'tombstones-mission') > 0, 'both back after the ride');
-  } finally { close(); }
-});
-
-test('a reload during a ride: the subscriptions of the missions stay closed until it is over', async () => {
-  const { relay, peers: [rider], close } = await setup(['rider']);
-  try {
-    rider.submit('search', RIDER_CONTENT);
-    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
-    await rider.reload();
-    await rider.waitFor((p) => p.live?.status === 'searching', 'searching again');
-    await sleep(2500);
-    assert.equal(openSubs(relay, 'missions-live'), 0);
-    assert.equal(openSubs(relay, 'tombstones-mission'), 0);
-    assert.ok([...relay.subs].some((s) => String(s.id).startsWith('live-disc-')), 'the ride\'s own subscriptions are up');
-
-    rider.click(null);
-    await sleepUntil(() => openSubs(relay, 'missions-live') > 0, 'back after the ride');
-  } finally { close(); }
-});
-
-test('a ride that begins while the mission catch-up page is on its way: the page is taken in, nothing is lost', async () => {
-  // The publisher's clock is two hours behind: its mission is older than the live subscription reaches back, so only the catch-up can bring it.
-  const { relay, peers: [publisher], addPeer, close } = await setup(['publisher'], { publisher: 7200 });
+test('a ride that begins while the mission sync is on its way ends it; it is done once the ride is over', async () => {
+  const { relay, peers: [publisher], addPeer, close } = await setup(['publisher']);
   try {
     publisher.publishMission('Beach cleanup');
     await sleepUntil(() => [...relay.events.values()].some((e) => e.kind === 30080), 'the mission is on the relay');
 
-    // the rider joins; its catch-up request is held back by the relay
+    // the rider joins; its mission sync is held back by the relay
     let release;
     relay.hold.promise = new Promise((r) => (release = r));
     const rider = await addPeer('rider');
-    await sleepUntil(() => relay.hold.held > 0, 'the catch-up request is on hold');
+    await sleepUntil(() => relay.hold.held > 0, 'the mission sync is on hold');
 
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'the ride has begun');
-    assert.equal(rider.states.at(-1).missions, 0);
-
-    // the page arrives while the ride runs: it is processed, not thrown away
     relay.hold.promise = null;
     release();
-    await rider.waitFor((p) => p.states.at(-1).missions === 1, 'the mission of the page that was on its way');
-    assert.equal(rider.live.status, 'searching');
-  } finally { close(); }
-});
-
-test('a mission published during a ride is not taken in then; once the ride is over the catch-up brings it', async () => {
-  const { relay, peers: [rider], addPeer, close } = await setup(['rider']);
-  try {
-    rider.submit('search', RIDER_CONTENT);
-    await rider.waitFor((p) => p.live?.status === 'searching', 'the ride has begun');
-    await sleepUntil(() => openSubs(relay, 'missions-live') === 0, 'the mission subscriptions are closed');
-
-    const publisher = await addPeer('publisher');
-    publisher.publishMission('Published during the ride');
-    await sleepUntil(() => [...relay.events.values()].some((e) => e.kind === 30080), 'the mission is on the relay');
-    await sleep(1500);
+    const asked = relay.stats.missionAsked;
+    await sleep(2500);
     assert.equal(rider.states.at(-1).missions, 0, 'nothing came in during the ride');
+    assert.equal(relay.stats.missionAsked, asked, 'no missions are asked during a ride');
 
     rider.click(null);
     await rider.waitFor((p) => p.live === null, 'the ride ended');
-    await rider.waitFor((p) => p.states.at(-1).missions === 1, 'the catch-up after the ride');
+    await rider.waitFor((p) => p.states.at(-1).missions === 1, 'the sync after the ride');
   } finally { close(); }
 });
+
+test('a reload during a ride: no missions are asked until it is over', async () => {
+  const { relay, peers: [rider], close } = await setup(['rider']);
+  try {
+    rider.submit('search', RIDER_CONTENT);
+    await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
+    await confirmed(relay);
+    await rider.reload();
+    await rider.waitFor((p) => p.live?.status === 'searching', 'searching again');
+    const asked = relay.stats.missionAsked;
+    await sleep(2500);
+    assert.equal(relay.stats.missionAsked, asked);
+    assert.ok([...relay.subs].some((s) => String(s.id).startsWith('live-disc-')), 'the ride\'s own subscriptions are up');
+
+    rider.click(null);
+    await sleepUntil(() => relay.stats.missionAsked > asked, 'asked after the ride');
+  } finally { close(); }
+});
+
+/** The rider's first claim has its OK from every section: before that a search is not out, and a reload drops it. */
+async function confirmed(relay) {
+  await sleepUntil(() => relay.stats.received >= 20, 'the claim is on its relays');
+  await sleep(300);
+}
 
 async function sleepUntil(check, what, ms = 8000) {
   const end = Date.now() + ms;
@@ -1065,11 +1043,11 @@ test('a mission that no relay confirms is not published; a second try does not a
     // The worst case: the relay took it, only its answer is lost.
     relay.faults.handle = () => 'silent';
     me.publishMission('Beach cleanup');
-    await me.waitFor((p) => state(p)?.lastError === 'Failed to publish mission — no relay confirmed it.', 'the failure', 12000);
+    await me.waitFor((p) => state(p)?.lastError === 'Failed to publish mission — not enough relays confirmed it.', 'the failure', 12000);
     assert.equal(state(me).inFlight, false);
 
     await sleep(1100); // a newer created_at, or the relay keeps the older one
-    relay.faults.handle = (url) => (url.includes('nos.lol') ? 'ok' : 'silent');
+    relay.faults.handle = (url) => (HALF.get(url) === 0 ? 'ok' : 'silent');
     me.publishMission('Beach cleanup');
     await me.waitFor((p) => state(p).missions === 1 && !state(p).inFlight, 'published', 12000);
     assert.equal(missionsOnRelay(relay).length, 1);
@@ -1088,18 +1066,18 @@ test('publishing cannot be aborted', async () => {
   } finally { close(); }
 });
 
-test('a listing is published once a relay confirmed it; without one the person is told', async () => {
+test('a listing is published once every section confirmed it; without that the person is told', async () => {
   const { relay, peers: [me], close } = await setup(['me']);
   try {
     relay.faults.handle = () => 'silent';
     offerListing(me);
-    await me.waitFor((p) => state(p)?.lastError === 'Failed to publish — no relay confirmed it.', 'the failure', 12000);
+    await me.waitFor((p) => state(p)?.lastError === 'Failed to publish — not enough relays confirmed it.', 'the failure', 12000);
     assert.equal(state(me).listingIds.length, 0);
   } finally { close(); }
 
   const second = await setup(['me']);
   try {
-    second.relay.faults.handle = (url) => (url.includes('nos.lol') ? 'ok' : 'silent');
+    second.relay.faults.handle = (url) => (HALF.get(url) === 0 ? 'ok' : 'silent');
     const [me] = second.peers;
     offerListing(me);
     await me.waitFor((p) => state(p)?.listingIds.length === 1 && !state(p).inFlight, 'published', 12000);
@@ -1113,7 +1091,7 @@ test('a listing is published once a relay confirmed it; without one the person i
   } finally { second.close(); }
 });
 
-test('the own listings are fetched when a relay is connected: a device that lost them has them again', async () => {
+test('the own listings are fetched at app start: a device that lost them has them again', async () => {
   const { peers: [me], close } = await setup(['me']);
   try {
     offerListing(me);

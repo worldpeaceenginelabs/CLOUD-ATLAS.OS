@@ -14,8 +14,8 @@
   // Store, it is never told about or driven by this component directly.
   //
   // ─── Integration contract ─────────────────────────────────────────────
-  // Mounted once, persistently, alongside HexMenu/Cesium — it owns a
-  // standing relay connection, the mission tombstone watcher, and whatever LIVE
+  // Mounted once, persistently, alongside HexMenu/Cesium — it owns the
+  // relays (orchestrator/relays.ts), the mission sync, and whatever LIVE
   // heartbeat/expansion is currently in progress, none of which should be
   // torn down between individual user actions. New work arrives through the
   // Store: whoever wants something calls a request function of appStore.ts
@@ -50,7 +50,7 @@
     buildFilter,
     type NostrFilter,
     type ReplaceableEventInput,
-    type SubscriptionHandle,
+    type RelayLine,
   } from './nostr';
   import { encode } from './orchestrator/geohash';
   import {
@@ -83,6 +83,10 @@
     setConnectedRelays,
     setRelaysLost,
     setPublishing,
+    setConnecting,
+    setAsking,
+    setRelayList,
+    setRelayAdd,
     type AppState,
     type ListingRecord,
     type MissionRecord,
@@ -120,7 +124,8 @@
     deleteMission as deleteMissionPersisted,
     loadAllMissions,
   } from './orchestrator/missionPersistence';
-  import { getSyncCursor, saveSyncCursor } from './orchestrator/syncCursorStore';
+  import { createRelays, type RelaysApi } from './orchestrator/relays';
+  import { recall, remember } from './orchestrator/deviceStore';
   import { sweepExpired, SWEEP_INTERVAL_MS } from './orchestrator/dbSweep';
   import { isInteractionMode, type LocationValue } from './hexmenu/domains';
   import { createLiveRuntime, type IngestHooks } from './live/liveRuntime';
@@ -134,18 +139,20 @@
   const LISTING_PAGE_LIMIT = 100;
   /** Listings per tombstone question (one filter). */
   const LISTING_TOMBSTONE_BLOCK = 100;
-  /** All relays mirror each other, so one complete answer is the full answer: a fetch counts as complete once this many relays have answered completely. */
-  const MIN_COMPLETE_RELAYS = 1;
+  /** A search that reached no relay is tried once more after this. */
+  const SEARCH_RETRY_MS = 5_000;
 
   const MISSION_QUERY_TIMEOUT_MS = 20_000;
 
   /** Mission sync pages are requested newest-first and walk backwards through `until`. A relay may answer with fewer events than this (its own cap) — the sync keeps going until a page brings nothing new. */
   const MISSION_SYNC_PAGE_LIMIT = 500;
-  /** How far into the past a mission sync or live subscription reaches beyond its start, to absorb the clock skew of other clients and late propagation: the sync resumes this much before a relay's stored cursor, the live subscriptions start this much before now. */
+  /** How far into the past a mission sync reaches beyond the last complete one, to absorb the clock skew of other clients and late propagation. */
   const MISSION_SYNC_OVERLAP_SECS = 3600;
-  /** A relay whose sync run did not complete is retried after this delay, doubling on every further failure up to the maximum. */
-  const MISSION_SYNC_RETRY_BASE_MS = 30_000;
-  const MISSION_SYNC_RETRY_MAX_MS = 300_000;
+  /** Missions are asked for at app start and then this often. */
+  const MISSION_SYNC_INTERVAL_MS = 5 * 60_000;
+  /** The own entries are asked for once at app start; after a failure again after this, doubling up to the maximum. */
+  const OWN_FETCH_RETRY_BASE_MS = 30_000;
+  const OWN_FETCH_RETRY_MAX_MS = 300_000;
 
   // ═══════════════════════════════════════════════════════════════════
   // Entry point (§1) — the requests in the Store
@@ -187,7 +194,18 @@
       case 'abort':
         abortActiveWorkflow();
         break;
+      case 'addRelay':
+        void addRelay(request.input);
+        break;
     }
+  }
+
+  /** A relay entered by hand in the profile: tested, then taken in. */
+  async function addRelay(input: string) {
+    if (!relays || get(appStore).relayAdd?.result === 'testing') return;
+
+    setRelayAdd({ input, result: 'testing' });
+    setRelayAdd({ input, result: await relays.add(input) });
   }
 
   /**
@@ -279,6 +297,7 @@
 
     activeWorkflowToken = null;
     releaseSubmitLock();
+    listingStop?.abort();
 
     // A listing search keeps whatever it has loaded so far: its list stays
     // open and shows the partial result, the person can retry from there.
@@ -292,9 +311,12 @@
   // ─── Nostr client lifecycle ─────────────────────────────────────────
 
   let client: NostrClient | null = null;
-  // `relaysLost` (in the Store), for the ride's card: without a relay for a while, not just while the connections are built anew.
+  /** The relay list (orchestrator/relays.ts); there as soon as the client is. */
+  let relays: RelaysApi | null = null;
+  // `relaysLost` (in the Store), for the ride's card: a running ride without a relay for a while, not just while the
+  // connections are built anew. Without a ride no relay is connected.
   let lostTimer: ReturnType<typeof setTimeout> | undefined;
-  $: if ($appStore.connectedRelays > 0) stopLostTimer();
+  $: if ($appStore.connectedRelays > 0 || !($appStore.live && live.isBusy())) stopLostTimer();
   else startLostTimer();
 
   function startLostTimer() {
@@ -338,35 +360,39 @@
     cell4: string;
     /** Ids of the cached listings that belong to the list right now. */
     viewIds: Set<string>;
-    /** Ids whose tombstone question enough relays (MIN_COMPLETE_RELAYS) answered completely in this session. Asked again, on the next fetch, until then. */
+    /** Ids whose tombstone question every relay asked has answered in this session. Asked again, on the next fetch, until then. */
     checked: Set<string>;
-    /** When the newest page of an area was last answered completely by enough relays (epoch ms, MIN_COMPLETE_RELAYS). No entry means the area is not loaded yet in this search — switching to it tries again. */
+    /** When the newest page of an area was last answered completely by every relay asked (epoch ms). No entry means the area is not loaded yet in this search — switching to it tries again. */
     fetched: Record<string, { at: number }>;
+    /** The one section of relays this search asks, picked at random. */
+    section: number;
   }
 
   let listingSession: ListingSearchSession | null = null;
   /** The workflow token of the listing workflow the open list started, so closing the list only aborts its own work. */
   let listingWorkflowToken: symbol | null = null;
 
-  // ─── Mission tombstone watcher (§4) — runs for the component's whole lifetime ──
+  /** Ends what the running search is waiting for on the relays. */
+  let listingStop: AbortController | null = null;
 
-  // Missions are one global stream, so their tombstones are watched globally:
-  // live here, the older ones are caught up by the mission sync.
-  // Listing tombstones are not: a search asks for the tombstones of exactly
-  // the listings it shows (see fetchTombstonesFor), and the caller's own come
-  // with his entries from each relay on connect (see fetchOwnEntries).
-  // A tombstone only has to outlive the longest-lived copy of what it
-  // retires — see tombstoneExpiration() in SharedValidationRules.ts.
-  let missionTombstoneSub: SubscriptionHandle | null = null;
+  // ─── Mission sync — asked for at app start and every few minutes ──
+  //
+  // No standing subscription: the missions and their tombstones since the
+  // last complete sync are asked for, from one section. It pauses during a
+  // LIVE ride and during a listing search. A mission tombstone only has to
+  // outlive the longest-lived copy of what it retires — see
+  // tombstoneExpiration() in SharedValidationRules.ts. The tombstones of
+  // listings are asked for by the search that shows them (see
+  // fetchTombstonesFor), and the caller's own entries come with
+  // fetchOwnEntries.
 
-  // ─── Mission sync — paginated catch-up plus a standing live subscription ──
-
-  let missionLiveSub: SubscriptionHandle | null = null;
-  /** Relays with a sync run in flight — at most one run per relay at a time. */
-  const missionSyncRunning = new Set<string>();
-  /** Consecutive incomplete runs per relay — drives the retry back-off. */
-  const missionSyncFailures = new Map<string, number>();
-  const missionSyncRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The startup finished: the missions may be asked for. */
+  let missionWorkReady = false;
+  let missionTimer: ReturnType<typeof setTimeout> | undefined;
+  let missionStop: AbortController | null = null;
+  /** When the next sync is due (performance.now). */
+  let missionDueAt = 0;
+  let ownFetchTimer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
 
   // ─── The receive path: every incoming event goes through the pipeline ────
@@ -397,8 +423,9 @@
     if (!client) return;
 
     client.blockRelay(url);
+    relays?.blocksChanged();
 
-    if (client.getUsableRelayCount() === 0) {
+    if (relays?.usable().length === 0) {
       console.warn('[Orchestrator] Every relay is blocked. Nothing can be received or published until a block runs out.');
       setError('Every relay was blocked because it delivered invalid data. Nothing can be received or published for now.');
     }
@@ -485,10 +512,11 @@
    * page walk (pagedQuery.ts) sees it: the walk's boundaries come from what
    * the pipeline accepted as events, not from what the relay claimed.
    */
-  function relayPage(url: string, timeoutMs: number): RelayPageQuery {
+  function relayPage(line: RelayLine, timeoutMs: number, unanswered: () => void): RelayPageQuery {
     return async (filter) => {
-      const answer = await client!.queryRelay(url, filter, { timeoutMs });
-      const results = await ingestRaw(answer.events.map((raw) => ({ raw, relay: url, source: 'query' as const })));
+      const answer = await line.request(filter, timeoutMs);
+      if (!answer.complete) unanswered();
+      const results = await ingestRaw(answer.events.map((raw) => ({ raw, relay: line.url, source: 'query' as const })));
 
       const events: PagedEvent[] = [];
 
@@ -510,28 +538,31 @@
 
   /**
    * Everything one pubkey has published that counts towards the limits
-   * (listings, missions, their tombstones, LIVE claims), from all connected
-   * relays, for the pipeline's rate-limit check. Capped: a pubkey with a
-   * flood of events does not make the check endless — it is over the limit
-   * long before the cap.
+   * (listings, missions, their tombstones, LIVE claims), from the relays of
+   * one section, for the pipeline's rate-limit check and for the own entries.
+   * Capped: a pubkey with a flood of events does not make the check endless —
+   * it is over the limit long before the cap. True if every relay asked has
+   * answered everything.
    */
-  async function fetchAuthorEvents(pubkey: string, now: number, urls?: string[]): Promise<void> {
-    if (!client) return;
+  async function fetchAuthorEvents(pubkey: string, now: number): Promise<boolean> {
+    if (!relays) return false;
 
     const base = buildFilter({ kinds: [LISTING_KIND, MISSION_KIND, LIVE_KIND], authors: [pubkey] });
 
     // Each relay's answer is run through the pipeline (relayPage) before the next page is asked for,
     // so what one relay claims can never take the place of what another really delivered.
-    await Promise.all(
-      (urls ?? client.getConnectedRelayUrls()).map((url) =>
-        runRelayPages(relayPage(url, LISTING_QUERY_TIMEOUT_MS), base, {
-          since: horizonSecs(now),
-          limit: AUTHOR_FETCH_PAGE_LIMIT,
-          maxPages: AUTHOR_FETCH_MAX_PAGES,
-          shouldStop: () => destroyed,
-        }),
-      ),
-    );
+    const asked = await relays.ask(relays.ofSection(relays.section()), async (line) => {
+      let answered = true;
+      const run = await runRelayPages(relayPage(line, LISTING_QUERY_TIMEOUT_MS, () => (answered = false)), base, {
+        since: horizonSecs(now),
+        limit: AUTHOR_FETCH_PAGE_LIMIT,
+        maxPages: AUTHOR_FETCH_MAX_PAGES,
+        shouldStop: () => destroyed,
+      });
+      return { answered, value: run.complete };
+    });
+
+    return asked.complete && asked.values.every(Boolean);
   }
 
   /** Lower bound for the `created_at` of our next event for this id: strictly newer than the newest version we know, so edit/delete in the same second stay ordered on every relay. */
@@ -625,24 +656,26 @@
    * derived from the deep link's domain segment.
    */
   async function fetchEntityByDeepLink(link: DeepLink) {
-    if (!client) return;
+    if (!relays) return;
 
     const isMission = link.domain === 'mission';
 
-    const result = await client.query(
-      {
-        kinds: [isMission ? MISSION_KIND : LISTING_KIND],
-        authors: [link.author],
-        '#d': [link.dTag],
-        limit: 1,
-      },
-      {
-        timeoutMs: isMission ? MISSION_QUERY_TIMEOUT_MS : LISTING_QUERY_TIMEOUT_MS,
-        retries: 1,
-      },
-    );
+    const filter = {
+      kinds: [isMission ? MISSION_KIND : LISTING_KIND],
+      authors: [link.author],
+      '#d': [link.dTag],
+      limit: 1,
+    };
+    const timeoutMs = isMission ? MISSION_QUERY_TIMEOUT_MS : LISTING_QUERY_TIMEOUT_MS;
 
-    await ingestRaw(fromQuery(result, 'deeplink'));
+    // Asked like a search: all relays of one section.
+    await askUntilReached(() =>
+      relays!.ask(relays!.ofSection(relays!.section()), async (line) => {
+        const answer = await line.request(filter, timeoutMs);
+        await ingestRaw(answer.events.map((raw) => ({ raw, relay: line.url, source: 'deeplink' as const })));
+        return { answered: answer.complete, value: null };
+      }),
+    );
 
     // Someone else's listing is cached but not on the map: show it the way a
     // list row does. (The caller's own are drawn, EntityLayer's deepLink finds them.)
@@ -763,9 +796,10 @@
   }
 
   /**
-   * Sends one of our own listings or missions. It is published once a relay said
-   * OK; then it is asked back and taken in like anything else a relay delivers.
-   * False: not published, or the workflow is not this one any more.
+   * Sends one of our own listings or missions. It is published once every
+   * section of relays said OK; then it is asked back and taken in like
+   * anything else a relay delivers. False: not published, or the workflow is
+   * not this one any more.
    */
   async function publishOwn(
     input: ReplaceableEventInput & { kind: number },
@@ -773,19 +807,22 @@
     notConfirmed: string,
     timeoutMs: number,
   ): Promise<boolean> {
-    const sent = await client!.publishReplaceableConfirmed(input);
+    const event = client!.signReplaceable(input);
+    const accepted = await relays!.publish(event);
 
     if (activeWorkflowToken !== token) return false;
 
-    if (!sent.delivered) {
+    if (accepted === null) {
       setError(notConfirmed);
       return false;
     }
 
     // It is published. What the echo meets is a matter of receiving, not of publishing.
     try {
-      const echo = await client!.query({ kinds: [input.kind], ids: [sent.event.id] }, { timeoutMs, retries: 1 });
-      await ingestRaw(fromQuery(echo, 'echo'));
+      await client!.use(accepted, async (line) => {
+        const echo = await line.request({ kinds: [input.kind], ids: [event.id] }, timeoutMs);
+        await ingestRaw(echo.events.map((raw) => ({ raw, relay: accepted, source: 'echo' as const })));
+      });
     } catch (err) {
       console.warn('[Orchestrator] The published event could not be read back:', err);
     }
@@ -818,6 +855,7 @@
 
   const live = createLiveRuntime({
     getClient: () => client,
+    getRelays: () => relays!,
     ingestRaw,
     block: (pubkey) => pipeline.block(pubkey),
     forgetSeen: (ids) => pipeline.forget(ids),
@@ -1029,7 +1067,7 @@
 
     const input = { dTag, kind: LISTING_KIND, tags, content: JSON.stringify(publishedContent), createdAt };
 
-    if (!(await publishOwn(input, token, 'Failed to publish — no relay confirmed it.', LISTING_QUERY_TIMEOUT_MS))) return;
+    if (!(await publishOwn(input, token, 'Failed to publish — not enough relays confirmed it.', LISTING_QUERY_TIMEOUT_MS))) return;
 
     endWorkflow();
 
@@ -1208,16 +1246,36 @@
   }
 
   interface ListingFetchOutcome {
-    /** Relays that answered completely. */
-    answered: number;
+    /** At least one relay answered. */
+    reached: boolean;
   }
+
+  /** One question to the relays for a search. One that reaches no relay says "Connecting…" and is asked once more. */
+  async function askUntilReached<T extends { reached: boolean }>(ask: () => Promise<T>, stop?: AbortSignal): Promise<T> {
+    let asked = await ask();
+
+    if (!asked.reached && !stop?.aborted) {
+      setConnecting(true);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, SEARCH_RETRY_MS));
+        if (!stop?.aborted) asked = await ask();
+      } finally {
+        setConnecting(false);
+      }
+    }
+
+    return asked;
+  }
+
+  const showAsking = (done: number, total: number) => setAsking({ done, total });
 
   /**
    * Loads one page — the newest `LISTING_PAGE_LIMIT` per relay — of the
-   * time between `since` and `until` (omitted = up to now) from every
-   * connected relay in parallel, records what that proves as covered, and
-   * asks for the tombstones of whatever the list shows that wasn't asked
-   * about yet. Returns null if the workflow was aborted meanwhile.
+   * time between `since` and `until` (omitted = up to now) from every relay
+   * of the search's section in parallel, records what that proves as
+   * covered, and asks for the tombstones of whatever the list shows that
+   * wasn't asked about yet. The missions wait meanwhile. Returns null if the
+   * workflow was aborted meanwhile.
    */
   async function fetchListingPage(
     s: ListingSearchSession,
@@ -1226,68 +1284,85 @@
     since = 0,
     until?: number,
   ): Promise<ListingFetchOutcome | null> {
-    if (!client) return null;
+    if (!relays) return null;
 
-    const relays = client.getConnectedRelayUrls();
-    const floor = Math.max(since, horizonSecs(now));
-    const base = listingSegmentFilter(s);
+    const stop = new AbortController();
+    listingStop?.abort();
+    listingStop = stop;
+    pauseMissionBackground();
 
-    const runs = await Promise.all(
-      relays.map((url) =>
-        runRelayPages(
-          relayPage(url, LISTING_QUERY_TIMEOUT_MS),
-          base,
-          {
-            since: floor,
-            until,
-            limit: LISTING_PAGE_LIMIT,
-            maxPages: 1,
-            confirmShortPages: true,
-            shouldStop: () => activeWorkflowToken !== token,
-          },
-        ),
-      ),
-    );
+    try {
+      const floor = Math.max(since, horizonSecs(now));
+      const base = listingSegmentFilter(s);
 
-    if (activeWorkflowToken !== token) return null;
+      const asked = await askUntilReached(
+        () =>
+          relays!.ask(
+            relays!.ofSection(s.section),
+            async (line) => {
+              let answered = true;
+              const run = await runRelayPages(relayPage(line, LISTING_QUERY_TIMEOUT_MS, () => (answered = false)), base, {
+                since: floor,
+                until,
+                limit: LISTING_PAGE_LIMIT,
+                maxPages: 1,
+                confirmShortPages: true,
+                shouldStop: () => activeWorkflowToken !== token,
+              });
+              return { answered, value: run };
+            },
+            { signal: stop.signal, onProgress: showAsking },
+          ),
+        stop.signal,
+      );
 
-    const claim = combineClaims(runs.map((run) => claimFromRun(run, floor, until, now)));
+      if (activeWorkflowToken !== token) return null;
 
-    if (claim) addCoverage(s, claim[0], claim[1], now);
+      // Every relay of the section holds only its share: the stretch is loaded once all of them have answered.
+      if (asked.complete && asked.values.every((run) => run.complete)) {
+        const claim = combineClaims(asked.values.map((run) => claimFromRun(run, floor, until, now)));
 
-    const answered = runs.filter((run) => run.complete).length;
+        if (claim) addCoverage(s, claim[0], claim[1], now);
 
-    // Only the newest page counts as "loaded", and only if enough relays answered it. Gap fetches never touch the entry.
-    if (until === undefined && answered >= MIN_COMPLETE_RELAYS) {
-      s.fetched[areaKey(s)] = { at: now * 1000 };
+        // Only the newest page counts as "loaded". Gap fetches never touch the entry.
+        if (until === undefined) s.fetched[areaKey(s)] = { at: now * 1000 };
+      }
+
+      await checkNewTombstones(s, token, now, stop.signal);
+
+      if (activeWorkflowToken !== token) return null;
+
+      await publishListingView();
+
+      return { reached: asked.reached };
+    } finally {
+      if (listingStop === stop) {
+        listingStop = null;
+        setAsking(null);
+        void startMissionBackground();
+      }
     }
-
-    await checkNewTombstones(s, token, now);
-
-    if (activeWorkflowToken !== token) return null;
-
-    await publishListingView();
-
-    return { answered };
   }
 
-  /** Message for the status pill when no relay answered. Relays that stay silent while another one answers are not worth a message: they mirror the same data. */
+  /** Message for the status pill when no relay answered. */
   function fetchStatusPatch(outcome: ListingFetchOutcome): Partial<AppState> {
-    if (outcome.answered === 0) {
-      return { lastError: NO_RELAY };
-    }
-
-    return {};
+    return outcome.reached ? {} : { lastError: NO_RELAY };
   }
 
   /**
-   * Asks every connected relay which of these listings have been deleted and applies what it hears.
-   * Returns the ids of the listings whose question enough relays answered completely; the rest stays open.
+   * Asks the relays of the search's section which of these listings have been deleted and applies what it hears.
+   * Returns the ids of the listings whose question every relay answered completely; the rest stays open.
    */
-  async function fetchTombstonesFor(records: ListingRecord[], token: symbol | null, now: number): Promise<Set<string>> {
+  async function fetchTombstonesFor(
+    records: ListingRecord[],
+    section: number,
+    token: symbol,
+    now: number,
+    stop: AbortSignal,
+  ): Promise<Set<string>> {
     const answeredIds = new Set<string>();
 
-    if (!client || records.length === 0) return answeredIds;
+    if (!relays || records.length === 0) return answeredIds;
 
     const blocks = tombstoneBlocks(
       records.map((r) => ({ id: r.id, author: r.author, dTag: r.dTag })),
@@ -1299,34 +1374,33 @@
     );
     const since = horizonSecs(now);
 
-    const perRelay = await Promise.all(
-      client.getConnectedRelayUrls().map(async (url) => {
-        const answered = blocks.map(() => false);
+    const asked = await relays.ask(
+      relays.ofSection(section),
+      async (line) => {
+        const complete = blocks.map(() => false);
+        let answered = true;
 
         for (let b = 0; b < blocks.length; b++) {
-          const run = await runRelayPages(
-            relayPage(url, LISTING_QUERY_TIMEOUT_MS),
-            blocks[b].filter,
-            {
-              since,
-              limit: LISTING_PAGE_LIMIT,
-              maxPages: Infinity,
-              shouldStop: () => destroyed || (token !== null && activeWorkflowToken !== token),
-            },
-          );
+          const run = await runRelayPages(relayPage(line, LISTING_QUERY_TIMEOUT_MS, () => (answered = false)), blocks[b].filter, {
+            since,
+            limit: LISTING_PAGE_LIMIT,
+            maxPages: Infinity,
+            shouldStop: () => destroyed || activeWorkflowToken !== token,
+          });
 
-          answered[b] = run.complete;
+          complete[b] = run.complete;
 
           // A relay that fails once is not asked the remaining blocks: one timeout, not one per block.
           if (!run.complete) break;
         }
 
-        return answered;
-      }),
+        return { answered, value: complete };
+      },
+      { signal: stop, onProgress: showAsking },
     );
 
     blocks.forEach((block, b) => {
-      if (perRelay.filter((answered) => answered[b]).length < MIN_COMPLETE_RELAYS) return;
+      if (!asked.complete || !asked.values.every((complete) => complete[b])) return;
 
       for (const key of block.keys) answeredIds.add(key.id);
     });
@@ -1335,7 +1409,7 @@
   }
 
   /** Tombstone check for what the list shows — only the listings that came in since the last check, never the whole list again. */
-  async function checkNewTombstones(s: ListingSearchSession, token: symbol, now: number) {
+  async function checkNewTombstones(s: ListingSearchSession, token: symbol, now: number, stop: AbortSignal) {
     const pending: ListingRecord[] = [];
 
     for (const id of s.viewIds) {
@@ -1347,7 +1421,7 @@
     }
 
     // Only what was answered counts as checked; the rest is asked again on the next fetch.
-    for (const id of await fetchTombstonesFor(pending, token, now)) s.checked.add(id);
+    for (const id of await fetchTombstonesFor(pending, s.section, token, now, stop)) s.checked.add(id);
   }
 
   async function searchListings(
@@ -1405,6 +1479,7 @@
       viewIds: new Set(),
       checked: new Set(),
       fetched: {},
+      section: relays!.section(),
     };
 
     listingSession = session;
@@ -1492,6 +1567,7 @@
 
   /** Ends the search session: the list closes. Markers of a map search stay until the next search; a temporary marker goes with it. */
   function closeListingSession() {
+    listingStop?.abort();
     listingSession = null;
     listingWorkflowToken = null;
 
@@ -1619,28 +1695,6 @@
     });
   }
 
-  function startTombstoneWatchers(now: number) {
-    if (!client) return;
-
-    // Only what is deleted from now on (minus the clock-skew overlap): the
-    // catch-up for everything older is the per-relay mission sync
-    // (syncMissionTombstonesFromRelay), which walks page by page. `since`
-    // stays fixed: on a relay reconnect the stored subscription is replayed
-    // with it and delivers what was missed since.
-    missionTombstoneSub?.close();
-    missionTombstoneSub = client.subscribe(
-      'tombstones-mission',
-      buildFilter({
-        kinds: [MISSION_KIND],
-        tags: { t: [DELETION_TAG_VALUE] },
-        since: now - MISSION_SYNC_OVERLAP_SECS,
-      }),
-      (raw, relay) => {
-        void ingestRaw([{ raw, relay, source: 'subscription' }]);
-      },
-    );
-  }
-
   // ═══════════════════════════════════════════════════════════════════
   // Mission mode
   // ═══════════════════════════════════════════════════════════════════
@@ -1706,7 +1760,7 @@
 
     const input = { dTag, kind: MISSION_KIND, tags, content, createdAt };
 
-    if (!(await publishOwn(input, token, 'Failed to publish mission — no relay confirmed it.', MISSION_QUERY_TIMEOUT_MS))) return;
+    if (!(await publishOwn(input, token, 'Failed to publish mission — not enough relays confirmed it.', MISSION_QUERY_TIMEOUT_MS))) return;
 
     endWorkflow();
 
@@ -1752,220 +1806,120 @@
   }
 
   /**
-   * Walks one relay's missions since `since`, newest first, page by page:
-   * each page asks for the events up to `until` (the oldest `created_at` of
-   * the previous page), and the walk ends when a page brings no event that
-   * this relay hasn't delivered already and is shorter than the page limit.
-   * A full page of events already seen means one second holds more events
-   * than a page: that second is fetched whole before the walk moves on (see
-   * pagedQuery.ts). This assumes the relay answers at least the page limit
-   * per request; a relay capped below it can still cut a burst within one
-   * second short.
+   * One relay's missions, or their tombstones, since `since`, newest first,
+   * page by page: each page asks for the events up to `until` (the oldest
+   * `created_at` of the previous page), and the walk ends when a page brings
+   * no event that this relay hasn't delivered already and is shorter than
+   * the page limit. A full page of events already seen means one second
+   * holds more events than a page: that second is fetched whole before the
+   * walk moves on (see pagedQuery.ts). This assumes the relay answers at
+   * least the page limit per request; a relay capped below it can still cut
+   * a burst within one second short.
    *
-   * Returns true only if the relay answered every page completely (EOSE).
-   * Anything else — not connected, stalled, dropped — is false: the events
-   * received so far are processed and kept, but the run does not count.
+   * A deleted mission is gone from the relay's mission list (its tombstone
+   * replaced it), but a copy in our cache stays visible until the tombstone
+   * reaches us — so the tombstones need the same page-by-page walk.
    */
-  async function syncMissionsFromRelay(url: string, since: number): Promise<boolean> {
-    if (!client) return false;
-
-    const run = await runRelayPages(
-      relayPage(url, MISSION_QUERY_TIMEOUT_MS),
-      buildFilter({ kinds: [MISSION_KIND], tags: { t: ['mission'] } }),
+  function walkMissions(line: RelayLine, mark: string, since: number, stop: AbortSignal, unanswered: () => void) {
+    return runRelayPages(
+      relayPage(line, MISSION_QUERY_TIMEOUT_MS, unanswered),
+      buildFilter({ kinds: [MISSION_KIND], tags: { t: [mark] } }),
       {
         since,
         limit: MISSION_SYNC_PAGE_LIMIT,
         maxPages: Infinity,
-        shouldStop: () => destroyed || live.isBusy(),
+        shouldStop: () => destroyed || stop.aborted,
       },
     );
-
-    return run.complete;
   }
 
   /**
-   * The same walk for the mission tombstones: what was deleted while we were
-   * away. A deleted mission is gone from the relay's mission list (its
-   * tombstone replaced it), but a copy in our cache stays visible until the
-   * tombstone reaches us — so the tombstones need the same page-by-page
-   * walk as the missions, not a single request a relay may cut short.
-   *
-   * Returns true only if the relay answered every page completely.
+   * One sync: the first → everything of the last MISSION_TTL_DAYS; later →
+   * only what is new since the last complete one (minus a safety overlap).
+   * From all relays of one section. The time is only remembered once every
+   * one of them has answered everything.
    */
-  async function syncMissionTombstonesFromRelay(url: string, since: number): Promise<boolean> {
-    if (!client) return false;
+  async function syncMissions() {
+    if (!relays || destroyed || missionStop) return;
 
-    const run = await runRelayPages(
-      relayPage(url, MISSION_QUERY_TIMEOUT_MS),
-      buildFilter({ kinds: [MISSION_KIND], tags: { t: [DELETION_TAG_VALUE] } }),
-      {
-        since,
-        limit: MISSION_SYNC_PAGE_LIMIT,
-        maxPages: Infinity,
-        shouldStop: () => destroyed || live.isBusy(),
-      },
-    );
+    const stop = new AbortController();
+    missionStop = stop;
 
-    return run.complete;
+    try {
+      const now = await getNow();
+      if (now === null || stop.signal.aborted) return;
+
+      const windowStart = now - MISSION_TTL_DAYS * 86400;
+      const last = recall('missionsSyncedAt');
+      const since = last === undefined ? windowStart : Math.max(windowStart, last - MISSION_SYNC_OVERLAP_SECS);
+
+      const asked = await relays.ask(
+        relays.ofSection(relays.section()),
+        async (line) => {
+          let answered = true;
+          const unanswered = () => (answered = false);
+          const complete =
+            (await walkMissions(line, 'mission', since, stop.signal, unanswered)).complete &&
+            (await walkMissions(line, DELETION_TAG_VALUE, since, stop.signal, unanswered)).complete;
+          return { answered, value: complete };
+        },
+        { signal: stop.signal },
+      );
+
+      if (!stop.signal.aborted && asked.complete && asked.values.every(Boolean)) remember('missionsSyncedAt', now);
+    } catch (err) {
+      console.warn('[Orchestrator] Mission sync failed:', err);
+    } finally {
+      if (missionStop === stop) {
+        missionStop = null;
+        missionDueAt = performance.now() + MISSION_SYNC_INTERVAL_MS;
+        void startMissionBackground();
+      }
+    }
   }
 
-  /**
-   * One sync run against one relay: first contact → everything of the last
-   * MISSION_TTL_DAYS; later → only what is new since this relay's stored
-   * cursor (minus a safety overlap). Missions and their tombstones are
-   * walked one after the other. The cursor only advances after both
-   * walks are complete, so a relay that stalls just keeps its old cursor and
-   * is retried — every other relay is unaffected.
-   */
-  async function runMissionSyncForRelay(url: string) {
-    if (!client || destroyed || missionSyncRunning.has(url)) return;
+  /** Arms the next mission sync, when it is due. Does nothing during a LIVE ride or a listing search. */
+  function startMissionBackground() {
+    if (destroyed || !missionWorkReady || missionStop || listingStop || live.isBusy()) return;
 
-    const pendingRetry = missionSyncRetryTimers.get(url);
+    clearTimeout(missionTimer);
+    missionTimer = setTimeout(() => void syncMissions(), Math.max(0, missionDueAt - performance.now()));
+  }
 
-    if (pendingRetry) {
-      clearTimeout(pendingRetry);
-      missionSyncRetryTimers.delete(url);
-    }
+  /** A LIVE ride or a listing search has the phone's attention: a running sync is ended and its connections let go. */
+  function pauseMissionBackground() {
+    clearTimeout(missionTimer);
+    missionStop?.abort();
+    missionStop = null;
+  }
 
-    missionSyncRunning.add(url);
-
-    const validNow = await getNow();
-
-    if (validNow === null) {
-      // No validated time: no sync now; the next relay connect or the next action tries again.
-      missionSyncRunning.delete(url);
-      return;
-    }
-
-    const startedAt = validNow;
-    const windowStart = startedAt - MISSION_TTL_DAYS * 86400;
-    const cursor = await getSyncCursor(url);
-
-    const since =
-      cursor === undefined
-        ? windowStart
-        : Math.max(windowStart, cursor - MISSION_SYNC_OVERLAP_SECS);
+  /** The caller's own listings and missions, and what was deleted of them: whatever this device missed. Once per start; again after a failure. */
+  async function fetchOwnEntries(failures = 0) {
+    const now = await getNow();
+    if (destroyed || !client) return;
 
     let complete = false;
 
     try {
-      complete =
-        (await syncMissionsFromRelay(url, since)) &&
-        (await syncMissionTombstonesFromRelay(url, since));
+      complete = now !== null && (await fetchAuthorEvents(client.pubkey, now));
     } catch (err) {
-      console.warn(`[Orchestrator] Mission sync with ${url} failed:`, err);
+      console.warn('[Orchestrator] The own entries could not be fetched:', err);
     }
 
-    missionSyncRunning.delete(url);
+    if (complete || destroyed) return;
 
-    if (destroyed) return;
-
-    if (complete) {
-      await saveSyncCursor(url, startedAt);
-      missionSyncFailures.delete(url);
-      return;
-    }
-
-    // Incomplete: the cursor stays where it was. A relay that dropped is
-    // picked up again by onRelayConnect when it reconnects; one that is
-    // still connected but stalled is retried with a growing delay.
-    if (!client.getConnectedRelayUrls().includes(url)) return;
-
-    // A LIVE ride is running: the catch-up is started again, from the cursor, when it is over.
-    if (live.isBusy()) return;
-
-    const failures = missionSyncFailures.get(url) ?? 0;
-
-    missionSyncFailures.set(url, failures + 1);
-
-    missionSyncRetryTimers.set(
-      url,
-      setTimeout(
-        () => runMissionSyncForRelay(url),
-        Math.min(MISSION_SYNC_RETRY_BASE_MS * 2 ** failures, MISSION_SYNC_RETRY_MAX_MS),
-      ),
+    ownFetchTimer = setTimeout(
+      () => void fetchOwnEntries(failures + 1),
+      Math.min(OWN_FETCH_RETRY_BASE_MS * 2 ** failures, OWN_FETCH_RETRY_MAX_MS),
     );
-  }
-
-  /**
-   * The live subscription goes up *before* any catch-up starts, so nothing
-   * published while the syncs run can slip through; it reaches back
-   * MISSION_SYNC_OVERLAP_SECS to absorb clock skew. After that every relay
-   * syncs itself independently: the ones already connected right now, and
-   * each one that connects later (first connect or reconnect) the moment it
-   * does.
-   */
-  function startRelaySync(now: number) {
-    if (!client) return;
-
-    client.onRelayConnect(handleRelayConnect);
-
-    missionLiveSub?.close();
-    missionLiveSub = client.subscribe(
-      'missions-live',
-      buildFilter({
-        kinds: [MISSION_KIND],
-        tags: { t: ['mission'] },
-        since: now - MISSION_SYNC_OVERLAP_SECS,
-      }),
-      (raw, relay) => {
-        void ingestRaw([{ raw, relay, source: 'subscription' }]);
-      },
-    );
-
-    for (const url of client.getConnectedRelayUrls()) {
-      handleRelayConnect(url);
-    }
-  }
-
-  /** The startup finished: the mission subscriptions and the catch-up may run (unless a LIVE ride is running). */
-  let missionWorkReady = false;
-
-  /** Starts the standing mission work, or starts it again after a LIVE ride. Does nothing while a ride runs or when it is up already. */
-  async function startMissionBackground() {
-    const notNow = () => !client || destroyed || !missionWorkReady || live.isBusy() || !!missionLiveSub;
-    if (notNow()) return;
-
-    // Without a validated time the next submit or the end of the next ride tries again.
-    const now = await getNow();
-    if (now === null || notNow()) return;
-
-    startRelaySync(now);
-    startTombstoneWatchers(now);
-  }
-
-  /** A LIVE ride starts: the mission subscriptions and retry timers stop, so the ride has the phone's attention and the relays' bandwidth. */
-  function pauseMissionBackground() {
-    // A relay that (re)connects during the ride is not synced; the catch-up of every connected relay starts again when the ride is over.
-    client?.onRelayConnect(null);
-    missionLiveSub?.close();
-    missionLiveSub = null;
-    missionTombstoneSub?.close();
-    missionTombstoneSub = null;
-    for (const timer of missionSyncRetryTimers.values()) clearTimeout(timer);
-    missionSyncRetryTimers.clear();
-  }
-
-  /** What every relay gets as soon as it is connected (first connect and reconnect): the mission catch-up, and the caller's own entries. */
-  function handleRelayConnect(url: string) {
-    runMissionSyncForRelay(url);
-    fetchOwnEntries(url);
-  }
-
-  /** The caller's own listings and missions, and what was deleted of them: whatever this device missed. */
-  async function fetchOwnEntries(url: string) {
-    const now = await getNow();
-    if (now === null || !client) return;
-
-    await fetchAuthorEvents(client.pubkey, now, [url]);
   }
 
   // ─── Connections after a break ──────────────────────────────────────
 
-  /** Set once the relays are being connected (the blocked ones are known by then). */
+  /** Set once relays may be connected (the blocked ones and the stored list are known by then). */
   let relaysStarted = false;
 
-  /** Back online, or the app back on screen: an open connection may be dead without saying so, so all are built anew. */
+  /** Back online, or the app back on screen: an open connection may be dead without saying so, so all are let go and the ones a ride keeps are built anew. */
   function rebuildConnections() {
     if (relaysStarted) client?.reconnectAll();
   }
@@ -1977,6 +1931,8 @@
   function onOnline() {
     diagLine('Wieder online'); // DIAG
     rebuildConnections();
+    missionDueAt = 0;
+    startMissionBackground();
   }
 
   function onVisibilityChange() {
@@ -1985,7 +1941,7 @@
     rebuildConnections();
     // Back on screen: what was lost in the background does not count.
     stopLostTimer();
-    if (get(appStore).connectedRelays === 0) startLostTimer();
+    if (get(appStore).connectedRelays === 0 && live.isBusy()) startLostTimer();
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -2016,6 +1972,14 @@
       void pipeline.reportRelayFault(url, reason);
     });
 
+    relays = createRelays({
+      client,
+      ingest: (items) => ingestRaw(items),
+      blocked: () => pipeline.blockedRelays(),
+      onList: setRelayList,
+    });
+    client.onRelayDown(relays.down);
+
     // Relays blocked earlier stay blocked, also across a restart, until their 24 hours are over.
     try {
       await pipeline.init();
@@ -2024,7 +1988,7 @@
       console.warn('[Orchestrator] Blocked relays could not be loaded:', err);
     }
 
-    client.connect();
+    await relays.load();
     relaysStarted = true;
 
     // A LIVE session that was running comes first.
@@ -2134,7 +2098,9 @@
         recordsLoaded = true;
 
         missionWorkReady = true;
-        void startMissionBackground();
+        startMissionBackground();
+        void fetchOwnEntries();
+        void relays!.syncRelayEvents().catch((err) => console.warn('[Orchestrator] The relay events could not be synced:', err));
 
 
       } catch (err) {
@@ -2167,18 +2133,11 @@
     // A running LIVE session is not ended by the page going away: it is stored and picked up again.
     live.destroy();
 
-    missionTombstoneSub?.close();
-
-    missionLiveSub?.close();
-
     destroyed = true;
-
-    for (const timer of missionSyncRetryTimers.values()) {
-      clearTimeout(timer);
-    }
-
-    missionSyncRetryTimers.clear();
-
+    pauseMissionBackground();
+    listingStop?.abort();
+    clearTimeout(ownFetchTimer);
+    relays?.stop();
 
     client?.disconnect();
   });

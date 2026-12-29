@@ -141,6 +141,8 @@ export type IngestResult =
   | { status: 'live'; event: NostrEvent; claim: ValidatedLive; accept?: LiveAccept }
   /** The encrypted position (and quick reply) of the other side of a match, decrypted. Not persisted. */
   | { status: 'position'; event: NostrEvent; matchId: string; position: LivePositionMessage }
+  /** A relay event that passed: the address it names. Not persisted. */
+  | { status: 'relay'; url: string }
   /** Already held. For a listing or mission: the record that is stored. */
   | { status: 'known'; entity?: ListingRecord | MissionRecord }
   /** An older version than the one held, or retired by a tombstone. */
@@ -174,8 +176,9 @@ export interface PipelineDeps {
    * relays and hands the answer of EACH relay to `ingestMany` on its own,
    * with the relay named, before the next one is looked at. Without it a
    * rate-limit suspicion cannot be confirmed and nobody is blacklisted for it.
+   * False: not every relay asked has answered, so nobody is blacklisted either.
    */
-  fetchAuthorEvents?: (pubkey: string, nowSecs: number) => Promise<void>;
+  fetchAuthorEvents?: (pubkey: string, nowSecs: number) => Promise<boolean>;
   /** Called whenever a pubkey was blacklisted, with what was deleted. */
   onBlacklisted?: (info: BlacklistInfo) => void;
   /** Called when a relay was blocked, so the connection can be closed. */
@@ -865,6 +868,10 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       case 'tombstone':
         return persistTombstone(event, validated, now);
 
+      // Not remembered as seen: every answer that holds it names the relay again.
+      case 'relay':
+        return { result: { status: 'relay', url: validated.url }, closes: true };
+
       // Handled before persisting (see verifyApplyPersist).
       case 'position':
         return { result: { status: 'stale' }, closes: true };
@@ -1055,7 +1062,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
     try {
       // Each relay's answer goes through this pipeline on its own, relay by relay; only then is the count made.
-      await deps.fetchAuthorEvents(pubkey, startedAt);
+      if (!(await deps.fetchAuthorEvents(pubkey, startedAt))) return;
 
       const confirmed = limitViolation(await activeEntities(pubkey));
       if (confirmed === null) return;

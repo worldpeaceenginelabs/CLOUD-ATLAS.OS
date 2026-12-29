@@ -1,44 +1,37 @@
-// NostrClient: an event counts as delivered once a relay answered `OK true`.
-// Small relays in this process answer per path: ok, silent, reject, slow, or ok twice.
+// NostrClient: relays are connected for a job and let go again, an event is delivered with a relay's `OK true`, at
+// most 15 relays are connected at once unless some are kept. Small relays in this process answer per server.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocketServer } from 'ws';
-import { NostrClient, generateKeypair, derivePublicKey } from '../src/nostr';
+import { NostrClient, generateKeypair, MAX_OPEN_RELAYS, type RelayLine } from '../src/nostr';
 
-/**
- * 'flaky': answers OK, but closes its first connection right after it was made (the client then reconnects).
- * 'deaf': says nothing at all on its first connection; every later one answers.
- */
-type Behaviour = 'ok' | 'silent' | 'reject' | 'slow' | 'twice' | 'flaky' | 'deaf';
+type Behaviour = 'ok' | 'silent' | 'reject' | 'twice' | 'mute';
 
-async function relay(behaviour: Behaviour) {
+/** 'mute': answers neither an event nor a request. */
+async function relay(behaviour: Behaviour = 'ok') {
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
-  const received: any[] = [];
   /** The subscription ids asked for, one list per connection. */
   const asked: string[][] = [];
   wss.on('connection', (ws) => {
     const no = asked.push([]) - 1;
-    if (behaviour === 'flaky' && no === 0) setTimeout(() => ws.close(), 100);
     ws.on('message', (data) => {
       const msg = JSON.parse(String(data));
       if (msg[0] === 'REQ') asked[no].push(msg[1]);
-      if (behaviour === 'deaf' && no === 0) return;
+      if (behaviour === 'mute') return;
       if (msg[0] === 'REQ') ws.send(JSON.stringify(['EOSE', msg[1]]));
       if (msg[0] !== 'EVENT') return;
-      received.push(msg[1]);
       const ok = JSON.stringify(['OK', msg[1].id, true, '']);
-      if (behaviour === 'ok' || behaviour === 'flaky' || behaviour === 'deaf') ws.send(ok);
+      if (behaviour === 'ok') ws.send(ok);
       if (behaviour === 'twice') { ws.send(ok); ws.send(ok); }
       if (behaviour === 'reject') ws.send(JSON.stringify(['OK', msg[1].id, false, 'blocked']));
-      if (behaviour === 'slow') setTimeout(() => ws.readyState === 1 && ws.send(ok), 700);
     });
   });
   await new Promise((r) => wss.on('listening', r));
   const p = (wss.address() as any).port as number;
   return {
     url: `ws://127.0.0.1:${p}`,
-    received,
     asked,
+    drop: () => wss.clients.forEach((ws) => ws.terminate()),
     close: () => {
       for (const ws of wss.clients) ws.terminate();
       wss.close();
@@ -46,117 +39,110 @@ async function relay(behaviour: Behaviour) {
   };
 }
 
-async function connected(urls: string[]) {
-  const client = new NostrClient(generateKeypair().secretKey, { relays: urls });
-  client.connect();
-  await client.waitReady({ expectedRelays: urls.length, settleQuietMs: 300, timeoutMs: 3000 });
-  return client;
-}
-
+const client = () => new NostrClient(generateKeypair().secretKey);
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const input = (n = 1) => ({ dTag: 'live-test', kind: 30079, content: '{}', createdAt: 1_800_000_000 + n });
-const peer = derivePublicKey(generateKeypair().secretKey);
+const event = (c: NostrClient, n = 1) => c.signReplaceable({ dTag: 'test', kind: 30079, content: '{}', createdAt: 1_800_000_000 + n });
+const send = (timeoutMs?: number) => (line: RelayLine) => line.send(event(c0), timeoutMs);
+const c0 = client();
 
-test('one OK ends the wait at once', async () => {
-  const rs = await Promise.all([relay('ok'), relay('silent'), relay('silent')]);
-  const client = await connected(rs.map((r) => r.url));
-  const t0 = performance.now();
-  const result = await client.publishReplaceableConfirmed(input());
-  assert.equal(result.delivered, true);
-  assert.ok(performance.now() - t0 < 1000);
-  assert.equal((client as any).pendingAcks.size, 0);
-  client.disconnect();
-  rs.forEach((r) => r.close());
-});
-
-test('a relay that answers OK twice causes no trouble', async () => {
-  const r = await relay('twice');
-  const client = await connected([r.url]);
-  assert.equal((await client.publishReplaceableConfirmed(input())).delivered, true);
-  await pause(100);
-  client.disconnect();
+test('a relay is connected for its job and let go after it', async () => {
+  const r = await relay();
+  const c = client();
+  const use = await c.use(r.url, (line) => line.send(event(c)));
+  assert.deepEqual(use, { state: 'used', value: true, lost: false });
+  assert.deepEqual(c.getConnectedRelayUrls(), []);
+  c.disconnect();
   r.close();
 });
 
-test('without an OK the event is reported as not delivered; OK false does not count', async () => {
-  const rs = await Promise.all([relay('silent'), relay('reject'), relay('reject')]);
-  const client = await connected(rs.map((r) => r.url));
-  const result = await client.publishReplaceableConfirmed(input(), { timeoutMs: 400 });
-  assert.equal(result.delivered, false);
-  assert.equal((client as any).pendingAcks.size, 0);
-  client.disconnect();
+test('only OK true counts; no answer within the time does not; a second OK causes no trouble', async () => {
+  const rs = await Promise.all([relay('reject'), relay('silent'), relay('twice')]);
+  const c = client();
+  const values = await Promise.all(rs.map((r) => c.use(r.url, send(300))));
+  assert.deepEqual(values.map((u) => u.state === 'used' && u.value), [false, false, true]);
+  assert.equal((c as any).acks.size, 0);
+  c.disconnect();
   rs.forEach((r) => r.close());
 });
 
-test('answers after the wait are ignored and cause no trouble', async () => {
-  const r = await relay('slow');
-  const client = await connected([r.url]);
-  assert.equal((await client.publishReplaceableConfirmed(input(), { timeoutMs: 200 })).delivered, false);
-  await pause(900);
-  client.disconnect();
-  r.close();
+test('a relay that cannot be connected is reported as unreachable', async () => {
+  const c = client();
+  assert.equal((await c.use('ws://127.0.0.1:1', send())).state, 'unreachable');
+  c.disconnect();
 });
 
-test('a relay that reconnects while we wait gets the event and counts', async () => {
-  const silent = await relay('silent');
-  const flaky = await relay('flaky');
-  const client = await connected([silent.url, flaky.url]);
-  await pause(400); // the flaky relay has dropped us by now
-
-  assert.equal((await client.publishReplaceableConfirmed(input(), { timeoutMs: 4000 })).delivered, true);
-  assert.equal(flaky.received.length, 1);
-  client.disconnect();
-  silent.close();
-  flaky.close();
-});
-
-test('after the wait the event is not held: a relay that comes back later does not get it', async () => {
-  const silent = await relay('silent');
-  const flaky = await relay('flaky');
-  const client = await connected([silent.url, flaky.url]);
-  await pause(400);
-
-  assert.equal((await client.publishReplaceableConfirmed(input(), { timeoutMs: 200 })).delivered, false);
-  await pause(2000); // the flaky relay is back by now
-  assert.equal(flaky.received.length, 0);
-  client.disconnect();
-  silent.close();
-  flaky.close();
-});
-
-test('one OK is enough for an encrypted message', async () => {
-  const rs = await Promise.all([relay('ok'), relay('silent')]);
-  const client = await connected(rs.map((r) => r.url));
-  assert.equal((await client.sendEncryptedConfirmed(peer, 'hi', 1_800_000_000)).delivered, true);
-  client.disconnect();
+test('a request ends with EOSE, without one it is incomplete after its time', async () => {
+  const rs = await Promise.all([relay(), relay('mute')]);
+  const c = client();
+  const answers = await Promise.all(rs.map((r) => c.use(r.url, (line) => line.request({ kinds: [1] }, 300))));
+  assert.deepEqual(answers.map((u) => u.state === 'used' && u.value.complete), [true, false]);
+  c.disconnect();
   rs.forEach((r) => r.close());
 });
 
-test('rebuilding the connections: a dead one is replaced, and what waits for an OK gets it on the new one', async () => {
-  const r = await relay('deaf');
-  const client = await connected([r.url]);
-  const sent = client.publishReplaceableConfirmed(input(), { timeoutMs: 4000 });
-  await pause(100);
-  client.reconnectAll();
-  assert.equal((await sent).delivered, true);
-  assert.equal(r.asked.length, 2);
-  client.disconnect();
-  r.close();
+test(`at most ${MAX_OPEN_RELAYS} relays are connected at once; a free place goes to the next`, async () => {
+  const rs = await Promise.all(Array.from({ length: 20 }, () => relay()));
+  const c = client();
+  let most = 0;
+  c.onRelayCountChange((n) => (most = Math.max(most, n)));
+  const used = await Promise.all(rs.map((r) => c.use(r.url, () => pause(80))));
+  assert.equal(used.filter((u) => u.state === 'used').length, 20);
+  assert.equal(most, MAX_OPEN_RELAYS);
+  c.disconnect();
+  rs.forEach((r) => r.close());
 });
 
-test('rebuilding the connections: subscriptions are asked again, one-shot queries end as incomplete', async () => {
-  const r = await relay('deaf');
-  const client = await connected([r.url]);
-  client.subscribe('standing', { kinds: [1] }, () => {});
-  const one = client.queryRelay(r.url, { kinds: [1] }, { timeoutMs: 5000 });
-  await pause(100);
-  const t0 = performance.now();
-  client.reconnectAll();
+test('kept relays stay connected, are connected again, and lift the limit', async () => {
+  const rs = await Promise.all(Array.from({ length: 18 }, () => relay()));
+  const c = client();
+  c.keep('ride', rs.map((r) => r.url));
+  await pause(300);
+  assert.equal(c.getConnectedRelayUrls().length, 18);
+  rs[0].drop();
+  await pause(1500);
+  assert.equal(c.getConnectedRelayUrls().length, 18);
+  c.drop('ride');
+  assert.equal(c.getConnectedRelayUrls().length, 0);
+  c.disconnect();
+  rs.forEach((r) => r.close());
+});
 
-  assert.equal((await one).complete, false);
-  assert.ok(performance.now() - t0 < 1000);
+test('a kept relay that was never reached is down at once', async () => {
+  const c = client();
+  const down: string[] = [];
+  c.onRelayDown((url) => down.push(url));
+  c.keep('ride', ['ws://127.0.0.1:1']);
+  await pause(300);
+  assert.deepEqual(down, ['ws://127.0.0.1:1']);
+  c.disconnect();
+});
+
+test('after a break only kept relays are built anew, with their subscriptions; running requests end', async () => {
+  const rs = await Promise.all([relay(), relay('mute')]);
+  const c = client();
+  c.subscribe('standing', [rs[0].url], { kinds: [1] }, () => {});
+  const one = c.use(rs[1].url, (line) => line.request({ kinds: [1] }, 5000));
   await pause(200);
-  assert.deepEqual(r.asked[1], ['standing']);
-  client.disconnect();
+  c.reconnectAll();
+  const answer = await one;
+  assert.equal(answer.state === 'used' && answer.value.complete, false);
+  assert.equal(answer.state === 'used' && answer.lost, true);
+  await pause(300);
+  assert.deepEqual(rs[0].asked, [['standing'], ['standing']]);
+  assert.equal(rs[1].asked.length, 1);
+  c.disconnect();
+  rs.forEach((r) => r.close());
+});
+
+test('giving up ends the job and lets the relay go', async () => {
+  const r = await relay('mute');
+  const c = client();
+  const stop = new AbortController();
+  const job = c.use(r.url, (line) => line.request({ kinds: [1] }, 5000), stop.signal);
+  await pause(100);
+  stop.abort();
+  assert.equal((await job).state, 'aborted');
+  assert.deepEqual(c.getConnectedRelayUrls(), []);
+  c.disconnect();
   r.close();
 });

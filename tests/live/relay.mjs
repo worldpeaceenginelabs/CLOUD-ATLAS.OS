@@ -6,7 +6,7 @@ export function startRelay(port = 0) {
   const wss = new WebSocketServer({ port, host: '127.0.0.1' });
   const events = new Map();
   const subs = new Set();
-  const stats = { received: 0 };
+  const stats = { received: 0, missionAsked: 0 };
   // What this relay does with an incoming event: 'ok' (store, forward, answer OK), 'silent' (store, forward, no answer),
   // 'reject' (answer OK false, store nothing), 'drop' (do nothing at all). Decided per relay URL and event; tests replace it.
   const faults = { handle: (_url, _event) => 'ok' };
@@ -42,8 +42,8 @@ export function startRelay(port = 0) {
         const fault = faults.handle(url, e);
         if (fault === 'drop') return;
         if (fault === 'reject') { ws.send(JSON.stringify(['OK', e.id, false, 'blocked: test'])); return; }
-        // NIP-01: an event the relay already has is acknowledged with OK true ("duplicate:"). All seven relay URLs of a peer
-        // lead to this one server, so six of seven copies of every event arrive as duplicates.
+        // NIP-01: an event the relay already has is acknowledged with OK true ("duplicate:"). All relay URLs of a peer
+        // lead to this one server, so every copy of an event after the first arrives as a duplicate.
         if (events.has(e.id)) { if (fault !== 'silent') ws.send(JSON.stringify(['OK', e.id, true, 'duplicate: already have this event'])); return; }
         let accepted = true;
 
@@ -67,9 +67,12 @@ export function startRelay(port = 0) {
           ws.send(JSON.stringify(['CLOSED', id, 'ERROR: bad req: too many tags in filter']));
           return;
         }
-        if (hold.promise && filters.some((f) => f.limit === 500 && f.kinds?.includes(30080))) {
-          hold.held++;
-          await hold.promise;
+        if (filters.some((f) => f.limit === 500 && f.kinds?.includes(30080))) {
+          stats.missionAsked++;
+          if (hold.promise) {
+            hold.held++;
+            await hold.promise;
+          }
         }
         const sent = new Set();
         for (const f of filters) {

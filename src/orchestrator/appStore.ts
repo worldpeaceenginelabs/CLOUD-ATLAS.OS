@@ -21,6 +21,7 @@
  * the "higher-level orchestration code" to do).
  */
 
+import type { RelayAdd, RelayEntry } from './relays';
 import { derived } from 'svelte/store';
 import { parseDeepLinkPath } from '../shared/windowLock';
 import { createStore, type Store } from '../store';
@@ -176,7 +177,7 @@ export interface ListingViewState {
   areaLabel: string;
   /** Epoch ms of the newest successful relay fetch of this search, or null before the first one. */
   updatedAt: number | null;
-  /** True once the newest page of the area was answered completely by enough relays (MIN_COMPLETE_RELAYS in Orchestrator); null while the area is not loaded yet in this search. */
+  /** True once the newest page of the area was answered by all relays of the asked section; null while the area is not loaded yet in this search. */
   complete: boolean | null;
   rows: ListingViewRow[];
   /** Map search only: the area can be widened (this one is loaded all the way down). */
@@ -231,7 +232,9 @@ export type OrchestratorRequest =
   | { type: 'listScope'; scope: 'nearby' | 'wider' }
   | { type: 'closeList' }
   /** The "Abort" of the status pill. */
-  | { type: 'abort' };
+  | { type: 'abort' }
+  /** A relay entered by hand in the profile. */
+  | { type: 'addRelay'; input: string };
 
 /** What the tooltip over the globe says: the description and examples of the model that is chosen in the menu. */
 export type Tooltip = Pick<ModelConfig, 'description' | 'examples'>;
@@ -348,6 +351,16 @@ export interface AppState {
   relaysLost: boolean;
   /** The running workflow publishes: it cannot be aborted. */
   publishing: boolean;
+  /** A search has not reached a relay yet. */
+  connecting: boolean;
+  /** The relays a listing search is waiting for: how many of them are through. Null while it waits for none. */
+  asking: { done: number; total: number } | null;
+
+  // ── Relays, shown in the profile ──
+  /** All relays that are used or have errors (relays.ts). */
+  relays: RelayEntry[];
+  /** The relay entered by hand: under test, or what became of it. */
+  relayAdd: { input: string; result: RelayAdd | 'testing' } | null;
 
   // ── Requests to the Orchestrator (see OrchestratorRequest) ──
   requests: OrchestratorRequest[];
@@ -430,6 +443,10 @@ const initialState: AppState = {
   connectedRelays: 0,
   relaysLost: false,
   publishing: false,
+  connecting: false,
+  asking: null,
+  relays: [],
+  relayAdd: null,
   requests: [],
   tooltip: null,
   needApp: null,
@@ -494,6 +511,10 @@ export function requestMission(mission: MissionSubmission) {
 }
 
 /** A key pasted into the profile panel. */
+export function requestAddRelay(input: string) {
+  ask({ type: 'addRelay', input });
+}
+
 export function requestKeyImport(input: string) {
   ask({ type: 'importKey', input });
 }
@@ -548,6 +569,24 @@ export function setRelaysLost(lost: boolean) {
 
 export function setPublishing(publishing: boolean) {
   appStore.update((s) => (s.publishing === publishing ? s : { ...s, publishing }));
+}
+
+export function setConnecting(connecting: boolean) {
+  appStore.update((s) => (s.connecting === connecting ? s : { ...s, connecting }));
+}
+
+export function setAsking(asking: AppState['asking']) {
+  appStore.update((s) => (s.asking === asking ? s : { ...s, asking }));
+}
+
+// ─── Relays ──────────────────────────────────────────────────────
+
+export function setRelayList(relays: RelayEntry[]) {
+  appStore.update((s) => ({ ...s, relays }));
+}
+
+export function setRelayAdd(relayAdd: AppState['relayAdd']) {
+  appStore.update((s) => ({ ...s, relayAdd }));
 }
 
 // ─── Hints ───────────────────────────────────────────────────────

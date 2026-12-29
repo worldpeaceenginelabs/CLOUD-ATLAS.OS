@@ -50,6 +50,7 @@ import {
 } from '../live/liveTimings';
 import { encode } from './geohash';
 import { categoryIdsOf } from './listingView';
+import { MATCH_RELAYS, relayUrlOf } from './relayList';
 import { isInteractionMode, ANYPAY_OPTIONS, RIDE_CARGO_CATEGORIES, RIDE_VEHICLES, VEHICLE_DETAIL_MAX, type VehicleDetails } from '../hexmenu/domains';
 import type { NostrEvent } from '../nostr';
 
@@ -67,6 +68,10 @@ export const MISSION_KIND = 30080;
  * relays only ever keep the latest one.
  */
 export const POSITION_KIND = 30081;
+/** A relay event: "this relay exists". Its `d` tag is the relay's address. */
+export const RELAY_KIND = 30082;
+/** A relay event lasts exactly this long. */
+export const RELAY_EVENT_TTL_SECS = 24 * 3600;
 
 /** The quick replies, by id (the texts belong to the view). Each side has its own set. */
 export const LIVE_PILLS = {
@@ -667,11 +672,17 @@ export type Validated =
   | ValidatedMission
   | ValidatedTombstone
   | ValidatedLive
-  | ValidatedPosition;
+  | ValidatedPosition
+  | ValidatedRelay;
+
+export interface ValidatedRelay {
+  type: 'relay';
+  url: string;
+}
 
 /** True for the kinds the pipeline handles. */
 export function isKnownKind(kind: number): boolean {
-  return kind === LISTING_KIND || kind === MISSION_KIND || kind === LIVE_KIND || kind === POSITION_KIND;
+  return kind === LISTING_KIND || kind === MISSION_KIND || kind === LIVE_KIND || kind === POSITION_KIND || kind === RELAY_KIND;
 }
 
 /**
@@ -692,6 +703,8 @@ export function validateEvent(event: NostrEvent, ctx: RuleContext): Verdict<Vali
       return validateLive(event, ctx);
     case POSITION_KIND:
       return validatePosition(event, ctx);
+    case RELAY_KIND:
+      return validateRelayEvent(event, ctx);
     default:
       return drop('unknown kind');
   }
@@ -911,6 +924,23 @@ function validatePosition(event: NostrEvent, ctx: RuleContext): Verdict<Validate
   return pass({ type: 'position', recipient, matchId: dTag.slice(4), expiresAt: expiration.value });
 }
 
+/** Exactly one public wss:// address, which is also the `d` tag, and the fixed lifetime. Nothing else. */
+function validateRelayEvent(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
+  if (!onlyTagNames(event, ['d', 'expiration'])) return violation('relay event carries a tag it never has');
+
+  const url = singleTag(event, 'd');
+  if (!url || relayUrlOf(url) !== url) return violation('relay event d tag is not one public wss address');
+
+  if (event.content !== '') return violation('relay event content is not empty');
+
+  const expiration = checkFixedExpiration(event, event.created_at + RELAY_EVENT_TTL_SECS);
+  if (expiration.ok === false) return expiration;
+
+  if (expiration.value < ctx.nowSecs) return drop('relay event is already expired');
+
+  return pass({ type: 'relay', url });
+}
+
 /** What a position event says once decrypted. */
 export interface LivePositionMessage {
   /** The sender's own position, if he has one. */
@@ -973,6 +1003,8 @@ export interface LiveAccept {
   requestId: string;
   /** When the driver accepted: the handshake window counts from here, not from the renewed claim. */
   since: number;
+  /** The relays of the match, chosen by the driver: positions and the end of the ride go over them only. */
+  relays: string[];
 }
 
 export function validateAcceptPlaintext(plaintext: string): Verdict<LiveAccept> {
@@ -981,7 +1013,18 @@ export function validateAcceptPlaintext(plaintext: string): Verdict<LiveAccept> 
   if (!body || typeof body.requestId !== 'string') return violation('accept does not name the request');
   if (!Number.isInteger(body.since)) return violation('accept has no time');
 
-  return pass({ requestId: body.requestId, since: body.since as number });
+  const relays = body.relays;
+  if (
+    !Array.isArray(relays) ||
+    relays.length < 1 ||
+    relays.length > MATCH_RELAYS ||
+    new Set(relays).size !== relays.length ||
+    relays.some((r) => typeof r !== 'string' || relayUrlOf(r) !== r)
+  ) {
+    return violation('accept does not name the relays of the match');
+  }
+
+  return pass({ requestId: body.requestId, since: body.since as number, relays: relays as string[] });
 }
 
 // ═══════════════════════════════════════════════════════════════════════

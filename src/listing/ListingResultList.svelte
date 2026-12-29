@@ -76,6 +76,13 @@
   </div>
 
   <div class="rows">
+    <!-- The list appears once every relay asked is through. -->
+    {#if $appStore.asking}
+      <p class="asking" role="status">
+        <span class="dot" aria-hidden="true"></span>
+        Asking relays: {$appStore.asking.done} of {$appStore.asking.total}
+      </p>
+    {:else}
     {#each view.rows as row (row.type === 'listing' ? row.id : row.key)}
       {#if row.type === 'listing'}
         <button type="button" class="row" on:click={() => requestOpenFromList(row.id)}>
@@ -98,9 +105,10 @@
     {#if !hasListings && view.rows.length === 0 && view.complete === true}
       <p class="empty">No results.</p>
     {/if}
+    {/if}
   </div>
 
-  {#if view.canWiden || view.canNarrow}
+  {#if !$appStore.asking && (view.canWiden || view.canNarrow)}
     <div class="foot">
       {#if view.canWiden}
         <button type="button" class="action" on:click={() => requestListScope('wider')}>Search wider area</button>
@@ -272,6 +280,40 @@
   @media (hover: hover) {
     .action:hover {
       background: rgba(255, 255, 255, 0.16);
+    }
+  }
+
+  .asking {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin: 0.5em 0;
+    font-size: 14px;
+  }
+
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #2ae9c9;
+    animation: asking 1s ease-in-out infinite alternate;
+  }
+
+  @keyframes asking {
+    from {
+      opacity: 0.2;
+      transform: scale(0.7);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dot {
+      animation: none;
     }
   }
 

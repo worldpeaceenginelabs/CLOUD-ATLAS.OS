@@ -66,6 +66,7 @@ import {
   type IngestItem,
   type IngestResult,
 } from '../orchestrator/ReceiveVerifyApply';
+import type { RelaysApi } from '../orchestrator/relays';
 import {
   loadLiveSession as loadStoredLiveSession,
   loadLiveOrders,
@@ -87,6 +88,8 @@ export interface IngestHooks {
 export interface LiveHost {
   /** Null until the keys are loaded and the client exists. */
   getClient(): NostrClient | null;
+  /** The relay list; there whenever the client is. */
+  getRelays(): RelaysApi;
   /** Runs relay events through ReceiveVerifyApply. */
   ingestRaw(items: IngestItem[], hooks: IngestHooks): Promise<unknown>;
   /** The pipeline forgets the ids of a session that is over. */
@@ -201,6 +204,40 @@ export function createLiveRuntime(host: LiveHost) {
   let liveState: LiveState | null = null;
   let liveRuntime: LiveRuntime = {};
 
+  /** The one section a session reads from, picked at random when it begins. */
+  let readingSection: number | null = null;
+  /** New rides on their way: the relays they connected stay. */
+  let starting = 0;
+
+  const reading = () => host.getRelays().ofSection((readingSection ??= host.getRelays().section()));
+
+  /**
+   * The relays a ride keeps connected: before the match the section it reads from and the ones that take its claim
+   * first, after it the relays of the match. Without a ride none.
+   */
+  function holdRelays() {
+    const client = host.getClient();
+    if (!client) return;
+
+    const s = liveState;
+
+    if (!s || !liveBusy()) {
+      if (starting) return;
+      client.drop('live');
+      readingSection = null;
+    } else if (s.status === 'matched') {
+      client.keep('live', s.matchRelays!);
+    } else {
+      void host
+        .getRelays()
+        .firstCarriers(client.pubkey, claimIdOf(s))
+        .then((carriers) => {
+          if (liveState?.dTag !== s.dTag || !liveBusy() || liveState.status === 'matched') return;
+          client.keep('live', [...reading(), ...carriers]);
+        });
+    }
+  }
+
   /** The new ride that is asked for, kept until it runs: "Offer Again" tries the same once more. */
   let asked: { role: 'requester' | 'provider'; model: string; content: Record<string, any> } | null = null;
 
@@ -281,17 +318,33 @@ export function createLiveRuntime(host: LiveHost) {
       return false;
     };
 
-    // Those that are down are tried at once.
     const client = host.getClient();
-    client?.reconnectNow();
-    const wait = liveTimings.relayWaitSecs * 1000;
-    const relays = await client?.waitReady({
-      expectedRelays: 1,
-      settleQuietMs: wait,
-      timeoutMs: wait,
-    });
+    if (!client) return failed(host.noRelay);
+    starting++;
+    try {
+      return await connectRide(client, ride, over, wanted, failed);
+    } finally {
+      starting--;
+      holdRelays();
+    }
+  }
+
+  /** The steps of a new ride, from the connection on (see newRide). */
+  async function connectRide(
+    client: NostrClient,
+    ride: { role: 'requester' | 'provider'; model: string; content: Record<string, any> },
+    over: LiveState | null,
+    wanted: () => boolean,
+    failed: (why: string) => boolean,
+  ): Promise<boolean> {
+    const { role, model, content } = ride;
+    const urls = reading();
+    client.keep('live', urls);
+    // Those that are down are tried at once.
+    client.reconnectNow();
+    const connected = await client.whenConnected(urls, liveTimings.relayWaitSecs * 1000);
     if (!wanted()) return false;
-    if (!relays?.ok) return failed(host.noRelay);
+    if (!connected) return failed(host.noRelay);
     if ((await getNow()) === null) return failed(host.timeUnavailable);
     // A stored ride is judged first (with a validated time that takes a moment). If it goes on, nothing new starts.
     await restored;
@@ -464,6 +517,7 @@ export function createLiveRuntime(host: LiveHost) {
     // Stored before anything is done: whatever the actions start, a reload finds the state they started from.
     persist();
     reportBusy();
+    holdRelays();
     for (const action of step.actions) runLiveAction(dTag, action);
     lookAtWaiters();
   }
@@ -494,9 +548,9 @@ export function createLiveRuntime(host: LiveHost) {
 
     let now: number | null;
     while ((now = await waitForTime(waiting)) !== null) {
-      const connected = host.getClient()?.getConnectedRelayUrls().length ?? 0;
-      if (connected > 0 && (liveState as DriverState).currentOffer!.expiresAt > now) {
-        dispatch(dTag, { type: 'acceptSend' }, now);
+      const relays = host.getRelays().matchRelays();
+      if (relays.length > 0 && (liveState as DriverState).currentOffer!.expiresAt > now) {
+        dispatch(dTag, { type: 'acceptSend', relays }, now);
         return;
       }
       await new Promise((r) => setTimeout(r, LIVE_HEARTBEAT_RETRY_SECS * 1000));
@@ -575,6 +629,7 @@ export function createLiveRuntime(host: LiveHost) {
         liveState = null;
         // A kept ride leaves the disk with its "Close" or "Offer Again".
         persist();
+        holdRelays();
         syncPositionHold();
         appStore.update((s) => ({ ...s, live: null }));
         return;
@@ -608,22 +663,26 @@ export function createLiveRuntime(host: LiveHost) {
     // Claims older than a minute are of no use any more.
     const recent = () => now - LIVE_LOOKBACK_SECS;
 
+    const read = reading();
+    // From the match on only the relays of the match are used.
+    const match = s.matchRelays ?? [];
+
     const tags = looking ? { t: [counterTagOf(s)], g: searchCells(s), m: matchValuesOf(s.content) } : null;
-    liveRuntime.discovery = syncLiveSub(liveRuntime.discovery, `live-disc-${s.dTag}`, tags && JSON.stringify(tags), () =>
+    liveRuntime.discovery = syncLiveSub(liveRuntime.discovery, `live-disc-${s.dTag}`, tags && JSON.stringify(tags), read, () =>
       buildFilter({ kinds: [LIVE_KIND], tags: tags!, since: recent() }),
     );
 
     // A driver who searches wider than the rider may accept him from outside the rider's area: asked for by name.
-    liveRuntime.accepts = syncLiveSub(liveRuntime.accepts, `live-accept-${s.dTag}`, looking && s.role === 'requester' ? 'me' : null, () =>
+    liveRuntime.accepts = syncLiveSub(liveRuntime.accepts, `live-accept-${s.dTag}`, looking && s.role === 'requester' ? 'me' : null, read, () =>
       buildFilter({ kinds: [LIVE_KIND], tags: { p: [host.getClient()!.pubkey] }, since: recent() }),
     );
 
-    liveRuntime.peer = syncLiveSub(liveRuntime.peer, `live-peer-${s.dTag}`, peer, () =>
+    liveRuntime.peer = syncLiveSub(liveRuntime.peer, `live-peer-${s.dTag}`, peer, read, () =>
       buildFilter({ kinds: [LIVE_KIND], authors: [peer!], since: recent() }),
     );
 
     // From the match on: the partner's positions, nothing else.
-    liveRuntime.positions = syncLiveSub(liveRuntime.positions, `live-pos-${s.dTag}`, partner ?? null, () =>
+    liveRuntime.positions = syncLiveSub(liveRuntime.positions, `live-pos-${s.dTag}`, partner ?? null, match, () =>
       buildFilter({ kinds: [POSITION_KIND], authors: [partner!], tags: { p: [host.getClient()!.pubkey] }, since: now - LIVE_END_TTL_SECS }),
     );
   }
@@ -631,10 +690,13 @@ export function createLiveRuntime(host: LiveHost) {
   function syncLiveSub(
     open: { key: string; sub: SubscriptionHandle } | undefined,
     id: string,
-    key: string | null,
+    wanted: string | null,
+    urls: string[],
     filter: () => NostrFilter,
   ): { key: string; sub: SubscriptionHandle } | undefined {
     const client = host.getClient();
+    // The relays belong to the key: a section changes when one of its relays is paused.
+    const key = wanted === null ? null : `${wanted} ${urls.join(' ')}`;
     if (open?.key === key) return open;
     if (key === null || !client) {
       open?.sub.close();
@@ -642,12 +704,12 @@ export function createLiveRuntime(host: LiveHost) {
     }
     if (id.startsWith('live-disc')) diagLine(`Sucht: ${JSON.stringify(filter())}`); // DIAG
     if (open) {
-      open.sub.update(filter());
+      open.sub.update(urls, filter());
       return { key, sub: open.sub };
     }
 
     const dTag = liveState!.dTag;
-    return { key, sub: client.subscribe(id, filter(), (raw, relay) => ingestLive(dTag, [{ raw, relay, source: 'subscription' }])) };
+    return { key, sub: client.subscribe(id, urls, filter(), (raw, relay) => ingestLive(dTag, [{ raw, relay, source: 'subscription' }])) };
   }
 
   /** What the relays hand over for the running session goes through the pipeline and into the machine. */
@@ -712,17 +774,19 @@ export function createLiveRuntime(host: LiveHost) {
 
       const accept = acceptOf(liveState);
 
-      // Delivered = a relay answered OK. None: the claim is not out there.
-      const published = await client.publishReplaceableConfirmed({
+      // Delivered = every section has said OK. Otherwise the claim is not out there.
+      const role = liveState.role;
+      const claim = client.signReplaceable({
         dTag: claimIdOf(liveState),
         kind: LIVE_KIND,
         tags: claimTags(liveState, expiresAt),
         content: claimBody(liveState, accept ? client.encrypt(accept.to, JSON.stringify(accept.body)) : undefined),
         createdAt,
       });
+      const delivered = (await host.getRelays().publish(claim)) !== null;
 
-      diagLine(`Eigene${liveState.role === 'provider' ? 's Angebot' : ' Anfrage'} gesendet: ${published.delivered ? 'bestätigt' : 'NICHT bestätigt'}`); // DIAG
-      return { ok: published.delivered, expiresAt, accept: published.delivered && !!accept };
+      diagLine(`Eigene${role === 'provider' ? 's Angebot' : ' Anfrage'} gesendet: ${delivered ? 'bestätigt' : 'NICHT bestätigt'}`); // DIAG
+      return { ok: delivered, expiresAt, accept: delivered && !!accept };
     })();
 
     if (result) dispatch(dTag, { type: 'claimResult', purpose, claimNo, ...result });
@@ -742,13 +806,15 @@ export function createLiveRuntime(host: LiveHost) {
     if (now === null) return;
 
     const createdAt = Math.max(now, lastCreatedAt + 1);
-    await client.publishReplaceableConfirmed({
-      dTag: action.claimId,
-      kind: LIVE_KIND,
-      tags: [...action.tags, ['expiration', String(createdAt + LIVE_TTL_SECS)]],
-      content: action.body,
-      createdAt,
-    });
+    await host.getRelays().publish(
+      client.signReplaceable({
+        dTag: action.claimId,
+        kind: LIVE_KIND,
+        tags: [...action.tags, ['expiration', String(createdAt + LIVE_TTL_SECS)]],
+        content: action.body,
+        createdAt,
+      }),
+    );
   }
 
   // ─── the outbox: what has to happen although what asked for it is gone ───
@@ -774,17 +840,17 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   /** The end of a match as a position event: it replaces the sender's last position. */
-  async function sendEndEvent(to: string, requestId: string, end: NonNullable<LivePositionMessage['end']>, createdAt: number): Promise<boolean> {
+  async function sendEndEvent(order: StoredLiveOrder, end: NonNullable<LivePositionMessage['end']>, createdAt: number): Promise<boolean> {
     const client = host.getClient();
     if (!client) return false;
-    const sent = await client.sendEncryptedConfirmed(
-      to,
+    const event = client.signEncrypted(
+      order.to,
       JSON.stringify({ pos: null, end }),
       createdAt,
-      [['d', `pos-${requestId}`], ['expiration', String(createdAt + LIVE_END_TTL_SECS)]],
+      [['d', `pos-${order.requestId}`], ['expiration', String(createdAt + LIVE_END_TTL_SECS)]],
       POSITION_KIND,
     );
-    return sent.delivered;
+    return host.getRelays().send(order.relays, event);
   }
 
   /** A listing or mission was deleted: its marker goes out like every other order. */
@@ -814,9 +880,9 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   /**
-   * Works through the outbox: blocks first, then the messages; each stays until a relay confirmed it. A ride's
-   * message is built and signed now, with the validated time of now; a deletion is signed already and given up once
-   * it has run out.
+   * Works through the outbox: blocks first, then the messages; each stays until it is confirmed (a ride's message by
+   * a relay of the match, a deletion by every section). A ride's message is built and signed now, with the validated
+   * time of now; a deletion is signed already and given up once it has run out.
    */
   async function flushLiveOrders() {
     const client = host.getClient();
@@ -837,8 +903,8 @@ export function createLiveRuntime(host: LiveHost) {
         if (now === null) break;
         const done =
           order.kind === 'delete'
-            ? Number(order.event.tags.find((t) => t[0] === 'expiration')?.[1]) <= now || (await client.sendConfirmed(order.event))
-            : await sendEndEvent(order.to, order.requestId, order.kind, Math.max(now, order.notBefore));
+            ? Number(order.event.tags.find((t) => t[0] === 'expiration')?.[1]) <= now || (await host.getRelays().publish(order.event)) !== null
+            : await sendEndEvent(order, order.kind, Math.max(now, order.notBefore));
         if (done) dropOrder(order);
       }
     } finally {
@@ -880,15 +946,16 @@ export function createLiveRuntime(host: LiveHost) {
       ...(s.share.seenPillSeq > 0 ? { ack: s.share.seenPillSeq } : {}),
     });
 
-    const sent = await client.sendEncryptedConfirmed(
+    const event = client.signEncrypted(
       partner.pubkey,
       body,
       createdAt,
       [['d', `pos-${partner.requestId}`], ['expiration', String(createdAt + LIVE_POSITION_TTL_SECS)]],
       POSITION_KIND,
     );
+    const ok = await host.getRelays().send(s.matchRelays!, event);
 
-    dispatch(dTag, { type: 'positionResult', ok: sent.delivered, pillSeq: pill?.seq, ...(pos ? { pos } : {}) });
+    dispatch(dTag, { type: 'positionResult', ok, pillSeq: pill?.seq, ...(pos ? { pos } : {}) });
   }
 
   /** "Search Again": the ride that is over (if any) goes, and the rider confirms his pickup and route again. */
@@ -920,7 +987,7 @@ export function createLiveRuntime(host: LiveHost) {
     const partner = s && partnerOf(s);
     if (!s || !partner) return;
     // Into the outbox first: the step that follows stores both.
-    queueOrder(s.dTag, { kind: 'block', to: partner.pubkey, requestId: partner.requestId });
+    queueOrder(s.dTag, { kind: 'block', to: partner.pubkey, requestId: partner.requestId, relays: [] });
     dispatch(s.dTag, { type: 'partnerBlocked' });
     void flushLiveOrders();
   }

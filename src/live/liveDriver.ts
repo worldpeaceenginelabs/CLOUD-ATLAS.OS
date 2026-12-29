@@ -205,6 +205,7 @@ export function stepDriver(state: DriverState, input: LiveInput, now: number | n
         ...state,
         acceptedAt: now!,
         handshakeUntil: until,
+        matchRelays: input.relays,
         deadlines: { windowAt: until, cellsAt: state.deadlines.cellsAt },
       };
       return { state: heardPartner(sent, now!), actions: [{ type: 'publishClaim', purpose: 'accept' }] };

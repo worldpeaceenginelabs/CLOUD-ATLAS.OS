@@ -172,7 +172,7 @@ function mission(sk: Uint8Array, dTag: string, createdAt: number) {
 }
 
 /** A receiver whose validated time is `now`, with no relays to ask back. */
-const receiver = (now: number) => createPipeline({ getNow: async () => now, cachedNow: () => now, fetchAuthorEvents: async () => {}, warn: () => {} });
+const receiver = (now: number) => createPipeline({ getNow: async () => now, cachedNow: () => now, fetchAuthorEvents: async () => true, warn: () => {} });
 
 test('the limit count compares only the stamps of the sender: a receiver that is behind blocks nobody', async () => {
   const T = 1_800_000_000;

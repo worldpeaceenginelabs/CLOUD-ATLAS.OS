@@ -29,6 +29,8 @@ export interface DeviceMemos {
   vehicle: string;
   /** Mission 1: the stars earned and when the last share was made (ms). */
   mission1: { stars: number; lastShareAt: number };
+  /** Start of the last mission sync that every asked relay answered (unix seconds). */
+  missionsSyncedAt: number;
   /** Plate and color the driver gave for one vehicle. */
   [vehicleDetails: `vehicleDetails.${string}`]: VehicleDetails;
 }

@@ -36,7 +36,7 @@ type ClaimInput = Extract<LiveInput, { type: 'counterpartClaim' }>;
  */
 function tellFailed(state: RiderState): LiveAction[] {
   if (!state.attempt) return [];
-  return [{ type: 'order', order: { kind: 'failed', to: state.attempt.driver, requestId: claimIdOf(state) } }];
+  return [{ type: 'order', order: { kind: 'failed', to: state.attempt.driver, requestId: claimIdOf(state), relays: state.matchRelays! } }];
 }
 
 /**
@@ -69,6 +69,7 @@ function onOffer(state: RiderState, input: ClaimInput, body: any, now: number): 
     attempt: { driver: input.pubkey, offerId: input.requestId, until: accept.since + liveTimings.handshakeSecs },
     notice: null,
     handshakeUntil: waitUntil,
+    matchRelays: accept.relays,
     deadlines: { windowAt: waitUntil },
   };
   return { state: heardPartner(confirming, now), actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'match' }] };
