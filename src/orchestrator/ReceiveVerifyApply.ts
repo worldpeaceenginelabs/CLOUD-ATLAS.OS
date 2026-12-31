@@ -50,6 +50,10 @@ import {
   IDX_BLACKLISTED_AT,
   IDX_EVENT_ID,
   STORE_BLACKLIST,
+  STORE_EVIDENCE,
+  EVIDENCE_MAX_ENTRIES,
+  BLOCKED_BY_USER,
+  type EvidenceRecord,
   STORE_LISTINGS,
   STORE_MISSIONS,
   STORE_RELAY_BLOCKS,
@@ -168,6 +172,9 @@ export interface PipelineDeps {
   warn?: (message: string) => void;
   blacklistMax?: number;
 }
+
+/** What a block by the app is kept with. */
+type Proof = Pick<EvidenceRecord, 'event' | 'decrypted'>;
 
 // ═══════════════════════════════════════════════════════════════════════
 // Database helpers
@@ -432,16 +439,29 @@ export function createPipeline(overrides: PipelineDeps = {}) {
    * Blacklists a pubkey and deletes everything of it that is held, in one
    * transaction. The size limit drops the oldest entries.
    */
-  async function blacklistPubkey(pubkey: string, reason: string, at: number): Promise<BlacklistInfo> {
+  async function blacklistPubkey(pubkey: string, reason: string, at: number, proof?: Proof): Promise<BlacklistInfo> {
     const db = await getDb();
-    const record: BlacklistRecord = { pubkey, at, expiresAt: at + BLACKLIST_TTL_SECS };
+    const record: BlacklistRecord = { pubkey, at, expiresAt: at + BLACKLIST_TTL_SECS, reason };
 
     const removed = await db.runTransaction(
-      [STORE_BLACKLIST, STORE_LISTINGS, STORE_MISSIONS, STORE_TOMBSTONES],
+      [STORE_BLACKLIST, STORE_EVIDENCE, STORE_LISTINGS, STORE_MISSIONS, STORE_TOMBSTONES],
       'readwrite',
       async (tx) => {
         const list = tx.objectStore(STORE_BLACKLIST);
         await req(list.put(record));
+
+        const evidence = tx.objectStore(STORE_EVIDENCE);
+
+        if (proof) {
+          await req(evidence.put({ pubkey, at, expiresAt: record.expiresAt, ...proof } satisfies EvidenceRecord));
+
+          const kept = await req(evidence.count());
+
+          if (kept > EVIDENCE_MAX_ENTRIES) {
+            const oldest = await req(evidence.index(IDX_BLACKLISTED_AT).getAllKeys(undefined, kept - EVIDENCE_MAX_ENTRIES));
+            for (const key of oldest) evidence.delete(key);
+          }
+        }
 
         const ids = { listings: [] as string[], missions: [] as string[] };
 
@@ -492,7 +512,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     const now = await deps.getNow();
     if (now === null) return false;
 
-    await blacklistPubkey(pubkey, 'blocked by the user', now);
+    await blacklistPubkey(pubkey, BLOCKED_BY_USER, now);
     return true;
   }
 
@@ -791,14 +811,14 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     if (now === null) return { result: { status: 'error', reason: 'no validated time', unsaved: true }, closes: false };
 
     const verdict = validateEvent(event, { nowSecs: now });
-    if (verdict.ok === false) return { result: await reject(event.pubkey, verdict, now), closes: true };
+    if (verdict.ok === false) return { result: await reject(event, verdict, now, plaintext ?? undefined), closes: true };
 
     const validated = verdict.value;
     let accept: LiveAccept | undefined;
 
     if (validated.type === 'position') {
       const parsed = validatePositionPlaintext(plaintext as string);
-      if (parsed.ok === false) return { result: await reject(event.pubkey, parsed, now), closes: true };
+      if (parsed.ok === false) return { result: await reject(event, parsed, now, plaintext as string), closes: true };
       // The long lifetime belongs to the end of a match and to nothing else.
       if ((parsed.value.end !== undefined) !== (validated.expiresAt - event.created_at === LIVE_END_TTL_SECS)) {
         return { result: rejected('apply', 'position lifetime does not fit its content'), closes: true };
@@ -813,7 +833,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       const text = deps.decrypt ? await deps.decrypt({ ...event, content: validated.content.accept }) : null;
       if (text !== null) {
         const parsed = validateAcceptPlaintext(text);
-        if (parsed.ok === false) return { result: await reject(event.pubkey, parsed, now), closes: true };
+        if (parsed.ok === false) return { result: await reject(event, parsed, now, text), closes: true };
         accept = parsed.value;
       }
     }
@@ -822,10 +842,16 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     return persist(event, validated, accept, now);
   }
 
-  async function reject(pubkey: string, verdict: Extract<Verdict<unknown>, { ok: false }>, now: number): Promise<IngestResult> {
+  /** `decrypted`: the text the rule was broken in, if the event carries it encrypted. */
+  async function reject(
+    event: NostrEvent,
+    verdict: Extract<Verdict<unknown>, { ok: false }>,
+    now: number,
+    decrypted?: string,
+  ): Promise<IngestResult> {
     if (!verdict.blacklist) return rejected('apply', verdict.reason);
 
-    const info = await blacklistPubkey(pubkey, verdict.reason, now);
+    const info = await blacklistPubkey(event.pubkey, verdict.reason, now, { event, decrypted });
     return rejected('apply', verdict.reason, info);
   }
 

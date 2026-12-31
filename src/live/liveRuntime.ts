@@ -78,7 +78,7 @@ import {
 } from './liveSessionStore';
 import { createLiveWakeLock } from './wakeLock';
 import { shell } from '../shared/shell';
-import { diagLine } from './liveDiag'; // DIAG
+import { diagCounterpart, diagLine, diagSearch } from './liveDiag'; // DIAG
 
 /** The hooks the pipeline's results go to. */
 export interface IngestHooks {
@@ -277,6 +277,7 @@ export function createLiveRuntime(host: LiveHost) {
     }
 
     stopLiveRuntime();
+    diagSearch(role); // DIAG
     apply(started.state.dTag, started);
     return true;
   }
@@ -706,7 +707,7 @@ export function createLiveRuntime(host: LiveHost) {
       open?.sub.close();
       return undefined;
     }
-    if (id.startsWith('live-disc')) diagLine(`Sucht: ${JSON.stringify(filter())}`); // DIAG
+    if (id.startsWith('live-disc')) diagLine(`Searching: ${JSON.stringify(filter())}`); // DIAG
     if (open) {
       open.sub.update(urls, filter());
       return { key, sub: open.sub };
@@ -727,6 +728,7 @@ export function createLiveRuntime(host: LiveHost) {
         seen(event.id);
         // Only a claim of the kind a counterpart publishes.
         if (!event.tags.some((t) => t[0] === 't' && t[1] === counter)) return;
+        diagCounterpart(liveState!.role, event.pubkey); // DIAG
         dispatch(dTag, {
           type: 'counterpartClaim',
           pubkey: event.pubkey,
@@ -747,7 +749,7 @@ export function createLiveRuntime(host: LiveHost) {
     (results as any[]).forEach((res, k) => {
       const e = raw[k]?.raw as { kind?: number; pubkey?: string; tags?: string[][] } | undefined;
       const what = e?.kind === LIVE_KIND ? (e.tags?.find((t) => t[0] === 't')?.[1] ?? 'Claim') : 'Position';
-      diagLine(`Eingang ${what} von ${e?.pubkey?.slice(0, 8)}: ${res.status}${res.reason ? ' – ' + res.reason : ''}${res.blacklisted ? ' (ABSENDER GESPERRT)' : ''}`);
+      diagLine(`Received ${what} from ${e?.pubkey}: ${res.status}${res.reason ? ' – ' + res.reason : ''}${res.blacklisted ? ' (SENDER BLOCKED)' : ''}`);
     });
   }
 
@@ -789,7 +791,7 @@ export function createLiveRuntime(host: LiveHost) {
       });
       const delivered = (await host.getRelays().publish(claim)) !== null;
 
-      diagLine(`Eigene${role === 'provider' ? 's Angebot' : ' Anfrage'} gesendet: ${delivered ? 'bestätigt' : 'NICHT bestätigt'}`); // DIAG
+      diagLine(`Own ${role === 'provider' ? 'offer' : 'request'} sent: ${delivered ? 'confirmed' : 'NOT confirmed'}`); // DIAG
       return { ok: delivered, expiresAt, accept: delivered && !!accept };
     })();
 
@@ -837,6 +839,7 @@ export function createLiveRuntime(host: LiveHost) {
       ...order,
       id: `${order.kind}:${order.requestId}:${order.to}`,
       from: client.pubkey,
+      since: cachedNow(),
       // Newer than the position it replaces, or the relays would keep the position.
       notBefore: (livePositionCreatedAt.get(dTag) ?? 0) + 1,
     };
@@ -914,6 +917,7 @@ export function createLiveRuntime(host: LiveHost) {
     try {
       if (!order.done && (await host.getRelays().publish(order.event, confirmed)) !== null) {
         order.done = true;
+        diagLine(`Deletion confirmed by every section: ${dTagOf(order)}`); // DIAG
         showDeleting();
         await ingestRaw([{ raw: order.event, source: 'echo' }], {});
       }
@@ -969,6 +973,7 @@ export function createLiveRuntime(host: LiveHost) {
     const order = liveOrders.find((o): o is StoredRollbackOrder => o.kind === 'rollback' && o.event.id === event.id);
     if (!order) return;
     order.held = false;
+    diagLine(`Undoing the publish of “${order.title}”`); // DIAG
     await persist();
     await ingestRaw([{ raw: order.event, source: 'echo' }], {});
     void flushLiveOrders();

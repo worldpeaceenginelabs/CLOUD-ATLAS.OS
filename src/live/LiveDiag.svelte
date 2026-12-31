@@ -1,10 +1,14 @@
 <script lang="ts">
-  // DIAG: temporary diagnosis window (see liveDiag.ts): a card over the whole screen.
+  // DIAG: the diagnosis window (see liveDiag.ts): a card over the whole screen. It only shows what
+  // liveDiag.ts puts together.
   import ModalHeader from '../shared/ModalHeader.svelte';
-  import { liveDiag, diagShown, diagKey, diagTyped, diagClose, diagOverview, diagRows, diagText, runConnectionTest, DIAG_COLUMNS, DIAG_VERSION } from './liveDiag';
+  import {
+    liveDiag, diagShown, diagView, diagSaved, diagKey, diagTyped, diagClose, diagRefresh, diagSave, runConnectionTest,
+    headText, diagOverview, diagRows, relayStateText, logText, deviceText, blacklistText, outboxText, DIAG_COLUMNS,
+  } from './liveDiag';
 
-  let copied = '';
-  let body: HTMLDivElement;
+  const TABS = ['Relays', 'Device', 'Blacklist', 'Outbox'] as const;
+  let tab: (typeof TABS)[number] = 'Relays';
 
   const isField = (t: EventTarget | null): t is HTMLInputElement | HTMLTextAreaElement =>
     t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement;
@@ -18,61 +22,77 @@
     if (isField(e.target)) diagTyped(e.target.value);
   }
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(diagText($liveDiag));
-      copied = 'Kopiert';
-    } catch {
-      // No clipboard: select the text, so it can be copied by hand.
-      getSelection()?.selectAllChildren(body);
-      copied = 'Markiert';
-    }
-    setTimeout(() => (copied = ''), 2000);
+  function show(next: typeof tab) {
+    tab = next;
+    void diagRefresh();
   }
+
+  $: if ($diagShown) void diagRefresh();
 </script>
 
 <svelte:window on:keydown|capture={onKey} on:input|capture={onInput} />
 
 {#if $diagShown}
   <div class="modal-panel diag">
-    <ModalHeader title={DIAG_VERSION} onClose={diagClose} />
+    <ModalHeader title="Diagnosis" onClose={diagClose} />
 
-    <div class="body" bind:this={body}>
-      <div class="overview">
-        {#each diagOverview($liveDiag) as [label, value]}
-          <div>{label}: <strong>{value}</strong></div>
+    <div class="body">
+      <div class="bar">
+        {#each TABS as name}
+          <button type="button" class:on={tab === name} on:click={() => show(name)}>{name}</button>
         {/each}
-        <button type="button" disabled={$liveDiag.testing} on:click={runConnectionTest}>Verbindungstest</button>
+        <button type="button" class="save" on:click={diagSave}>Save</button>
+        <span>{$diagSaved}</span>
       </div>
 
-      <div class="table">
-        <table>
-          <thead>
-            <tr>
-              {#each DIAG_COLUMNS as column}
-                <th>{column}</th>
-              {/each}
-            </tr>
-          </thead>
-          <tbody>
-            {#each diagRows($liveDiag) as row}
-              <tr>
-                {#each row as cell}
-                  <td>{cell}</td>
-                {/each}
-              </tr>
+      {#if $diagView}
+        <div class="head">{headText($diagView.head)}</div>
+
+        {#if tab === 'Relays'}
+          <div class="overview">
+            {#each diagOverview($liveDiag) as [label, value]}
+              <div>{label}: <strong>{value}</strong></div>
             {/each}
-          </tbody>
-        </table>
-      </div>
+            <button type="button" disabled={$liveDiag.testing} on:click={runConnectionTest}>Connection test</button>
+          </div>
 
-      <div class="log">
-        <div class="log-head">
-          <strong>Verlauf</strong>
-          <button type="button" on:click={copy}>{copied || 'Kopieren'}</button>
-        </div>
-        <pre>{$liveDiag.lines.join('\n')}</pre>
-      </div>
+          <div class="table">
+            <table>
+              <thead>
+                <tr>
+                  {#each DIAG_COLUMNS as column}
+                    <th>{column}</th>
+                  {/each}
+                </tr>
+              </thead>
+              <tbody>
+                {#each diagRows($liveDiag) as row}
+                  <tr>
+                    {#each row as cell}
+                      <td>{cell}</td>
+                    {/each}
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="log">
+            <pre>{relayStateText($diagView.data, $diagView.head.time)}
+
+Log:
+{logText($liveDiag.lines)}</pre>
+          </div>
+        {:else}
+          <div class="log">
+            <pre>{tab === 'Device'
+                ? deviceText($diagView.data, $diagView.head.pubkey, $liveDiag.seen)
+                : tab === 'Blacklist'
+                  ? blacklistText($diagView.data)
+                  : outboxText($diagView.data, $diagView.head.pubkey)}</pre>
+          </div>
+        {/if}
+      {/if}
     </div>
   </div>
 {/if}
@@ -139,11 +159,24 @@
     flex-direction: column;
   }
 
-  .log-head {
+  .bar {
     display: flex;
-    justify-content: space-between;
+    flex-wrap: wrap;
     align-items: center;
-    padding: 6px 8px;
+    gap: 8px;
+  }
+
+  .save {
+    margin-left: auto;
+  }
+
+  button.on {
+    background: rgba(255, 255, 255, 0.25);
+  }
+
+  .head {
+    white-space: pre-wrap;
+    word-break: break-all;
   }
 
   button {
@@ -165,7 +198,7 @@
     flex: 1;
     min-height: 0;
     margin: 0;
-    padding: 0 8px 8px;
+    padding: 8px;
     overflow: auto;
     white-space: pre-wrap;
     word-break: break-all;

@@ -66,7 +66,8 @@ final class Updater {
     private static final int RELAY_SEARCH_MS = 10_000;
     /** The relay search is served to its own WebView under this name. It never resolves. */
     private static final String SEARCH_HOST = "update.cloudatlasos.invalid";
-    private static final int DIAGNOSIS_LINES = 200;
+    private static final int DIAGNOSIS_LINES = 1000;
+    private static final String DIAGNOSIS_FILE = "diagnosis.txt";
     private static final String TIME_FORMAT = "yyyy-MM-dd HH:mm:ss";
     /** Every line of the diagnosis list starts with the time and two spaces. */
     private static final int TIME_PREFIX = TIME_FORMAT.length() + 2;
@@ -292,7 +293,7 @@ final class Updater {
      * twice in a row only moves the time of the last line, so a check at every start does not push out the rest.
      */
     static synchronized void note(Context context, String text) {
-        File file = new File(context.getFilesDir(), "diagnose.txt");
+        File file = new File(context.getFilesDir(), DIAGNOSIS_FILE);
         List<String> lines = new ArrayList<>();
         try {
             if (file.isFile()) lines.addAll(Files.readAllLines(file.toPath(), StandardCharsets.UTF_8));
@@ -328,7 +329,7 @@ final class Updater {
         text.append("LIVE ride running: ").append(Page.live ? "yes" : "no").append("\n\n");
         text.append("Events, newest first:\n");
         try {
-            File file = new File(context.getFilesDir(), "diagnose.txt");
+            File file = new File(context.getFilesDir(), DIAGNOSIS_FILE);
             List<String> lines = file.isFile() ? Files.readAllLines(file.toPath(), StandardCharsets.UTF_8) : new ArrayList<>();
             for (int i = lines.size() - 1; i >= 0; i--) text.append(lines.get(i)).append('\n');
             if (lines.isEmpty()) text.append("(none yet)\n");

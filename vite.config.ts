@@ -8,7 +8,4 @@ export default defineConfig({
     svelte(),
     cesium(),
   ],
-  define: {
-    'process.env': process.env,
-  },
 })

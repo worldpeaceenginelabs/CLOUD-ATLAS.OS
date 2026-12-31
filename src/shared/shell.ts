@@ -2,7 +2,8 @@
  * shell.ts — The app around the page (Android, Windows) as `window.CaosShell`. In a browser there is none.
  * It is what the page cannot do by itself: notify with the system's sound, hand over
  * links that were tapped outside (Android), take the public key for the user agent, hear when a LIVE ride runs, keep
- * the private key in the system's key store and hear that the web app runs.
+ * the private key in the system's key store, hear that the web app runs, and tell the diagnosis about the app and
+ * save its file.
  */
 
 import relays from '../../update/relays.json';
@@ -22,6 +23,10 @@ export interface Shell {
   loadKey(): string;
   /** Stores the key record, encrypted by the system's key store; false if it could not be stored. */
   saveKey(record: string): boolean;
+  /** JSON `{platform, version, update, device}`: the app, its version, the update that runs and the device. */
+  info(): string;
+  /** Writes a text file into the downloads folder; empty if saved, else why not. */
+  save(name: string, text: string): string;
 }
 
 export const shell = (): Shell | undefined => (globalThis as { CaosShell?: Shell }).CaosShell;

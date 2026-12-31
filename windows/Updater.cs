@@ -32,7 +32,7 @@ namespace CloudAtlasOS
         static readonly TimeSpan CheckWait = TimeSpan.FromSeconds(5);
         static readonly TimeSpan DownloadWait = TimeSpan.FromSeconds(30);
 
-        const int DiagnosisLines = 200;
+        const int DiagnosisLines = 1000;
         const string TimeFormat = "yyyy-MM-dd HH:mm:ss";
         /// <summary>Every line of the diagnosis list starts with the time and two spaces.</summary>
         const int TimePrefix = 21;
@@ -44,7 +44,7 @@ namespace CloudAtlasOS
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CloudAtlasOS");
 
         static readonly string AppRoot = Path.Combine(Data, "app");
-        static readonly string DiagnosisFile = Path.Combine(Data, "diagnose.txt");
+        static readonly string DiagnosisFile = Path.Combine(Data, "diagnosis.txt");
         /// <summary>The relay list of the web app, as it reported it.</summary>
         static readonly string RelaysFile = Path.Combine(Data, "relays.json");
 

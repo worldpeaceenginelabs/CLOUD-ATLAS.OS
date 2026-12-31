@@ -3,7 +3,10 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Pipes;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -23,6 +26,8 @@ namespace CloudAtlasOS
         internal Action Alert;
         internal Action<string> Identified;
         internal Action<string> Started;
+        /// <summary>The number of the update that runs.</summary>
+        internal Func<long> Running;
         /// <summary>A LIVE ride is running: no update is taken then.</summary>
         internal bool Live;
 
@@ -84,6 +89,52 @@ namespace CloudAtlasOS
             {
                 Updater.Note("key not stored: " + e.GetType().Name);
                 return false;
+            }
+        }
+
+        [DataContract]
+        sealed class AppInfo
+        {
+            [DataMember(Name = "platform")] public string Platform;
+            [DataMember(Name = "version")] public string Version;
+            [DataMember(Name = "update")] public long Update;
+            [DataMember(Name = "device")] public string Device;
+        }
+
+        /// <summary>The app, its version, the update that runs and the computer, for the page's diagnosis.</summary>
+        public string info()
+        {
+            var info = new AppInfo
+            {
+                Platform = "Windows",
+                Version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3),
+                Update = Running(),
+                Device = RuntimeInformation.OSDescription + (Environment.Is64BitOperatingSystem ? " (64 bit)" : " (32 bit)")
+                    + ", WebView2 " + CoreWebView2Environment.GetAvailableBrowserVersionString(),
+            };
+            using (var json = new MemoryStream())
+            {
+                new DataContractJsonSerializer(typeof(AppInfo)).WriteObject(json, info);
+                return Encoding.UTF8.GetString(json.ToArray());
+            }
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, PreserveSig = false)]
+        static extern string SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid folder, uint flags, IntPtr token);
+
+        static readonly Guid Downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+
+        /// <summary>Writes a text file of the page into the downloads folder; empty if saved, else why not.</summary>
+        public string save(string name, string text)
+        {
+            try
+            {
+                File.WriteAllText(Path.Combine(SHGetKnownFolderPath(Downloads, 0, IntPtr.Zero), Path.GetFileName(name)), text);
+                return "";
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is COMException)
+            {
+                return e.Message;
             }
         }
     }
@@ -209,6 +260,7 @@ namespace CloudAtlasOS
                 web.CoreWebView2.Settings.UserAgent = defaultAgent + " " + pubkey;
             };
 
+            shell.Running = () => loaded;
             shell.Started = relays =>
             {
                 Updater.Confirm(loaded);

@@ -45,6 +45,7 @@
 
 import { IdbDatabase, type IdbSchema } from '../idb';
 import type { Interval } from './coverage';
+import type { NostrEvent } from '../nostr';
 
 export const DB_NAME = 'cloudatlas';
 /**
@@ -52,10 +53,10 @@ export const DB_NAME = 'cloudatlas';
  * Version 2: relay-blocks.
  * Version 3: live-session.
  * Version 4: device.
- * Version 5: relays. The upgrade only adds what is missing; existing
- * stores and their data stay as they are.
+ * Version 5: relays. Version 6: what the diagnosis window shows (evidence, log).
+ * The upgrade only adds what is missing; existing stores and their data stay as they are.
  */
-export const DB_VERSION = 5;
+export const DB_VERSION = 6;
 
 export const STORE_LISTINGS = 'listings';
 export const STORE_MISSIONS = 'missions';
@@ -66,6 +67,8 @@ export const STORE_RELAY_BLOCKS = 'relay-blocks';
 export const STORE_LIVE_SESSION = 'live-session';
 export const STORE_DEVICE = 'device';
 export const STORE_RELAYS = 'relays';
+export const STORE_EVIDENCE = 'evidence';
+export const STORE_LOG = 'log';
 
 export const IDX_EVENT_ID = 'byEventId';
 export const IDX_EXPIRES_AT = 'byExpiresAt';
@@ -78,6 +81,10 @@ export const BLACKLIST_TTL_SECS = 90 * 86400;
 export const RELAY_BLOCK_SECS = 24 * 3600;
 /** The blacklist never holds more entries than this; the oldest go first. */
 export const BLACKLIST_MAX_ENTRIES = 50_000;
+/** How many of the newest blocks by the app keep the event that caused them. */
+export const EVIDENCE_MAX_ENTRIES = 100;
+/** The reason of a block the person made. */
+export const BLOCKED_BY_USER = 'blocked by the user';
 
 /**
  * What a received tombstone leaves behind, so that older versions of the
@@ -104,6 +111,29 @@ export interface BlacklistRecord {
   at: number;
   /** Unix seconds. `at` + BLACKLIST_TTL_SECS. */
   expiresAt: number;
+  /** The rule that was broken, or BLOCKED_BY_USER. */
+  reason: string;
+}
+
+/** The event a pubkey was blocked for, complete as it arrived. */
+export interface EvidenceRecord {
+  pubkey: string;
+  /** As in the blacklist entry. */
+  at: number;
+  expiresAt: number;
+  event: NostrEvent;
+  /** What the rule was broken in, where the event itself carries it encrypted (LIVE positions and accepts). */
+  decrypted?: string;
+}
+
+/** One line of the diagnosis log. */
+export interface LogRecord {
+  seq: number;
+  /** Validated time in unix seconds, or null as long as there was none. */
+  time: number | null;
+  text: string;
+  /** How often the same line came in a row. */
+  count: number;
 }
 
 export interface RelayBlockRecord {
@@ -176,6 +206,15 @@ const SCHEMA: IdbSchema = {
     { name: STORE_LIVE_SESSION, keyPath: 'id' },
     { name: STORE_DEVICE, keyPath: 'key' },
     { name: STORE_RELAYS, keyPath: 'url' },
+    {
+      name: STORE_EVIDENCE,
+      keyPath: 'pubkey',
+      indexes: [
+        { name: IDX_EXPIRES_AT, keyPath: 'expiresAt' },
+        { name: IDX_BLACKLISTED_AT, keyPath: 'at' },
+      ],
+    },
+    { name: STORE_LOG, keyPath: 'seq' },
   ],
 };
 

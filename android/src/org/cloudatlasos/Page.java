@@ -3,14 +3,19 @@ package org.cloudatlasos;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.MutableContextWrapper;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.provider.MediaStore;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -29,6 +34,7 @@ import android.webkit.WebViewClient;
 
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -36,6 +42,7 @@ import java.io.FileInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -159,6 +166,54 @@ final class Page {
         @JavascriptInterface
         public boolean saveKey(String record) {
             return Page.saveKey(app, record);
+        }
+
+        /** The app, its version, the update that runs and the device, for the page's diagnosis. */
+        @JavascriptInterface
+        public String info() {
+            try {
+                PackageInfo info = app.getPackageManager().getPackageInfo(app.getPackageName(), 0);
+                PackageInfo web = WebView.getCurrentWebViewPackage();
+                return new JSONObject()
+                    .put("platform", "Android")
+                    .put("version", info.versionName)
+                    .put("update", loaded)
+                    .put("device", Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE
+                        + " (API " + Build.VERSION.SDK_INT + "), WebView " + (web == null ? "none" : web.versionName))
+                    .toString();
+            } catch (PackageManager.NameNotFoundException | JSONException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        /** Writes a text file of the page into the downloads folder; empty if saved, else why not. */
+        @JavascriptInterface
+        public String save(String name, String text) {
+            return Page.saveDownload(app, name, text);
+        }
+    }
+
+    private static String saveDownload(Context app, String name, String text) {
+        ContentResolver files = app.getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        // Other apps see the file only once it is complete.
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri file = null;
+        try {
+            file = files.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (file == null) return "the downloads folder did not take the file";
+            try (OutputStream out = files.openOutputStream(file)) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            files.update(file, values, null, null);
+            return "";
+        } catch (IOException | RuntimeException e) {
+            if (file != null) files.delete(file, null, null);
+            return e.toString();
         }
     }
 

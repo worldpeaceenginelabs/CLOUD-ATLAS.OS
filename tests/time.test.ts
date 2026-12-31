@@ -13,6 +13,7 @@ import {
 } from '../src/orchestrator/SharedValidationRules';
 import { detailsFor } from '../src/hexmenu/domains';
 import { slotQueries } from '../src/orchestrator/tombstoneCheck';
+import { getDb, STORE_BLACKLIST, STORE_EVIDENCE, type BlacklistRecord, type EvidenceRecord } from '../src/orchestrator/appDb';
 
 const MIN = 60_000;
 
@@ -193,6 +194,33 @@ test('a pubkey the person blocks is dropped with everything held of it; without 
   assert.equal(await pipeline.latestStamp(MISSION_KIND, pubkey, 'mission-0'), undefined);
   const next = await pipeline.ingest(mission(sk, 'mission-1', T));
   assert.equal((next as any).reason, 'pubkey is blacklisted');
+});
+
+test('a block by the app keeps the reason and the complete event; a block by the person keeps none', async () => {
+  const T = 1_800_000_000;
+  const sk = generateSecretKey();
+  const pubkey = getPublicKey(sk);
+  const pipeline = receiver(T);
+  // A mission without its required fields breaks a rule.
+  const event = finalizeEvent(
+    { kind: MISSION_KIND, created_at: T, tags: [['d', 'mission-0'], ['t', 'mission'], ['expiration', String(missionExpiration(T))]], content: '{}' },
+    sk,
+  );
+  const result = await pipeline.ingest(JSON.stringify(event));
+  const blocked = (result as any).blacklisted;
+  assert.ok(blocked);
+
+  const db = await getDb();
+  const record = (await db.get<BlacklistRecord>(STORE_BLACKLIST, pubkey))!;
+  const proof = (await db.get<EvidenceRecord>(STORE_EVIDENCE, pubkey))!;
+  assert.equal(record.reason, blocked.reason);
+  assert.equal(proof.at, record.at);
+  assert.deepEqual(JSON.parse(JSON.stringify(proof.event)), JSON.parse(JSON.stringify(event)));
+
+  const other = getPublicKey(generateSecretKey());
+  await pipeline.block(other);
+  assert.equal((await db.get<BlacklistRecord>(STORE_BLACKLIST, other))!.reason, 'blocked by the user');
+  assert.equal(await db.get(STORE_EVIDENCE, other), undefined);
 });
 
 // ─── Fixed slots and required fields: one check for the forms and the receiver ───

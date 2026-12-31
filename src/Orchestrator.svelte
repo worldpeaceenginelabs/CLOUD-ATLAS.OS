@@ -147,7 +147,7 @@
   import { isInteractionMode, type InteractionMode, type LocationValue } from './hexmenu/domains';
   import { createLiveRuntime, type IngestHooks } from './live/liveRuntime';
   import { LIVE_OFFLINE_NOTICE_SECS } from './live/liveTimings';
-  import { diagAttach, diagLine } from './live/liveDiag'; // DIAG
+  import { diagAttach, diagDiscarded, diagFollow, diagLine } from './live/liveDiag'; // DIAG
   // ─── Tuning constants (orchestrator's own policy, not infrastructure) ──
 
   const LISTING_SEARCH_PRECISION_INITIAL = 5;
@@ -441,7 +441,11 @@
   async function ingestRaw(items: IngestItem[], hooks: IngestHooks = {}): Promise<IngestResult[]> {
     const results = await pipeline.ingestMany(items);
 
-    for (const result of results) applyResult(result, hooks);
+    results.forEach((result, i) => {
+      // DIAG: what a ride receives is written by liveRuntime.ts.
+      if ((result.status === 'rejected' || result.status === 'error') && !hooks.live && !hooks.position) diagDiscarded(items[i], result);
+      applyResult(result, hooks);
+    });
 
     return results;
   }
@@ -489,6 +493,7 @@
 
   /** A pubkey was blacklisted and everything of it deleted from the database: drop it from memory too. */
   function dropBlacklisted(info: BlacklistInfo) {
+    diagLine(`Blocked ${info.pubkey}: ${info.reason}`); // DIAG
     for (const id of info.listings) forgetListing(id);
     for (const id of info.missions) dropRecord(id);
   }
@@ -627,6 +632,7 @@
       createdAt,
     });
 
+    diagLine(`Deleting ${entity} ${record.dTag}`); // DIAG
     if (!(await live.queueDelete(marker, confirmedRelays(id, record.uid)))) showError(NO_RELAY);
   }
 
@@ -721,6 +727,8 @@
       setError('Payload is missing domain or model.');
       return;
     }
+
+    diagLine(`${action === 'offer' ? 'Offer' : 'Search'}: ${domain}/${model}`); // DIAG
 
     let content: Record<string, any>;
 
@@ -849,6 +857,7 @@
     const id = `${client!.pubkey}:${input.dTag}`;
 
     await live.holdRollback(rollback, title);
+    diagLine(`Publishing “${title}” (${input.dTag})`); // DIAG
 
     let accepted: string | null = null;
 
@@ -864,6 +873,8 @@
       setError(notConfirmed);
       return false;
     }
+
+    diagLine(`Published “${title}” (${input.dTag})`); // DIAG
 
     // It is published. What the echo meets is a matter of receiving, not of publishing.
     const relay = accepted;
@@ -1749,7 +1760,9 @@
       const fresh = Object.values(get(appStore).missions).filter((m) => !before.has(m.id));
       const checked = await askSlots(MISSION_KIND, fresh, windowStart, { signal: stop.signal });
 
-      if (!stop.signal.aborted && known.complete && asked.complete && checked.complete) remember('missionsSyncedAt', now);
+      const complete = known.complete && asked.complete && checked.complete;
+      if (!stop.signal.aborted) diagLine(`Missions synced: ${fresh.length} new${complete ? '' : ', not every relay answered'}`); // DIAG
+      if (!stop.signal.aborted && complete) remember('missionsSyncedAt', now);
     } catch (err) {
       console.warn('[Orchestrator] Mission sync failed:', err);
     } finally {
@@ -1823,14 +1836,14 @@
   }
 
   function onOnline() {
-    diagLine('Wieder online'); // DIAG
+    diagLine('Back online'); // DIAG
     rebuildConnections();
     missionDueAt = 0;
     startMissionBackground();
   }
 
   function onVisibilityChange() {
-    diagLine(document.hidden ? 'App im Hintergrund' : 'App wieder im Vordergrund'); // DIAG
+    diagLine(document.hidden ? 'App in the background' : 'App on screen again'); // DIAG
     if (document.hidden) return;
     rebuildConnections();
     // Back on screen: what was lost in the background does not count.
@@ -1860,6 +1873,7 @@
     }));
 
     diagAttach(client, cachedNow); // DIAG: counts from the first connection on
+    diagFollow(appStore); // DIAG
     client.onRelayCountChange(setConnectedRelays);
 
     client.onRelayFault((url, reason) => {

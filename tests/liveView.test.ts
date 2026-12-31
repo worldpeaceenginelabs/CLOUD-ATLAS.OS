@@ -11,6 +11,7 @@ import { encode } from '../src/orchestrator/geohash';
 import { validatePositionPlaintext, validateEvent, missingFields, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
 import { PICKUP_MAX_SHIFT_M, pickupAllowed } from '../src/live/liveRoutePick';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
+import { addLogLine, joinLog, logText, blacklistText, deviceText, outboxText, relayStateText, LOG_MAX_LINES, type DiagData } from '../src/live/liveDiag';
 import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, vehicleIdsOf, type ModelConfig } from '../src/hexmenu/domains';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
@@ -466,4 +467,55 @@ test('a link names author, slot and random number; another entry on the slot is 
   assert.equal(linkMatches({ ...link, domain: 'food' }, record), false);
   assert.equal(parseDeepLinkPath(`/move/${record.author}/listing-10/${record.uid}`), null);
   assert.equal(parseDeepLinkPath(`/move/${record.author}/listing-0`), null);
+});
+
+// ─── Diagnosis: what the window shows and the file holds ───
+
+const device: DiagData = { listings: [], missions: [], blacklist: [], evidence: [], relayBlocks: [], relays: [], orders: [] };
+
+test('log: the same line is counted, 1,000 lines stay, lines from before loading go after the stored ones', () => {
+  let lines = addLogLine(addLogLine([], 1_800_000_000, 'a'), 1_800_000_001, 'a');
+  assert.deepEqual(lines, [{ seq: 1, time: 1_800_000_001, text: 'a', count: 2 }]);
+  assert.equal(logText(lines), '2027-01-15 08:00:01 UTC  a (2x)');
+
+  for (let i = 0; i < LOG_MAX_LINES + 5; i++) lines = addLogLine(lines, null, `line ${i}`);
+  assert.equal(lines.length, LOG_MAX_LINES);
+
+  const joined = joinLog(lines, addLogLine([], null, 'new'));
+  assert.equal(joined.length, LOG_MAX_LINES);
+  assert.equal(joined.at(-1)!.seq, lines.at(-1)!.seq + 1);
+});
+
+test('blacklist: counts per reason, own blocks apart, full keys and events', () => {
+  const event = { id: 'e', pubkey: 'b'.repeat(64), created_at: 1, kind: 30078, tags: [], content: 'x'.repeat(70_000), sig: 's' };
+  const text = blacklistText({
+    ...device,
+    blacklist: [
+      { pubkey: 'a'.repeat(64), at: 10, expiresAt: 20, reason: 'blocked by the user' },
+      { pubkey: 'b'.repeat(64), at: 11, expiresAt: 21, reason: 'bad rule' },
+    ],
+    evidence: [{ pubkey: 'b'.repeat(64), at: 11, expiresAt: 21, event, decrypted: 'secret text' }],
+  });
+  assert.match(text, /Blocked by the app: 1\n  1 x bad rule\nBlocked by you: 1/);
+  assert.ok(text.includes('a'.repeat(64)));
+  assert.ok(text.includes(JSON.stringify(event)));
+  assert.ok(text.includes('decrypted: secret text'));
+  assert.ok(text.indexOf('b'.repeat(64)) < text.indexOf('a'.repeat(64)), 'newest first');
+});
+
+test('device, outbox and relays as text', () => {
+  const data: DiagData = {
+    ...device,
+    listings: [{ author: 'me', model: 'ridesharing' } as any, { author: 'you', model: 'ridesharing' } as any],
+    relays: [{ url: 'wss://x', strikes: 1, errorAt: 100, sendAt: null }],
+    orders: [
+      { kind: 'rollback', id: 'r', from: 'me', held: true, title: 'Dinner', event: { created_at: 100, tags: [['d', 'listing-0']] } as any },
+      { kind: 'cancel', id: 'c', from: 'me', to: 'peer', requestId: 'q', relays: ['wss://x'], notBefore: 0, since: 100 },
+    ],
+  };
+  assert.match(deviceText(data, 'me', { role: 'requester', keys: ['k'] }), /Listings on this device: 2 \(own: 1\)\n  ridesharing: 2[\s\S]*Drivers seen.*: 1/);
+  assert.match(outboxText(data, 'me'), /Rollback of “Dinner” \(listing-0\)\n  waits for: the publish to finish\n  since: 1970-01-01 00:01:40 UTC/);
+  assert.match(outboxText(data, 'me'), /Ride message “cancel” to peer/);
+  assert.match(relayStateText(data, 101), /wss:\/\/x \| errors: 1 .* paused/);
+  assert.equal(outboxText('not readable', 'me'), 'not readable');
 });

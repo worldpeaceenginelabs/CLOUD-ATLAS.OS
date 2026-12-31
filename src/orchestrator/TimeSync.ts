@@ -238,7 +238,7 @@ export function createTimeSync(overrides: Partial<TimeSyncDeps> = {}) {
     const slept = Math.abs(onDevice - elapsed) > TIME_SYNC_MAX_SPREAD_MS;
 
     if (slept || elapsed < 0 || elapsed >= TIME_SYNC_CACHE_MS) {
-      if (slept) diagLine(`Zeit verworfen: Stoppuhr und Geräte-Uhr liegen ${Math.round((onDevice - elapsed) / 1000)} s auseinander`); // DIAG
+      if (slept) diagLine(`Time discarded: stopwatch and device clock are ${Math.round((onDevice - elapsed) / 1000)} s apart`); // DIAG
       clock = null;
       return null;
     }
