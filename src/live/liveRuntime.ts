@@ -57,7 +57,7 @@ import {
   type LivePositionMessage,
 } from '../orchestrator/SharedValidationRules';
 import { get } from 'svelte/store';
-import { appStore } from '../orchestrator/appStore';
+import { appStore, setDeleting, showError } from '../orchestrator/appStore';
 import { devicePosition } from '../cesium/location';
 import { readVehicleDetails } from '../orchestrator/deviceStore';
 import { PICKUP_TOO_FAR, pickupAllowed } from './liveRoutePick';
@@ -71,8 +71,10 @@ import {
   loadLiveSession as loadStoredLiveSession,
   loadLiveOrders,
   saveLive,
+  type StoredDeleteOrder,
   type StoredLiveOrder,
   type StoredOrder,
+  type StoredRollbackOrder,
 } from './liveSessionStore';
 import { createLiveWakeLock } from './wakeLock';
 import { shell } from '../shared/shell';
@@ -438,12 +440,14 @@ export function createLiveRuntime(host: LiveHost) {
       isRestored();
       markRestored();
     }
+    await releaseInterrupted();
     void flushLiveOrders();
   }
 
   async function restoreLiveSession() {
     liveOrders = await loadLiveOrders();
     markOrdersLoaded();
+    showDeleting();
 
     const client = host.getClient();
     if (!client) return;
@@ -523,9 +527,9 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   /** A session that is over is not stored (except the driver's completed ride); nor is the stored one touched before it has been judged. */
-  function persist() {
+  function persist(): Promise<void> {
     const keep = !!liveState && (liveBusy() || isDriversRide(liveState));
-    void saveLive(liveState ? (keep ? liveState : null) : judged ? null : undefined, liveOrders);
+    return saveLive(liveState ? (keep ? liveState : null) : judged ? null : undefined, liveOrders);
   }
 
   /** No validated time at hand (the hour is over, or the device slept): what came in waits for one. */
@@ -853,20 +857,136 @@ export function createLiveRuntime(host: LiveHost) {
     return host.getRelays().send(order.relays, event);
   }
 
-  /** A listing or mission was deleted: its marker goes out like every other order. */
-  async function queueDelete(event: NostrEvent) {
+  // ─── own listings and missions: deletions and rollbacks ───
+
+  /** One order per entry and key: a deletion after an import of another key does not replace the one of the old key. */
+  function entryOrderId(kind: 'delete' | 'rollback', event: NostrEvent): string {
+    return `${kind}:${event.kind}:${event.pubkey}:${event.tags.find((t) => t[0] === 'd')?.[1]}`;
+  }
+
+  const dTagOf = (order: StoredDeleteOrder | StoredRollbackOrder) => order.event.tags.find((t) => t[0] === 'd')?.[1] ?? '';
+
+  /** The deletions not every section has confirmed yet. */
+  const openDeletes = () => ownOrders().filter((o): o is StoredDeleteOrder => o.kind === 'delete' && !o.done);
+
+  /** What "Deleting…" is shown for. */
+  function showDeleting() {
+    setDeleting(openDeletes().map((o) => `${o.from}:${dTagOf(o)}`));
+  }
+
+  /** The `d` tags of this kind that a deletion or a rollback still has business with. */
+  function pendingSlots(kind: number): string[] {
+    return ownOrders()
+      .filter((o): o is StoredDeleteOrder | StoredRollbackOrder => o.kind === 'rollback' || (o.kind === 'delete' && !o.done))
+      .filter((o) => o.event.kind === kind)
+      .map(dTagOf);
+  }
+
+  /** Whether a deletion of this entry is still waiting for its confirmations: until then the entry stays. */
+  function isDeleting(kind: number, author: string, dTag: string): boolean {
+    return openDeletes().some((o) => o.event.kind === kind && o.from === author && dTagOf(o) === dTag);
+  }
+
+  /** Whether this is the marker of a deletion that is still waiting: it takes no effect here yet. */
+  const isPendingMarker = (eventId: string) => openDeletes().some((o) => o.event.id === eventId);
+
+  function putOrder(order: StoredOrder): Promise<void> {
+    liveOrders = [...liveOrders.filter((o) => o.id !== order.id), order];
+    showDeleting();
+    return persist();
+  }
+
+  /** Deliveries under way: one at a time per order. */
+  const delivering = new Set<string>();
+
+  /**
+   * One attempt at a deletion: every section until all have confirmed it, then the entry goes, and after that the
+   * relays that had confirmed the entry. False if no relay took it.
+   */
+  async function deliverDelete(order: StoredDeleteOrder): Promise<boolean> {
+    delivering.add(order.id);
+    let taken = false;
+    const confirmed = (url: string) => {
+      taken = true;
+      order.also = order.also.filter((u) => u !== url);
+    };
+
+    try {
+      if (!order.done && (await host.getRelays().publish(order.event, confirmed)) !== null) {
+        order.done = true;
+        showDeleting();
+        await ingestRaw([{ raw: order.event, source: 'echo' }], {});
+      }
+      if (order.done && order.also.length) await host.getRelays().send(order.also, order.event, confirmed);
+      // A newer order for the same entry has taken over meanwhile: it is not touched.
+      if (liveOrders.includes(order)) await (order.done && !order.also.length ? dropOrder(order) : persist());
+    } finally {
+      delivering.delete(order.id);
+    }
+
+    return taken;
+  }
+
+  /**
+   * A listing or mission of the person's own is deleted. `also`: the relays known to hold it. False: no relay could
+   * be reached, and nothing changes.
+   */
+  async function queueDelete(event: NostrEvent, also: string[]): Promise<boolean> {
+    await ordersLoaded;
+    const client = host.getClient();
+    if (!client) return false;
+
+    const id = entryOrderId('delete', event);
+    const before = liveOrders.find((o): o is StoredDeleteOrder => o.id === id && o.kind === 'delete');
+    const order: StoredDeleteOrder = {
+      kind: 'delete', id, from: client.pubkey, event, done: false, also: [...new Set([...(before?.also ?? []), ...also])],
+    };
+    delivering.add(id);
+    await putOrder(order);
+
+    const taken = await deliverDelete(order);
+    if (!taken && !order.done) await dropOrder(order);
+    else void flushLiveOrders();
+    return taken || order.done;
+  }
+
+  /** Into the outbox before the publish it undoes, and on disk before anything is sent. */
+  async function holdRollback(event: NostrEvent, title: string): Promise<void> {
     await ordersLoaded;
     const client = host.getClient();
     if (!client) return;
-    const id = `delete:${event.kind}:${event.tags.find((t) => t[0] === 'd')?.[1]}`;
-    liveOrders = [...liveOrders.filter((o) => o.id !== id), { kind: 'delete', id, from: client.pubkey, event }];
-    persist();
+    await putOrder({ kind: 'rollback', id: entryOrderId('rollback', event), from: client.pubkey, event, held: true, title });
+  }
+
+  /** The publish succeeded: there is nothing to undo. */
+  async function dropRollback(event: NostrEvent): Promise<void> {
+    const order = liveOrders.find((o) => o.kind === 'rollback' && o.event.id === event.id);
+    if (order) await dropOrder(order);
+  }
+
+  /** The publish failed: undone, here at once and at the relays. */
+  async function releaseRollback(event: NostrEvent): Promise<void> {
+    const order = liveOrders.find((o): o is StoredRollbackOrder => o.kind === 'rollback' && o.event.id === event.id);
+    if (!order) return;
+    order.held = false;
+    await persist();
+    await ingestRaw([{ raw: order.event, source: 'echo' }], {});
     void flushLiveOrders();
   }
 
-  function dropOrder(order: StoredOrder) {
+  /** A rollback still held at the start: the app went away during the publish. */
+  async function releaseInterrupted(): Promise<void> {
+    for (const order of ownOrders()) {
+      if (order.kind !== 'rollback' || !order.held) continue;
+      showError(`Publishing of “${order.title}” was interrupted, so it’s being undone. Please publish again.`);
+      await releaseRollback(order.event);
+    }
+  }
+
+  function dropOrder(order: StoredOrder): Promise<void> {
     liveOrders = liveOrders.filter((o) => o !== order);
-    persist();
+    showDeleting();
+    return persist();
   }
 
   /** The orders given with the key that is in use. */
@@ -880,9 +1000,9 @@ export function createLiveRuntime(host: LiveHost) {
   }
 
   /**
-   * Works through the outbox: blocks first, then the messages; each stays until it is confirmed (a ride's message by
-   * a relay of the match, a deletion by every section). A ride's message is built and signed now, with the validated
-   * time of now; a deletion is signed already and given up once it has run out.
+   * Works through the outbox: blocks first, then the rest; each stays until it is confirmed (a ride's message by a
+   * relay of the match, a deletion or rollback by every section). A ride's message is built and signed now, with the
+   * validated time of now; a marker is signed already and given up once it has run out.
    */
   async function flushLiveOrders() {
     const client = host.getClient();
@@ -898,18 +1018,24 @@ export function createLiveRuntime(host: LiveHost) {
     try {
       await applyBlocks();
       for (const order of ownOrders()) {
-        if (order.kind === 'block') continue;
+        if (order.kind === 'block' || delivering.has(order.id) || (order.kind === 'rollback' && order.held)) continue;
         const now = await getNow();
         if (now === null) break;
-        const done =
-          order.kind === 'delete'
-            ? Number(order.event.tags.find((t) => t[0] === 'expiration')?.[1]) <= now || (await host.getRelays().publish(order.event)) !== null
-            : await sendEndEvent(order, order.kind, Math.max(now, order.notBefore));
-        if (done) dropOrder(order);
+
+        if (order.kind !== 'delete' && order.kind !== 'rollback') {
+          if (await sendEndEvent(order, order.kind, Math.max(now, order.notBefore))) await dropOrder(order);
+        } else if (Number(order.event.tags.find((t) => t[0] === 'expiration')?.[1]) <= now) {
+          await dropOrder(order);
+        } else if (order.kind === 'delete') {
+          await deliverDelete(order);
+        } else if ((await host.getRelays().publish(order.event)) !== null) {
+          await dropOrder(order);
+        }
       }
     } finally {
       liveOrdersRunning = false;
-      if (!gone && ownOrders().length) {
+      // A held rollback waits for its publish, not for the timer.
+      if (!gone && ownOrders().some((o) => o.kind !== 'rollback' || !o.held)) {
         liveOrdersTimer = setTimeout(() => void flushLiveOrders(), liveOrdersAgain ? 0 : LIVE_ORDER_RETRY_MS);
       }
     }
@@ -1031,6 +1157,12 @@ export function createLiveRuntime(host: LiveHost) {
     restore,
     tap,
     queueDelete,
+    holdRollback,
+    dropRollback,
+    releaseRollback,
+    pendingSlots,
+    isDeleting,
+    isPendingMarker,
     isBusy: liveBusy,
     /** A ride is open: asked for, running, or over and still on screen. */
     isOpen: () => !!liveState || !!get(appStore).liveStart,

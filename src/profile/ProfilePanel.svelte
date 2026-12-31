@@ -76,12 +76,6 @@
     importInput = '';
   }
 
-  function titleOf(record: ListingRecord | MissionRecord): string {
-    const title = (record.content as Record<string, unknown>)?.title;
-    if (typeof title === 'string' && title) return title;
-    return record.kind === 'listing' ? record.domain : 'Mission';
-  }
-
   async function copyPubkey() {
     if (!npub) return;
 
@@ -115,7 +109,7 @@
         <div class="items">
           {#each listings as record (record.id)}
             <button class="item" on:click={() => openRecordById(record.id)}>
-              <span class="item-title">{titleOf(record)}</span>
+              <span class="item-title">{record.content.title}</span>
               <span class="item-meta">{record.domain} · expires {formatExpiry(record.expiresAt, now)}</span>
             </button>
           {/each}
@@ -132,7 +126,7 @@
         <div class="items">
           {#each missions as record (record.id)}
             <button class="item mission" on:click={() => openRecordById(record.id)}>
-              <span class="item-title">{titleOf(record)}</span>
+              <span class="item-title">{record.content.title}</span>
               <span class="item-meta">expires {formatExpiry(record.expiresAt, now)}</span>
             </button>
           {/each}

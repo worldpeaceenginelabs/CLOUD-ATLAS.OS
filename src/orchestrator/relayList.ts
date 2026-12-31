@@ -11,6 +11,12 @@
 
 export const SECTIONS = 10;
 export const HALVES = 2;
+/** A question is put to further sections, and a silent relay tried again, for this long. */
+export const RELAY_PATIENCE_MS = 60_000;
+/** Between two attempts at a relay that did not answer. */
+export const RELAY_RETRY_PAUSE_MS = 5000;
+/** A silent relay is compared with this many relays of other sections. */
+export const RELAY_WITNESSES = 3;
 /** A relay with a counted error is not used for this long. */
 export const RELAY_PAUSE_SECS = 24 * 3600;
 /** With this many counted errors in a row a relay is removed. */
@@ -96,6 +102,26 @@ export function sectionRelays(relays: readonly Relay[], section: number, usable:
 export function randomSection(relays: readonly Relay[], usable: Usable, random: number): number {
   const sections = [...new Set(relays.filter(usable).map((r) => r.section))].sort((a, b) => a - b);
   return sections.length ? sections[Math.floor(random * sections.length)] : 0;
+}
+
+/** The sections with a usable relay in the order they are asked: `first`, then the ones after it. */
+export function sectionOrder(relays: readonly Relay[], usable: Usable, first: number): number[] {
+  return Array.from({ length: SECTIONS }, (_, i) => (first + i) % SECTIONS).filter((s) => sectionRelays(relays, s, usable).length);
+}
+
+/** Usable relays of other sections than the one of `url`, each of its own section (`random` returns [0, 1)). */
+export function witnessesOf(relays: readonly Relay[], url: string, usable: Usable, random: () => number): string[] {
+  const own = relays.find((r) => r.url === url)?.section;
+  const sections = [...new Set(relays.filter(usable).map((r) => r.section))].filter((s) => s !== own);
+  const picked: string[] = [];
+
+  while (picked.length < RELAY_WITNESSES && sections.length) {
+    const [section] = sections.splice(Math.floor(random() * sections.length), 1);
+    const urls = sectionRelays(relays, section, usable);
+    picked.push(urls[Math.floor(random() * urls.length)]);
+  }
+
+  return picked;
 }
 
 /**

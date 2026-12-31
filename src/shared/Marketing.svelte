@@ -8,11 +8,11 @@
   // whoever asked can hear of it (takeShare).
   //
   // Two kinds of request:
-  //   - a record (domain, author, dTag): shared with its own link, and with
+  //   - a record (domain, author, dTag, uid): shared with its own link, and with
   //     a lead line and the link to copy;
   //   - a `url` and a `text` of its own (Mission 1): the buttons only.
   //
-  // Link shape of a record: <origin>/<domain>/<author-pubkey-hex>/<dTag> — nothing else goes into it,
+  // Link shape of a record: <origin>/<domain>/<author-pubkey-hex>/<dTag>/<uid> — nothing else goes into it,
   // deliberately (no model, action, title, or payload data).
   // -----------------------------------------------------------------------
   import ModalHeader from './ModalHeader.svelte';
@@ -25,6 +25,7 @@
     domain = '',
     author = '',
     dTag = '',
+    uid = '',
     text = 'Check this out on Cloud Atlas OS:',
     url = '',
   } = appStore.get().marketing!;
@@ -34,9 +35,9 @@
   }
 
   // Always the real domain, whichever copy of the app the link is shared from.
-  const shareUrl = url || `https://cloudatlasos.org/${domain}/${author}/${dTag}`;
+  const shareUrl = url || `https://cloudatlasos.org/${domain}/${author}/${dTag}/${uid}`;
   // In the apps also the link without the domain: they open it from the "Paste a link" field if the domain is gone.
-  const appLink = `${domain}/${author}/${dTag}`;
+  const appLink = `${domain}/${author}/${dTag}/${uid}`;
   const encodedText = encodeURIComponent(text);
   const encodedUrl = encodeURIComponent(shareUrl);
 

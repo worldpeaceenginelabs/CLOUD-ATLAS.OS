@@ -48,15 +48,34 @@ export async function loadLiveSession(): Promise<LiveState | null> {
   }
 }
 
-/** The deletion of one of the own listings or missions: the signed marker, sent until a relay confirmed it or it has run out. */
+/**
+ * The deletion of one of the own listings or missions: the signed marker. The entry is gone once every section has
+ * confirmed it (`done`); the relays that had confirmed the entry (`also`) get it until each has, or it has run out.
+ */
 export interface StoredDeleteOrder {
   kind: 'delete';
   id: string;
   from: string;
   event: NostrEvent;
+  done: boolean;
+  also: string[];
 }
 
-export type StoredOrder = StoredLiveOrder | StoredDeleteOrder;
+/**
+ * What undoes a publish that is under way: a marker for a new entry, the version before for an edited mission. It
+ * rests (`held`) until it is known whether every section took the entry, and is sent if not.
+ */
+export interface StoredRollbackOrder {
+  kind: 'rollback';
+  id: string;
+  from: string;
+  event: NostrEvent;
+  held: boolean;
+  /** The title of what was being published, for the message after an interruption. */
+  title: string;
+}
+
+export type StoredOrder = StoredLiveOrder | StoredDeleteOrder | StoredRollbackOrder;
 
 /** An order that has not been delivered yet, with what the sender needs to build the event later. */
 export interface StoredLiveOrder extends LiveOrder {

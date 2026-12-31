@@ -64,7 +64,7 @@ export class Peer {
   click(label) { this.send({ cmd: 'click', label }); }
   /** Publishes a mission (a workflow, like the "new mission" form). */
   publishMission(title) {
-    this.send({ cmd: 'missionSubmit', value: { dTag: `mission-${title.replace(/\W+/g, '-')}`, title, description: 'test', location: { kind: 'point', latitude: 10.3, longitude: 123.9 }, lanes: { brainstorming: 'https://example.org/b', meetanddo: '', petition: '', crowdfunding: '' } } });
+    this.send({ cmd: 'missionSubmit', value: { title, description: 'test', location: { kind: 'point', latitude: 10.3, longitude: 123.9 }, lanes: { brainstorming: 'https://example.org/b', meetanddo: '', petition: '', crowdfunding: '' } } });
   }
   /** The device position this peer reports from now on. */
   position(latitude, longitude) { this.send({ cmd: 'position', value: { latitude, longitude } }); }
@@ -85,7 +85,7 @@ export class Peer {
     rmSync(dir, { recursive: true });
   }
   submit(action, content) {
-    this.send({ cmd: 'submit', action, payload: { tags: [['domain', 'move'], ['model', 'ridehailing'], ['anypay', 'money']], content: JSON.stringify(content) } });
+    this.send({ cmd: 'submit', action, payload: { tags: [['domain', 'move'], ['model', 'ridehailing']], content: JSON.stringify({ anypay: ['money'], ...content }) } });
   }
   kill() { this.proc.kill(); }
 

@@ -31,9 +31,9 @@
 // background, which lives in hexMessages.ts (unrelated to the domain
 // model, so kept separate rather than crammed in here).
 //
-// isDetailsComplete()/isLocationComplete() mirror detailsFor(): they
-// centralize interpreting a schema's shape so HexMenu never needs to
-// know DetailsConfig/LocationConfig's field vocabulary itself.
+// Which fields must be filled in is decided in
+// orchestrator/SharedValidationRules.ts (missingFields), for the form and
+// the receiver alike; this file only says which fields a model has.
 //
 // Location.svelte keeps its own Globe-/Location-API runtime binding —
 // that's fachliche Laufzeit-Logik of the Location domain, not
@@ -43,12 +43,12 @@
 // interactionMode: true | undefined
 // title:        { label, placeholder } | undefined
 // category:     { options, multi } | undefined
-// date:         { label, required } | undefined
+// date:         { label } | undefined
 // description:  { placeholder } | undefined
 // contact:      { hint } | undefined
-// Everything present is required, EXCEPT date (only required when
-// date.required === true). interactionMode is never missing once the
-// form is open: HexMenu pre-selects 'in_person' as a real value.
+// Everything present is required. The one exception: a search can leave
+// the date open. interactionMode is never missing once the form is open:
+// HexMenu pre-selects 'in_person' as a real value.
 
 export type GeometryType = 'point' | 'route';
 
@@ -64,9 +64,8 @@ export interface LocationConfig {
   source?: 'manual' | 'device';
 }
 
-// The confirmed value HexMenu stores in selLocation and passes to
-// isLocationComplete() — declared once here so HexMenu.svelte doesn't
-// need its own copy of this union.
+// The confirmed value HexMenu stores in selLocation — declared once
+// here so HexMenu.svelte doesn't need its own copy of this union.
 export type LocationValue =
   | { geometry: 'point'; point: { latitude: number; longitude: number } }
   | { geometry: 'route'; from: { latitude: number; longitude: number }; to: { latitude: number; longitude: number } };
@@ -98,9 +97,9 @@ export interface DetailsConfig {
    * `identify`: the driver also says plate (required) and color of this vehicle; they are kept per vehicle.
    */
   vehicle?: { options: CategoryOption[]; remember: boolean; identify?: true };
-  date?: { label?: string; required: boolean };
-  /** `optional`: shown, but nothing has to be typed to submit. */
-  description?: { placeholder: string; optional?: boolean };
+  /** `dayOnly`: a search names a day, or none (set by detailsFor). */
+  date?: { label?: string; dayOnly?: boolean };
+  description?: { placeholder: string };
   contact?: { hint: string };
 }
 
@@ -179,50 +178,12 @@ export function detailsFor(
     delete searchSchema.title;
     delete searchSchema.description;
     delete searchSchema.contact;
+    if (searchSchema.date) searchSchema.date = { ...searchSchema.date, dayOnly: true };
 
     return searchSchema;
   }
 
   return spec;
-}
-
-// Whether a Details form is filled in enough to submit. Same idea as
-// detailsFor(): the field vocabulary (title/category/date/description/
-// contact) is interpreted once, here, rather than in HexMenu.svelte —
-// interactionMode is intentionally excluded, it never blocks readiness.
-export function isDetailsComplete(schema: DetailsConfig | null, values: Record<string, any>): boolean {
-  if (!schema) return true;
-  return (
-    (!schema.title || !!values.title) &&
-    (!schema.description || !!schema.description.optional || !!values.description) &&
-    (!schema.contact || !!values.contact) &&
-    (!schema.category || (schema.category.multi
-      ? (values.categoryIds || []).length > 0
-      : !!values.categoryId)) &&
-    (!schema.vehicle || !!values.vehicle) &&
-    (!schema.vehicle?.identify || !!values.plate?.trim()) &&
-    (!schema.date || !schema.date.required || !!values.date)
-  );
-}
-
-// Whether a Location value satisfies its schema's geometry. Used to
-// assume a confirmed value's geometry always matches the schema it was
-// confirmed against — true as long as a model's location schema never
-// changed after the fact. That stopped holding the moment location
-// started varying by action (see locationFor()): switching action
-// (Rider ↔ Driver) doesn't clear selLocation — by design, an action
-// switch survives everything downstream that isn't its actual parent
-// (see HexMenu.svelte's SELECTIONS comment) — so a route confirmed
-// under 'search' can still be sitting there once the schema becomes
-// 'offer''s 'point'. Checking value.geometry === schema.geometry here,
-// not just narrowing on it, is what makes that stale value correctly
-// read as incomplete rather than accidentally satisfying the new
-// schema (or worse, submitting under it).
-export function isLocationComplete(schema: LocationConfig | null, value: LocationValue | null): boolean {
-  if (!schema) return true;
-  if (!value) return false;
-  if (value.geometry !== schema.geometry) return false;
-  return value.geometry === 'point' ? !!value.point : !!(value.from && value.to);
 }
 
 // ─── How a listing can be taken part in ───
@@ -525,7 +486,7 @@ export const DOMAINS: DomainConfig[] = [
         details: {
           title: { label: 'Trip Title', placeholder: 'e.g. Cebu → Manila, Tomorrow 8 AM...' },
           category: { options: ROUTE_SHARING_CATEGORIES, multi: true },
-          date: { label: 'Departure', required: true },
+          date: { label: 'Departure' },
           description: { placeholder: 'Anything riders or senders should know — luggage space, recurring trips, pets, pickup flexibility, etc.' },
           contact: { hint: 'Telegram, WhatsApp, Signal, or any link' },
         },
@@ -608,7 +569,7 @@ export const DOMAINS: DomainConfig[] = [
         details: {
           title: { label: 'Meal Title', placeholder: 'e.g. Sunday Dinner, Neighborhood BBQ...' },
           category: { options: MEAL_SHARING_CATEGORIES, multi: false },
-          date: { label: 'Date & Time', required: false },
+          date: { label: 'Date & Time' },
           description: { placeholder: "What's on the menu? Tell people about the meal and the gathering." },
           contact: { hint: 'Telegram, WhatsApp, Signal, or any link' },
         },
@@ -737,7 +698,7 @@ export const DOMAINS: DomainConfig[] = [
           interactionMode: true,
           title: { label: 'Event Title', placeholder: 'e.g. Saturday Morning Run, Board Game Night...' },
           category: { options: SOCIAL_CATEGORIES, multi: false },
-          date: { label: 'Date & Time', required: false },
+          date: { label: 'Date & Time' },
           description: { placeholder: "What's the plan? Tell people about the activity." },
           contact: { hint: 'Telegram, WhatsApp, Signal, or any link' },
         },
@@ -755,7 +716,7 @@ export const DOMAINS: DomainConfig[] = [
         details: {
           title: { label: 'Project Title', placeholder: 'e.g. Beach Clean-Up...' },
           category: { options: SOCIAL_TIME_CATEGORIES, multi: false },
-          date: { label: 'Date & Time', required: false },
+          date: { label: 'Date & Time' },
           description: { placeholder: "What's the project about, and how can people help? Mention any useful skills if applicable—but everyone can decide for themselves whether they're a good fit." },
           contact: { hint: 'Telegram, WhatsApp, Signal, or any link' },
         },

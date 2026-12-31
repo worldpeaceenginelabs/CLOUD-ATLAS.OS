@@ -33,9 +33,8 @@
   // active" state. A mission publish drives its workflow through the same
   // beginWorkflow/endWorkflow/activeWorkflowToken mechanism as 'submit'.
   //
-  // 'delete', 'importKey' and the deep link in `$appStore.deepLink` (fetches
-  // one specific replaceable resource by author + d-tag if it isn't already
-  // known) are each their own small isolated operation rather than a bounded
+  // 'delete', 'importKey' and the deep link in `$appStore.deepLink` (asks what
+  // is on the linked slot and opens it) are each their own small isolated operation rather than a bounded
   // workflow (none runs *through* beginWorkflow/endWorkflow). A delete is
   // however *refused* while a workflow is active (a delete racing an
   // in-flight publish of the same entity could leave the store showing
@@ -63,16 +62,18 @@
     DELETION_TAG_VALUE,
     LIMITS,
     LISTING_KIND,
-    LIVE_KIND,
     MISSION_KIND,
     MISSION_TTL_DAYS,
     listingExpiration,
     missionExpiration,
-    remainingSlots,
+    offerSearchValues,
+    slotIds,
+    freeSlot,
     tombstoneExpiration,
     zonedFromLocalDateTime,
     deviceTimeZone,
     type ListingModelPolicy,
+    type EntityClass,
   } from './orchestrator/SharedValidationRules';
   import { getNow, cachedNow } from './orchestrator/TimeSync';
   import { getKeypair, restoreKey } from './orchestrator/keyManager';
@@ -84,8 +85,14 @@
     setConnectedRelays,
     setRelaysLost,
     setPublishing,
-    setConnecting,
     setAsking,
+    setBusyText,
+    setListings,
+    putRecord,
+    noteRecord,
+    dropRecord,
+    showError,
+    finishMissionSave,
     setRelayList,
     setRelayAdd,
     type AppState,
@@ -113,8 +120,16 @@
     type Interval,
   } from './orchestrator/coverage';
   import { loadCoverage, saveCoverageSegment, type CoverageBySegment } from './orchestrator/coverageStore';
-  import { buildListingRows, categoryIdsOf } from './orchestrator/listingView';
-  import { tombstoneBlocks } from './orchestrator/tombstoneCheck';
+  import {
+    areaKey,
+    buildListingRows,
+    categoryIdsOf,
+    matchesSearch,
+    searchFilter,
+    segmentKey,
+    type ListingSearch,
+  } from './orchestrator/listingView';
+  import { slotQueries, type SlotKey } from './orchestrator/tombstoneCheck';
   import {
     saveListing,
     deleteListing as deleteListingPersisted,
@@ -125,10 +140,11 @@
     deleteMission as deleteMissionPersisted,
     loadAllMissions,
   } from './orchestrator/missionPersistence';
-  import { createRelays, type RelaysApi } from './orchestrator/relays';
-  import { recall, remember } from './orchestrator/deviceStore';
+  import { createRelays, type AskOptions, type RelaysApi } from './orchestrator/relays';
+  import { recall, remember, confirmedRelays, noteConfirmedRelay } from './orchestrator/deviceStore';
+  import { linkMatches } from './shared/windowLock';
   import { sweepExpired, SWEEP_INTERVAL_MS } from './orchestrator/dbSweep';
-  import { isInteractionMode, type LocationValue } from './hexmenu/domains';
+  import { isInteractionMode, type InteractionMode, type LocationValue } from './hexmenu/domains';
   import { createLiveRuntime, type IngestHooks } from './live/liveRuntime';
   import { LIVE_OFFLINE_NOTICE_SECS } from './live/liveTimings';
   import { diagAttach, diagLine } from './live/liveDiag'; // DIAG
@@ -138,11 +154,6 @@
   const LISTING_QUERY_TIMEOUT_MS = 15_000;
   /** A listing search shows the newest N listings per relay; older ones come page by page through the gap buttons. */
   const LISTING_PAGE_LIMIT = 100;
-  /** Listings per tombstone question (one filter). */
-  const LISTING_TOMBSTONE_BLOCK = 100;
-  /** A search that reached no relay is tried once more after this. */
-  const SEARCH_RETRY_MS = 5_000;
-
   const MISSION_QUERY_TIMEOUT_MS = 20_000;
 
   /** Mission sync pages are requested newest-first and walk backwards through `until`. A relay may answer with fewer events than this (its own cap) — the sync keeps going until a page brings nothing new. */
@@ -150,7 +161,7 @@
   /** How far into the past a mission sync reaches beyond the last complete one, to absorb the clock skew of other clients and late propagation. */
   const MISSION_SYNC_OVERLAP_SECS = 3600;
   /** Missions are asked for at app start and then this often. */
-  const MISSION_SYNC_INTERVAL_MS = 5 * 60_000;
+  const MISSION_SYNC_INTERVAL_MS = 60 * 60_000;
   /** The own entries are asked for once at app start; after a failure again after this, doubling up to the maximum. */
   const OWN_FETCH_RETRY_BASE_MS = 30_000;
   const OWN_FETCH_RETRY_MAX_MS = 300_000;
@@ -172,7 +183,7 @@
         void deleteOwn(request.id, request.kind);
         break;
       case 'mission':
-        void publishMission(request.mission);
+        void publishMission(request.mission, request.nonce);
         break;
       case 'importKey':
         void importKey(request.input);
@@ -224,12 +235,9 @@
     );
   }
 
-  // A deep link (author + d-tag + domain) in `$appStore.deepLink` is fetched and brought into the Store if it isn't
-  // already known — the network-side half of opening a deep link (cesium/EntityLayer.svelte does the Store-side half:
-  // selecting it once present, across both listings and missions). The URL's domain segment decides the kind
-  // (`mission` → MISSION_KIND, any other domain → LISTING_KIND); the fetched event then goes through the normal
-  // receive pipeline (ingestRaw) — not a second discovery mechanism.
-  // When the link is fetched: see the statement below startTimeDependent.
+  // A deep link (domain, author, slot, uid) in `$appStore.deepLink` is opened by openLink(): the slot is asked
+  // about like any other, so what arrives goes through the normal receive pipeline.
+  // When the link is opened: see the statement below startTimeDependent.
 
   // ─── Single active workflow (§1/§2 of the second review) ────────────
   //
@@ -263,6 +271,7 @@
   function endWorkflow(patch: Partial<AppState> = {}) {
     activeWorkflowToken = null;
     setPublishing(false);
+    setBusyText(null);
     // lastError is reset here too (a patch can still set a fresh one): otherwise
     // a "still busy" notice from rejectWhileBusy() would outlive the workflow
     // that caused it.
@@ -329,9 +338,6 @@
     lostTimer = undefined;
     setRelaysLost(false);
   }
-  /** Runs the cleanup of expired records (dbSweep.ts) every SWEEP_INTERVAL_MS. */
-  /** Stops the regular sync of the clock with the time services (TimeSync.ts). */
-
   // ─── LIVE session state — at most one active at a time (§11) ───────
 
 
@@ -349,24 +355,15 @@
   /** Loaded stretches of time per search segment (see coverage.ts), persisted in coverageStore.ts. */
   let coverage: CoverageBySegment = {};
 
-  interface ListingSearchSession {
-    /** 'map': on-site search, results are drawn on the globe. 'online': worldwide, results are listed only. */
-    mode: 'map' | 'online';
-    model: string;
-    categoryIds: string[];
-    /** Map only: which of the two cells the list currently looks at. */
-    scope: 'nearby' | 'wider';
-    /** Map only: geohash cells (precision 5 and its precision-4 parent) around the searched location. */
-    cell5: string;
-    cell4: string;
+  interface ListingSearchSession extends ListingSearch {
     /** Ids of the cached listings that belong to the list right now. */
     viewIds: Set<string>;
-    /** Ids whose tombstone question every relay asked has answered in this session. Asked again, on the next fetch, until then. */
+    /** Stored listings that are held back until the relays were asked what is on their slots. */
+    unchecked: Set<string>;
+    /** Ids whose slot question a section has answered completely in this session. Asked again, on the next fetch, until then. */
     checked: Set<string>;
     /** When the newest page of an area was last answered completely by every relay asked (epoch ms). No entry means the area is not loaded yet in this search — switching to it tries again. */
     fetched: Record<string, { at: number }>;
-    /** The one section of relays this search asks, picked at random. */
-    section: number;
   }
 
   let listingSession: ListingSearchSession | null = null;
@@ -376,16 +373,15 @@
   /** Ends what the running search is waiting for on the relays. */
   let listingStop: AbortController | null = null;
 
-  // ─── Mission sync — asked for at app start and every few minutes ──
+  // ─── Mission sync — asked for at app start and every hour ──
   //
-  // No standing subscription: the missions and their tombstones since the
-  // last complete sync are asked for, from one section. It pauses during a
-  // LIVE ride and during a listing search. A mission tombstone only has to
-  // outlive the longest-lived copy of what it retires — see
-  // tombstoneExpiration() in SharedValidationRules.ts. The tombstones of
-  // listings are asked for by the search that shows them (see
-  // fetchTombstonesFor), and the caller's own entries come with
-  // fetchOwnEntries.
+  // No standing subscription: it asks what is on the slots of the missions we
+  // hold, then for the missions published since the last complete sync, then
+  // about the slots of those. It pauses during a LIVE ride and during a listing
+  // search. A mission tombstone only has to outlive the longest-lived copy of
+  // what it retires — see tombstoneExpiration() in SharedValidationRules.ts.
+  // Listings are asked about by the search that shows them, and the caller's
+  // own entries come with fetchOwnEntries.
 
   /** The startup finished: the missions may be asked for. */
   let missionWorkReady = false;
@@ -394,13 +390,14 @@
   /** When the next sync is due (performance.now). */
   let missionDueAt = 0;
   let ownFetchTimer: ReturnType<typeof setTimeout> | undefined;
+  let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let destroyed = false;
 
   // ─── The receive path: every incoming event goes through the pipeline ────
   //
   // Every place in this file that receives an event from a relay — listing
   // searches, mission syncs, live subscriptions, our own publish read-backs,
-  // tombstone checks, deep-link fetches, LIVE claims and messages — hands it,
+  // slot questions, LIVE claims and messages — hands it,
   // unchecked, to ingestRaw(). The pipeline (orchestrator/ReceiveVerifyApply.ts)
   // decides what the event is, whether to believe it and what to persist;
   // this file knows no rule of what a valid event is. All it does with the
@@ -414,7 +411,7 @@
         return null;
       }
     },
-    fetchAuthorEvents: (pubkey, now) => fetchAuthorEvents(pubkey, now),
+    isHeldBack: (event) => live.isPendingMarker(event.id),
     onBlacklisted: (info) => dropBlacklisted(info),
     onRelayBlocked: (url) => handleRelayBlocked(url),
   });
@@ -462,7 +459,8 @@
           cachedListings.set(entity.id, entity);
           adoptListing(entity);
         } else if (result.status === 'stored') {
-          upsertMissionInStore(entity);
+          tellIfOpenMissionGone(entity.id, entity.uid);
+          putRecord(entity);
         }
 
         return;
@@ -470,7 +468,10 @@
 
       case 'deleted':
         if (result.entity === 'listing') forgetListing(result.id);
-        else removeMissionFromStore(result.id);
+        else {
+          if (result.cause === 'tombstone') tellIfOpenMissionGone(result.id);
+          dropRecord(result.id);
+        }
         return;
 
       case 'live':
@@ -489,7 +490,15 @@
   /** A pubkey was blacklisted and everything of it deleted from the database: drop it from memory too. */
   function dropBlacklisted(info: BlacklistInfo) {
     for (const id of info.listings) forgetListing(id);
-    for (const id of info.missions) removeMissionFromStore(id);
+    for (const id of info.missions) dropRecord(id);
+  }
+
+  /** The mission whose details are open is gone (deleted, or its slot holds another one now): they close, and the person is told. */
+  function tellIfOpenMissionGone(id: string, uid?: string) {
+    const { selectedId, missions } = get(appStore);
+    const open = selectedId === id ? missions[id] : undefined;
+
+    if (open && open.uid !== uid) showError('This mission has been deleted.');
   }
 
   /**
@@ -533,162 +542,145 @@
     };
   }
 
-  /** Events per page and pages at most when the pipeline asks the relays for everything one pubkey holds. */
-  const AUTHOR_FETCH_PAGE_LIMIT = 100;
-  const AUTHOR_FETCH_MAX_PAGES = 5;
-
-  /**
-   * Everything one pubkey has published that counts towards the limits
-   * (listings, missions, their tombstones, LIVE claims), from the relays of
-   * one section, for the pipeline's rate-limit check and for the own entries.
-   * Capped: a pubkey with a flood of events does not make the check endless —
-   * it is over the limit long before the cap. True if every relay asked has
-   * answered everything.
-   */
-  async function fetchAuthorEvents(pubkey: string, now: number): Promise<boolean> {
-    if (!relays) return false;
-
-    const base = buildFilter({ kinds: [LISTING_KIND, MISSION_KIND, LIVE_KIND], authors: [pubkey] });
-
-    // Each relay's answer is run through the pipeline (relayPage) before the next page is asked for,
-    // so what one relay claims can never take the place of what another really delivered.
-    const asked = await relays.ask(relays.ofSection(relays.section()), async (line) => {
-      let answered = true;
-      const run = await runRelayPages(relayPage(line, LISTING_QUERY_TIMEOUT_MS, () => (answered = false)), base, {
-        since: horizonSecs(now),
-        limit: AUTHOR_FETCH_PAGE_LIMIT,
-        maxPages: AUTHOR_FETCH_MAX_PAGES,
-        shouldStop: () => destroyed,
-      });
-      return { answered, value: run.complete };
-    });
-
-    return asked.complete && asked.values.every(Boolean);
-  }
-
-  /** Lower bound for the `created_at` of our next event for this id: strictly newer than the newest version we know, so edit/delete in the same second stay ordered on every relay. */
-  function nextCreatedAt(id: string): number | undefined {
-    const known = cachedListings.get(id)?.createdAt ?? get(appStore).missions[id]?.createdAt;
-    return known === undefined ? undefined : known + 1;
-  }
-
   const TIME_UNAVAILABLE =
     'The time could not be checked online right now, so nothing can be done that depends on it. Check your connection and try again.';
   const NO_RELAY = "Couldn't reach any relay — try again.";
 
-  /** The validated time, but never older than the newest version we know of for `id`: an edit or a tombstone must be strictly newer than what it replaces. */
-  async function stampFor(id: string): Promise<number | null> {
+  const kindOf = (cls: EntityClass) => (cls === 'mission' ? MISSION_KIND : LISTING_KIND);
+
+  /**
+   * Asks a section what is on these slots now and runs the answers through the pipeline: a newer entry or a
+   * tombstone takes effect as it arrives (`onAnswer` after each). `complete`: one section answered everything.
+   */
+  async function askSlots(
+    kind: number,
+    keys: readonly SlotKey[],
+    since: number,
+    options: AskOptions & { onAnswer?: () => void } = {},
+  ): Promise<{ complete: boolean; reached: boolean }> {
+    if (!relays) return { complete: false, reached: false };
+    if (keys.length === 0) return { complete: true, reached: false };
+
+    const queries = slotQueries(keys, kind, since);
+    const timeoutMs = kind === MISSION_KIND ? MISSION_QUERY_TIMEOUT_MS : LISTING_QUERY_TIMEOUT_MS;
+
+    return relays.ask(
+      async (line) => {
+        for (const filters of queries) {
+          const answer = await line.request(filters, timeoutMs);
+          const results = await ingestRaw(answer.events.map((raw) => ({ raw, relay: line.url, source: 'query' as const })));
+          options.onAnswer?.();
+
+          // An answer of which something could not be saved counts as not received.
+          if (!answer.complete || results.some((r) => r.status === 'error' && r.unsaved)) {
+            return { answered: false, value: null };
+          }
+        }
+
+        return { answered: true, value: null };
+      },
+      { ...options, timeoutMs },
+    );
+  }
+
+  /** The validated time, but newer than everything held for the slot: an entry or a tombstone must be strictly newer than what it replaces. */
+  async function stampFor(kind: number, dTag: string): Promise<number | null> {
     const now = await getNow();
     if (now === null) return null;
 
-    const next = nextCreatedAt(id);
-    return next === undefined ? now : Math.max(now, next);
+    const held = await pipeline.latestStamp(kind, ownPubkey(), dTag);
+    return held === undefined ? now : Math.max(now, held + 1);
   }
 
-  /**
-   * Asks the relays what the caller has published and still counts, runs it
-   * through the pipeline (so only verified events count, and tombstones and
-   * expirations apply), and says whether one more of this class may be
-   * published. The one that is about to be published does not count against
-   * itself (an edit, or a second try). Sets the error and returns false if not.
-   */
-  async function checkPublishLimit(entityClass: 'listing' | 'mission', createdAt: number, dTag: string): Promise<boolean> {
-    if (!client) return false;
-
-    await fetchAuthorEvents(client.pubkey, createdAt);
-
-    // Counted as every receiver will count: at the `created_at` of the event that is about to be signed.
-    const active = await pipeline.activeEntities(client.pubkey, createdAt);
-
-    const others = { ...active, [entityClass]: active[entityClass].filter((d) => d !== dTag) };
-
-    if (remainingSlots(others, entityClass) > 0) return true;
-
-    setError(
-      entityClass === 'mission'
-        ? `You already have ${LIMITS.mission} active missions, the most allowed at once. Delete one first.`
-        : `You already have ${LIMITS.listing} active listings, the most allowed at once. Delete one first.`,
-    );
-
-    return false;
+  function tombstoneTags(kind: number, createdAt: number): string[][] {
+    return [['t', DELETION_TAG_VALUE], ['expiration', String(tombstoneExpiration(kind, createdAt))]];
   }
-
-  // ═══════════════════════════════════════════════════════════════════
-  // Payload contract (§1)
-  // ═══════════════════════════════════════════════════════════════════
 
   /**
    * Deletes one of the caller's own listings or missions (`id`: the
-   * `${author}:${dTag}` shown in the store). It is gone here at once and
-   * remembered as deleted: the pipeline keeps the marker, so no relay's answer
-   * brings it back. The marker goes out through the outbox (liveRuntime.ts).
-   * Not a workflow: nothing is waited for.
+   * `${author}:${dTag}` shown in the store). The marker goes out through the
+   * outbox (liveRuntime.ts): the entry stays, as "Deleting…", until every
+   * section of relays has confirmed it. Without any relay nothing changes.
+   * Not a workflow.
    */
   async function deleteOwn(id: string, entity: 'listing' | 'mission') {
     if (!client) return;
 
-    const createdAt = await stampFor(id);
+    const kind = kindOf(entity);
+    const record = entity === 'mission' ? get(appStore).missions[id] : cachedListings.get(id);
+
+    if (!record || record.author !== client.pubkey || live.isDeleting(kind, record.author, record.dTag)) return;
+
+    const createdAt = await stampFor(kind, record.dTag);
 
     if (createdAt === null) {
       // Not setError(): that would end a workflow that is running.
-      appStore.update((s) => ({ ...s, lastError: TIME_UNAVAILABLE }));
+      showError(TIME_UNAVAILABLE);
       return;
     }
 
-    const kind = entity === 'mission' ? MISSION_KIND : LISTING_KIND;
     const marker = client.signReplaceable({
-      dTag: id.slice(id.indexOf(':') + 1),
+      dTag: record.dTag,
       kind,
-      tags: [['t', DELETION_TAG_VALUE], ['expiration', String(tombstoneExpiration(kind, createdAt))]],
+      tags: tombstoneTags(kind, createdAt),
       content: '',
       createdAt,
     });
 
-    if (entity === 'mission') removeMissionFromStore(id);
-    else forgetListing(id);
-
-    await live.queueDelete(marker);
-    await ingestRaw([{ raw: marker, source: 'echo' }]);
+    if (!(await live.queueDelete(marker, confirmedRelays(id, record.uid)))) showError(NO_RELAY);
   }
 
   /**
-   * Fetches the current version of one replaceable resource (author +
-   * d-tag) and feeds it through the normal receive pipeline. The kind is
-   * derived from the deep link's domain segment.
+   * Opens what a link means: asks what is on its slot and shows the entry as soon
+   * as it is there. If it is not, the person is told — "no longer available" only
+   * if a section answered completely.
    */
-  async function fetchEntityByDeepLink(link: DeepLink) {
-    if (!relays) return;
+  async function openLink(link: DeepLink) {
+    const kind = link.domain === 'mission' ? MISSION_KIND : LISTING_KIND;
+    const id = `${link.author}:${link.dTag}`;
 
-    const isMission = link.domain === 'mission';
+    const now = await getNow();
 
-    const filter = {
-      kinds: [isMission ? MISSION_KIND : LISTING_KIND],
-      authors: [link.author],
-      '#d': [link.dTag],
-      limit: 1,
+    if (now === null) {
+      showError(TIME_UNAVAILABLE);
+      return;
+    }
+
+    const held = () => {
+      const record = kind === MISSION_KIND ? get(appStore).missions[id] : cachedListings.get(id);
+      return record && record.expiresAt > now && linkMatches(link, record) ? record : undefined;
     };
-    const timeoutMs = isMission ? MISSION_QUERY_TIMEOUT_MS : LISTING_QUERY_TIMEOUT_MS;
 
-    // Asked like a search: all relays of one section.
-    await askUntilReached(() =>
-      relays!.ask(relays!.ofSection(relays!.section()), async (line) => {
-        const answer = await line.request(filter, timeoutMs);
-        await ingestRaw(answer.events.map((raw) => ({ raw, relay: line.url, source: 'deeplink' as const })));
-        return { answered: answer.complete, value: null };
-      }),
-    );
+    let opened = false;
 
-    // Someone else's listing is cached but not on the map: show it the way a
-    // list row does. (The caller's own are drawn, EntityLayer's deepLink finds them.)
-    if (!isMission) {
-      const record = cachedListings.get(`${link.author}:${link.dTag}`);
+    const open = () => {
+      const record = opened ? undefined : held();
+      if (!record) return;
 
-      if (record && !get(appStore).listings[record.id]) {
-        openRecord(record, {
-          fly: record.content.interactionMode !== 'online' && !!record.location,
-          temporary: true,
-        });
-      }
+      opened = true;
+
+      // Someone else's listing is not on the map: it is shown the way a list row does.
+      const drawn = !!(get(appStore).listings[id] ?? get(appStore).missions[id]);
+
+      openRecord(record, {
+        fly: !drawn && record.kind === 'listing' && record.content.interactionMode !== 'online' && !!record.location,
+        temporary: !drawn,
+      });
+    };
+
+    // What is known already opens at once; the answer of the relays may still take it back.
+    open();
+
+    const asked = await askSlots(kind, [{ author: link.author, dTag: link.dTag }], horizonSecs(now, kind), { onAnswer: open });
+
+    open();
+
+    if (!held()) {
+      showError(
+        asked.complete
+          ? `This ${kind === MISSION_KIND ? 'mission' : 'listing'} is no longer available.`
+          : NO_RELAY,
+      );
     }
   }
 
@@ -724,7 +716,6 @@
 
     const domain = tagValue(payload.tags, 'domain');
     const model = tagValue(payload.tags, 'model');
-    const anypay = payload.tags.filter((t) => t[0] === 'anypay').map((t) => t[1]);
 
     if (!domain) {
       setError('Payload is missing domain.');
@@ -756,12 +747,11 @@
     // A LIVE ride is not a workflow: it has its own steps (live/liveRuntime.ts), buttons and messages (LiveView).
     if (policy.mode === 'LIVE') {
       const role = action === 'offer' ? 'provider' : 'requester';
-      const started = live.start(role, effectiveModel, { ...content, anypay });
+      const started = live.start(role, effectiveModel, content);
       // From here on the LiveView keeps the menu locked, and lets go as soon as the person leaves it.
       releaseSubmitLock();
       if (!(await started)) return;
       void startTimeDependent();
-      void runSweepThrottled();
       return;
     }
 
@@ -776,13 +766,12 @@
     }
 
     void startTimeDependent();
-    void runSweepThrottled();
     void startMissionBackground();
 
     if (policy.mode === 'LISTING' && action === 'offer') {
-      await orFailed(token, () => publishListing(domain, effectiveModel, anypay, content, policy, token));
+      await orFailed(token, () => publishListing(domain, effectiveModel, content, policy, token));
     } else {
-      await searchListings(effectiveModel, content, policy, token, now);
+      await searchListings(effectiveModel, content, token, now);
     }
   }
 
@@ -796,20 +785,84 @@
     }
   }
 
+  // ─── Publishing: a slot, and the way back ────────────────────────
+
   /**
-   * Sends one of our own listings or missions. It is published once every
-   * section of relays said OK; then it is asked back and taken in like
-   * anything else a relay delivers. False: not published, or the workflow is
-   * not this one any more.
+   * Asks what the own slots of this class hold, before one of them is taken. Without a complete answer nothing is
+   * published and the error is set. False: not to be published, or the workflow is not this one any more.
+   */
+  async function checkOwnSlots(cls: EntityClass, token: symbol): Promise<boolean> {
+    const now = await getNow();
+    if (activeWorkflowToken !== token) return false;
+
+    if (now === null) {
+      setError(TIME_UNAVAILABLE);
+      return false;
+    }
+
+    await runSweep();
+    setBusyText(`Checking your active ${cls}s…`);
+
+    const own = slotIds(cls).map((dTag) => ({ author: ownPubkey(), dTag }));
+    const asked = await askSlots(kindOf(cls), own, horizonSecs(now, kindOf(cls)));
+
+    if (activeWorkflowToken !== token) return false;
+    setBusyText(null);
+
+    if (!asked.complete) {
+      setError(`Couldn’t check your active ${cls}s, so nothing was published. Try again.`);
+      return false;
+    }
+
+    return true;
+  }
+
+  /** The first own slot of the class that nothing occupies; null: every one is, and the error is set. */
+  function takeSlot(cls: EntityClass, now: number): string | null {
+    const records = cls === 'listing' ? [...cachedListings.values()] : Object.values(get(appStore).missions);
+
+    const slot = freeSlot(
+      cls,
+      new Set([
+        ...records.filter((r) => r.author === ownPubkey() && r.expiresAt > now).map((r) => r.dTag),
+        ...live.pendingSlots(kindOf(cls)),
+      ]),
+    );
+
+    if (slot === null) {
+      setError(`You already have ${LIMITS[cls]} active ${cls}s, the most allowed at once. Delete one first.`);
+    }
+
+    return slot;
+  }
+
+  /**
+   * Sends one of our own listings or missions. What undoes it is in the outbox before anything is sent. It is
+   * published once every section of relays said OK, and undone if one did not; then it is asked back and taken
+   * in like anything else a relay delivers. False: not published, or the workflow is not this one any more.
    */
   async function publishOwn(
     input: ReplaceableEventInput & { kind: number },
+    uid: string,
+    undo: { tags: string[][]; content: string },
+    title: string,
     token: symbol,
     notConfirmed: string,
     timeoutMs: number,
   ): Promise<boolean> {
     const event = client!.signReplaceable(input);
-    const accepted = await relays!.publish(event);
+    const rollback = client!.signReplaceable({ ...undo, dTag: input.dTag, kind: input.kind, createdAt: input.createdAt + 1 });
+    const id = `${client!.pubkey}:${input.dTag}`;
+
+    await live.holdRollback(rollback, title);
+
+    let accepted: string | null = null;
+
+    try {
+      accepted = await relays!.publish(event, (url) => noteConfirmedRelay(id, uid, url));
+    } finally {
+      await (accepted === null ? live.releaseRollback(rollback) : live.dropRollback(rollback));
+    }
 
     if (activeWorkflowToken !== token) return false;
 
@@ -819,10 +872,11 @@
     }
 
     // It is published. What the echo meets is a matter of receiving, not of publishing.
+    const relay = accepted;
     try {
-      await client!.use(accepted, async (line) => {
+      await client!.use(relay, async (line) => {
         const echo = await line.request({ kinds: [input.kind], ids: [event.id] }, timeoutMs);
-        await ingestRaw(echo.events.map((raw) => ({ raw, relay: accepted, source: 'echo' as const })));
+        await ingestRaw(echo.events.map((raw) => ({ raw, relay, source: 'echo' as const })));
       });
     } catch (err) {
       console.warn('[Orchestrator] The published event could not be read back:', err);
@@ -905,8 +959,7 @@
    * Looks at IndexedDB as well as the store: searchListings() wipes
    * `$appStore.listings`, but persistence keeps our own records. Deleted
    * (tombstoned) and expired listings don't count, so re-offering after a
-   * delete works. The anypay options are not on ListingRecord and therefore
-   * not part of the comparison.
+   * delete works. The random number of the entry is not an attribute.
    */
   async function findOwnDuplicateListing(
     domain: string,
@@ -928,7 +981,7 @@
           r.expiresAt > now &&
           r.domain === domain &&
           r.model === model &&
-          canonicalize(r.content) === fingerprint,
+          canonicalize({ ...r.content, uid: undefined }) === fingerprint,
       ) ?? null
     );
   }
@@ -936,32 +989,19 @@
   async function publishListing(
     domain: string,
     model: string,
-    anypay: string[],
     content: Record<string, any>,
     policy: ListingModelPolicy,
     token: symbol,
   ) {
     if (!client) return;
 
-    const categoryIds = categoryIdsOf(content);
+    if (!(await checkOwnSlots('listing', token))) return;
 
-    if (categoryIds.length === 0) {
-      setError('A category is required.');
-      return;
-    }
-
-    const interactionMode = content.interactionMode;
-
-    if (!isInteractionMode(interactionMode)) {
-      setError('Choose how people can take part: in person, online or both.');
-      return;
-    }
-
-    const createdAt = await getNow();
+    const now = await getNow();
 
     if (activeWorkflowToken !== token) return;
 
-    if (createdAt === null) {
+    if (now === null) {
       setError(TIME_UNAVAILABLE);
       return;
     }
@@ -988,6 +1028,29 @@
       }
     }
 
+    // Same offer already published and synced? Then don't publish it again.
+    const duplicate = await findOwnDuplicateListing(domain, model, publishedContent, now);
+
+    if (activeWorkflowToken !== token) return;
+
+    if (duplicate) {
+      setError('You already published this offer.');
+      return;
+    }
+
+    const dTag = takeSlot('listing', now);
+
+    if (dTag === null) return;
+
+    const createdAt = await stampFor(LISTING_KIND, dTag);
+
+    if (activeWorkflowToken !== token) return;
+
+    if (createdAt === null) {
+      setError(TIME_UNAVAILABLE);
+      return;
+    }
+
     const expiration = listingExpiration(policy, publishedContent, createdAt);
 
     if (expiration.ok === false) {
@@ -1001,49 +1064,23 @@
       return;
     }
 
-    const expiresAt = expiration.expiresAt;
-
-    const dTag = `listing-${crypto.randomUUID()}`;
-
-    if (!(await checkPublishLimit('listing', createdAt, dTag))) return;
-
-    if (activeWorkflowToken !== token) return;
-
-    // Same offer already published and synced? Then don't publish it again.
-    const duplicate = await findOwnDuplicateListing(domain, model, publishedContent, createdAt);
-
-    if (activeWorkflowToken !== token) return;
-
-    if (duplicate) {
-      setError('You already published this offer.');
-      return;
-    }
-
-    const location = extractStartCoordinate(
-      content.location as LocationValue | undefined,
-    );
+    const uid = crypto.randomUUID();
+    publishedContent.uid = uid;
 
     // Findable by the on-site search (`listing-<model>` + geohash) unless it
     // is online only; findable by the online search (`listing-online-<model>`)
     // unless it is in person only. A `both` listing is findable by both.
+    const interactionMode = publishedContent.interactionMode as InteractionMode;
     const onSite = interactionMode !== 'online';
     const online = interactionMode !== 'in_person';
-
-    if (onSite && !location) {
-      setError('A location is required.');
-      return;
-    }
 
     const tags: string[][] = [
       ['domain', domain],
       ['model', model],
-      ['expiration', String(expiresAt)],
-      ...anypay.map((id) => ['anypay', id]),
+      ['expiration', String(expiration.expiresAt)],
+      // The combined tag a search filters by: category, AnyPay, destination and day in one.
+      ...offerSearchValues(publishedContent).map((value) => ['m', value]),
     ];
-
-    // Category tags let the relay filter a search down to the chosen
-    // categories; the category itself stays part of the JSON content.
-    tags.push(...categoryIds.map((id) => ['c', id]));
 
     if (onSite) {
       tags.push(['t', `listing-${model}`]);
@@ -1052,6 +1089,8 @@
     if (online) {
       tags.push(['t', `listing-online-${model}`]);
     }
+
+    const location = extractStartCoordinate(publishedContent.location as LocationValue | undefined);
 
     if (onSite && location) {
       const g5 = encode(
@@ -1067,18 +1106,29 @@
     }
 
     const input = { dTag, kind: LISTING_KIND, tags, content: JSON.stringify(publishedContent), createdAt };
+    const undo = { tags: tombstoneTags(LISTING_KIND, createdAt + 1), content: '' };
 
-    if (!(await publishOwn(input, token, 'Failed to publish — not enough relays confirmed it.', LISTING_QUERY_TIMEOUT_MS))) return;
+    const published = await publishOwn(
+      input,
+      uid,
+      undo,
+      publishedContent.title,
+      token,
+      'Failed to publish — not enough relays confirmed it.',
+      LISTING_QUERY_TIMEOUT_MS,
+    );
+
+    if (!published) return;
 
     endWorkflow();
 
     // Show the person what they just published: fly to it if it has a place
     // (an online-only listing has none), and open its details.
-    const published = cachedListings.get(`${client.pubkey}:${dTag}`);
+    const record = cachedListings.get(`${client.pubkey}:${dTag}`);
 
-    if (published) {
-      openRecord(published, {
-        fly: interactionMode !== 'online' && !!published.location,
+    if (record) {
+      openRecord(record, {
+        fly: interactionMode !== 'online' && !!record.location,
         temporary: false,
       });
     }
@@ -1088,23 +1138,13 @@
   // LISTING search — snapshots over the local cache
   // ═══════════════════════════════════════════════════════════════════
 
-  /** The oldest `created_at` a live listing can have: the rules (SharedValidationRules.ts) let nothing live longer than ABSOLUTE_MAX_VALIDITY_DAYS after its `created_at`. */
-  function horizonSecs(now: number): number {
-    return now - ABSOLUTE_MAX_VALIDITY_DAYS * 86400;
+  /** The oldest `created_at` a live entry of this kind can have: the rules (SharedValidationRules.ts) let nothing live longer after it. */
+  function horizonSecs(now: number, kind = LISTING_KIND): number {
+    return now - (kind === MISSION_KIND ? MISSION_TTL_DAYS : ABSOLUTE_MAX_VALIDITY_DAYS) * 86400;
   }
 
   function ownPubkey(): string {
     return client?.pubkey ?? '';
-  }
-
-  /** The area a search segment covers: the online search is one area, the map search one geohash cell per scope. */
-  function areaKey(s: ListingSearchSession, scope: 'nearby' | 'wider' = s.scope): string {
-    if (s.mode === 'online') return 'online';
-    return scope === 'nearby' ? `g5:${s.cell5}` : `g4:${s.cell4}`;
-  }
-
-  function segmentKey(s: ListingSearchSession, scope: 'nearby' | 'wider' = s.scope): string {
-    return [s.model, [...s.categoryIds].sort().join(','), areaKey(s, scope)].join('|');
   }
 
   /** What is loaded completely for the segment the list looks at. Loading the wider cell also loads everything inside the nearby cell, so nearby inherits it. */
@@ -1131,28 +1171,6 @@
     return s.scope === 'nearby' ? 'Nearby · ~5 km' : 'Wider area · ~40 km';
   }
 
-  /** Whether a (cached) listing belongs to the list the session currently shows. */
-  function matchesSession(record: ListingRecord, s: ListingSearchSession): boolean {
-    if (record.model !== s.model) return false;
-
-    const categories = categoryIdsOf(record.content);
-
-    if (!categories.some((id) => s.categoryIds.includes(id))) return false;
-
-    const mode = record.content.interactionMode;
-
-    if (s.mode === 'online') {
-      return mode === 'online' || mode === 'both';
-    }
-
-    if ((mode !== 'in_person' && mode !== 'both') || !record.location) return false;
-
-    const precision = s.scope === 'nearby' ? 5 : 4;
-    const cell = encode(record.location.latitude, record.location.longitude, precision);
-
-    return cell === (s.scope === 'nearby' ? s.cell5 : s.cell4);
-  }
-
   /** Fills the list from the cache and redraws the map to the caller's own listings plus (map search) the matching ones. */
   function rebuildListingView(s: ListingSearchSession, now: number) {
     s.viewIds = new Set();
@@ -1160,7 +1178,8 @@
     for (const record of cachedListings.values()) {
       if (
         record.expiresAt > now &&
-        matchesSession(record, s)
+        !s.unchecked.has(record.id) &&
+        matchesSearch(record, s)
       ) {
         s.viewIds.add(record.id);
       }
@@ -1178,7 +1197,7 @@
       }
     }
 
-    appStore.update((st) => ({ ...st, listings: drawn }));
+    setListings(drawn);
   }
 
   async function publishListingView() {
@@ -1227,56 +1246,20 @@
     });
   }
 
-  /** The relay-side filter of one search segment — the only place a listing search decides what to ask the relays. */
-  function listingSegmentFilter(s: ListingSearchSession): NostrFilter {
-    if (s.mode === 'online') {
-      return buildFilter({
-        kinds: [LISTING_KIND],
-        tags: { t: [`listing-online-${s.model}`], c: s.categoryIds },
-      });
-    }
-
-    return buildFilter({
-      kinds: [LISTING_KIND],
-      tags: {
-        t: [`listing-${s.model}`],
-        g: [s.scope === 'nearby' ? s.cell5 : s.cell4],
-        c: s.categoryIds,
-      },
-    });
-  }
-
   interface ListingFetchOutcome {
     /** At least one relay answered. */
     reached: boolean;
   }
 
-  /** One question to the relays for a search. One that reaches no relay says "Connecting…" and is asked once more. */
-  async function askUntilReached<T extends { reached: boolean }>(ask: () => Promise<T>, stop?: AbortSignal): Promise<T> {
-    let asked = await ask();
-
-    if (!asked.reached && !stop?.aborted) {
-      setConnecting(true);
-      try {
-        await new Promise((resolve) => setTimeout(resolve, SEARCH_RETRY_MS));
-        if (!stop?.aborted) asked = await ask();
-      } finally {
-        setConnecting(false);
-      }
-    }
-
-    return asked;
-  }
-
   const showAsking = (done: number, total: number) => setAsking({ done, total });
 
   /**
-   * Loads one page — the newest `LISTING_PAGE_LIMIT` per relay — of the
-   * time between `since` and `until` (omitted = up to now) from every relay
-   * of the search's section in parallel, records what that proves as
-   * covered, and asks for the tombstones of whatever the list shows that
-   * wasn't asked about yet. The missions wait meanwhile. Returns null if the
-   * workflow was aborted meanwhile.
+   * Loads one page — the newest `LISTING_PAGE_LIMIT` per relay — of the time
+   * between `since` and `until` (omitted = up to now) and records what that
+   * proves as covered. In two rounds: first, at the same time, the new page
+   * and what is now on the slots of the stored listings of this list (they are
+   * shown only after that); then the same question about the new ones. The
+   * missions wait meanwhile. Returns null if the workflow was aborted meanwhile.
    */
   async function fetchListingPage(
     s: ListingSearchSession,
@@ -1293,34 +1276,47 @@
     pauseMissionBackground();
 
     try {
-      const floor = Math.max(since, horizonSecs(now));
-      const base = listingSegmentFilter(s);
-
-      const asked = await askUntilReached(
-        () =>
-          relays!.ask(
-            relays!.ofSection(s.section),
-            async (line) => {
-              let answered = true;
-              const run = await runRelayPages(relayPage(line, LISTING_QUERY_TIMEOUT_MS, () => (answered = false)), base, {
-                since: floor,
-                until,
-                limit: LISTING_PAGE_LIMIT,
-                maxPages: 1,
-                confirmShortPages: true,
-                shouldStop: () => activeWorkflowToken !== token,
-              });
-              return { answered, value: run };
-            },
-            { signal: stop.signal, onProgress: showAsking },
-          ),
-        stop.signal,
+      const stored = [...cachedListings.values()].filter(
+        (r) => r.expiresAt > now && !s.checked.has(r.id) && matchesSearch(r, s),
       );
+
+      s.unchecked = new Set(stored.map((r) => r.id));
+      rebuildListingView(s, now);
+      void publishListingView();
+
+      await runSweep();
+
+      const floor = Math.max(since, horizonSecs(now));
+      const base = searchFilter(s);
+
+      const [slots, asked] = await Promise.all([
+        askSlots(LISTING_KIND, stored, horizonSecs(now), { signal: stop.signal }),
+        relays.ask(
+          async (line) => {
+            let answered = true;
+            const run = await runRelayPages(relayPage(line, LISTING_QUERY_TIMEOUT_MS, () => (answered = false)), base, {
+              since: floor,
+              until,
+              limit: LISTING_PAGE_LIMIT,
+              maxPages: 1,
+              confirmShortPages: true,
+              shouldStop: () => activeWorkflowToken !== token,
+            });
+            return { answered: answered && run.complete, value: run };
+          },
+          { signal: stop.signal, onProgress: showAsking, timeoutMs: LISTING_QUERY_TIMEOUT_MS },
+        ),
+      ]);
 
       if (activeWorkflowToken !== token) return null;
 
-      // Every relay of the section holds only its share: the stretch is loaded once all of them have answered.
-      if (asked.complete && asked.values.every((run) => run.complete)) {
+      // Only what was answered counts as checked; the rest is asked again on the next fetch.
+      if (slots.complete) for (const r of stored) s.checked.add(r.id);
+      s.unchecked = new Set();
+      rebuildListingView(s, now);
+
+      // Every relay of a section holds only its share: the stretch is loaded once all of them have answered.
+      if (asked.complete) {
         const claim = combineClaims(asked.values.map((run) => claimFromRun(run, floor, until, now)));
 
         if (claim) addCoverage(s, claim[0], claim[1], now);
@@ -1329,13 +1325,23 @@
         if (until === undefined) s.fetched[areaKey(s)] = { at: now * 1000 };
       }
 
-      await checkNewTombstones(s, token, now, stop.signal);
+      await publishListingView();
+
+      const asking = new Set(stored.map((r) => r.id));
+      const fresh = [...s.viewIds]
+        .filter((id) => !s.checked.has(id) && !asking.has(id))
+        .map((id) => cachedListings.get(id))
+        .filter((r): r is ListingRecord => !!r);
+
+      const second = await askSlots(LISTING_KIND, fresh, horizonSecs(now), { signal: stop.signal, onProgress: showAsking });
 
       if (activeWorkflowToken !== token) return null;
 
+      if (second.complete) for (const r of fresh) s.checked.add(r.id);
+
       await publishListingView();
 
-      return { reached: asked.reached };
+      return { reached: asked.reached || slots.reached };
     } finally {
       if (listingStop === stop) {
         listingStop = null;
@@ -1350,85 +1356,9 @@
     return outcome.reached ? {} : { lastError: NO_RELAY };
   }
 
-  /**
-   * Asks the relays of the search's section which of these listings have been deleted and applies what it hears.
-   * Returns the ids of the listings whose question every relay answered completely; the rest stays open.
-   */
-  async function fetchTombstonesFor(
-    records: ListingRecord[],
-    section: number,
-    token: symbol,
-    now: number,
-    stop: AbortSignal,
-  ): Promise<Set<string>> {
-    const answeredIds = new Set<string>();
-
-    if (!relays || records.length === 0) return answeredIds;
-
-    const blocks = tombstoneBlocks(
-      records.map((r) => ({ id: r.id, author: r.author, dTag: r.dTag })),
-      {
-        kind: LISTING_KIND,
-        deletionTag: DELETION_TAG_VALUE,
-        blockSize: LISTING_TOMBSTONE_BLOCK,
-      },
-    );
-    const since = horizonSecs(now);
-
-    const asked = await relays.ask(
-      relays.ofSection(section),
-      async (line) => {
-        const complete = blocks.map(() => false);
-        let answered = true;
-
-        for (let b = 0; b < blocks.length; b++) {
-          const run = await runRelayPages(relayPage(line, LISTING_QUERY_TIMEOUT_MS, () => (answered = false)), blocks[b].filter, {
-            since,
-            limit: LISTING_PAGE_LIMIT,
-            maxPages: Infinity,
-            shouldStop: () => destroyed || activeWorkflowToken !== token,
-          });
-
-          complete[b] = run.complete;
-
-          // A relay that fails once is not asked the remaining blocks: one timeout, not one per block.
-          if (!run.complete) break;
-        }
-
-        return { answered, value: complete };
-      },
-      { signal: stop, onProgress: showAsking },
-    );
-
-    blocks.forEach((block, b) => {
-      if (!asked.complete || !asked.values.every((complete) => complete[b])) return;
-
-      for (const key of block.keys) answeredIds.add(key.id);
-    });
-
-    return answeredIds;
-  }
-
-  /** Tombstone check for what the list shows — only the listings that came in since the last check, never the whole list again. */
-  async function checkNewTombstones(s: ListingSearchSession, token: symbol, now: number, stop: AbortSignal) {
-    const pending: ListingRecord[] = [];
-
-    for (const id of s.viewIds) {
-      if (s.checked.has(id)) continue;
-
-      const record = cachedListings.get(id);
-
-      if (record) pending.push(record);
-    }
-
-    // Only what was answered counts as checked; the rest is asked again on the next fetch.
-    for (const id of await fetchTombstonesFor(pending, s.section, token, now, stop)) s.checked.add(id);
-  }
-
   async function searchListings(
     model: string,
     content: Record<string, any>,
-    _policy: ListingModelPolicy,
     token: symbol,
     now: number,
   ) {
@@ -1473,22 +1403,18 @@
     const session: ListingSearchSession = {
       mode: interactionMode === 'online' ? 'online' : 'map',
       model,
-      categoryIds,
+      content,
       scope: 'nearby',
       cell5,
       cell4: cell5.slice(0, 4),
       viewIds: new Set(),
+      unchecked: new Set(),
       checked: new Set(),
       fetched: {},
-      section: relays!.section(),
     };
 
     listingSession = session;
     listingWorkflowToken = token;
-
-    // The cache answers first: what is already known is on screen at once.
-    rebuildListingView(session, now);
-    void publishListingView();
 
     const outcome = await fetchListingPage(session, token, now);
 
@@ -1550,9 +1476,6 @@
 
     session.scope = scope;
 
-    rebuildListingView(session, now);
-    void publishListingView();
-
     // An area looked at for the first time in this search gets its newest page.
     if (!session.fetched[areaKey(session)]) {
       const outcome = await fetchListingPage(session, token, now);
@@ -1563,6 +1486,8 @@
       return;
     }
 
+    rebuildListingView(session, now);
+    void publishListingView();
     endWorkflow();
   }
 
@@ -1610,7 +1535,7 @@
   function forgetListing(id: string) {
     cachedListings.delete(id);
     listingSession?.viewIds.delete(id);
-    removeListingFromStore(id);
+    dropRecord(id);
     scheduleListingViewPublish();
   }
 
@@ -1618,18 +1543,8 @@
    * Deletes everything expired from the database (dbSweep.ts), then drops
    * the deleted listings and missions from memory as well. The database is
    * cleaned first, so memory never shows less than the database still holds.
+   * Runs every SWEEP_INTERVAL_MS and before anything is fetched or published.
    */
-  const SWEEP_MIN_GAP_MS = SWEEP_INTERVAL_MS;
-  let lastSweepPerf = -Infinity;
-
-  /** Cleans up at most once per SWEEP_INTERVAL_MS, and only when an action has just obtained a validated time (no timer asks for one). */
-  async function runSweepThrottled() {
-    if (performance.now() - lastSweepPerf < SWEEP_MIN_GAP_MS) return;
-
-    lastSweepPerf = performance.now();
-    await runSweep();
-  }
-
   async function runSweep() {
     try {
       const now = await getNow();
@@ -1640,191 +1555,155 @@
       const removed = await sweepExpired(now);
 
       for (const id of removed.listings) forgetListing(id);
-      for (const id of removed.missions) removeMissionFromStore(id);
+      for (const id of removed.missions) dropRecord(id);
     } catch (err) {
       console.warn('[Orchestrator] Cleanup of expired records failed:', err);
     }
   }
 
-  /** A cached listing the current search asks for goes into the list (and, for a map search, onto the map); the caller's own are always on the map. */
+  /** A listing the pipeline has taken in: into the list if the current search asks for it (and, for a map search, onto the map); the caller's own are always on the map. */
   function adoptListing(record: ListingRecord) {
-    const inView = !!listingSession && matchesSession(record, listingSession);
+    const s = listingSession;
+    const inView = !!s && !s.unchecked.has(record.id) && matchesSearch(record, s);
 
-    if (inView) {
-      listingSession!.viewIds.add(record.id);
-    }
+    if (inView) s!.viewIds.add(record.id);
+    else s?.viewIds.delete(record.id);
 
-    if (record.author === ownPubkey() || (inView && listingSession!.mode === 'map')) {
-      upsertListingInStore(record);
-    }
+    if (record.author === ownPubkey() || (inView && s!.mode === 'map')) putRecord(record);
+    else noteRecord(record);
 
-    if (inView) {
-      scheduleListingViewPublish();
-    }
-  }
-
-  function upsertListingInStore(
-    record: ListingRecord,
-  ) {
-    appStore.update((s) => ({
-      ...s,
-      listings: {
-        ...s.listings,
-        [record.id]: record,
-      },
-    }));
-  }
-
-  function removeListingFromStore(
-    id: string,
-  ) {
-    appStore.update((s) => {
-      if (!(id in s.listings)) {
-        return s;
-      }
-
-      const listings = {
-        ...s.listings,
-      };
-
-      delete listings[id];
-
-      return {
-        ...s,
-        listings,
-      };
-    });
+    scheduleListingViewPublish();
   }
 
   // ═══════════════════════════════════════════════════════════════════
   // Mission mode
   // ═══════════════════════════════════════════════════════════════════
 
-  async function publishMission(payload: MissionSubmission) {
-    if (!client) {
-      setError('Not connected yet — try again in a moment.');
-      return;
-    }
+  /** The form hears what became of it, also when it is refused before anything starts. */
+  async function publishMission(payload: MissionSubmission, nonce: number) {
+    let saved = false;
 
-    if (activeWorkflowToken) {
-      rejectWhileBusy('mission');
-      return;
+    try {
+      if (!client) {
+        setError('Not connected yet — try again in a moment.');
+      } else if (activeWorkflowToken) {
+        rejectWhileBusy('mission');
+      } else {
+        const token = beginWorkflow(true);
+        await orFailed(token, async () => {
+          saved = await sendMission(payload, token);
+        });
+      }
+    } finally {
+      finishMissionSave(nonce, saved);
     }
-
-    const token = beginWorkflow(true);
-    await orFailed(token, () => sendMission(payload, token));
   }
 
-  async function sendMission(payload: MissionSubmission, token: symbol) {
-    if (!client) return;
-
-    const { dTag } = payload;
-
-    const createdAt = await stampFor(`${client.pubkey}:${dTag}`);
-
-    if (activeWorkflowToken !== token) return;
-
-    if (createdAt === null) {
-      setError(TIME_UNAVAILABLE);
-      return;
-    }
-
-    // Also for an edit: the mission may have run out or been deleted meanwhile, and then it adds one.
-    if (!(await checkPublishLimit('mission', createdAt, dTag))) return;
-
-    if (activeWorkflowToken !== token) return;
-
+  /** The event of one version of a mission. */
+  function missionInput(
+    dTag: string,
+    uid: string,
+    mission: Pick<MissionSubmission, 'title' | 'description' | 'lanes' | 'location'>,
+    createdAt: number,
+  ) {
     const tags: string[][] = [
       ['t', 'mission'],
       ['expiration', String(missionExpiration(createdAt))],
     ];
 
-    if (
-      payload.location.kind === 'point'
-    ) {
-      tags.push([
-        'g',
-        encode(
-          payload.location.latitude,
-          payload.location.longitude,
-          LIVE_G6_PRECISION,
-        ),
-      ]);
+    if (mission.location.kind === 'point') {
+      tags.push(['g', encode(mission.location.latitude, mission.location.longitude, LIVE_G6_PRECISION)]);
     }
 
     const content = JSON.stringify({
-      title: payload.title,
-      description: payload.description,
-      lanes: payload.lanes,
-      location: payload.location,
+      title: mission.title,
+      description: mission.description,
+      lanes: mission.lanes,
+      location: mission.location,
+      uid,
     });
 
-    const input = { dTag, kind: MISSION_KIND, tags, content, createdAt };
+    return { dTag, kind: MISSION_KIND, tags, content, createdAt };
+  }
 
-    if (!(await publishOwn(input, token, 'Failed to publish mission — not enough relays confirmed it.', MISSION_QUERY_TIMEOUT_MS))) return;
+  async function sendMission(payload: MissionSubmission, token: symbol): Promise<boolean> {
+    if (!client) return false;
+
+    if (!(await checkOwnSlots('mission', token))) return false;
+
+    const now = await getNow();
+
+    if (activeWorkflowToken !== token) return false;
+
+    if (now === null) {
+      setError(TIME_UNAVAILABLE);
+      return false;
+    }
+
+    // An edit keeps slot and random number. The mission may have run out or been deleted meanwhile: then it adds one.
+    const held = payload.edit ? get(appStore).missions[payload.edit.id] : undefined;
+    const previous =
+      held && held.uid === payload.edit!.uid && held.expiresAt > now && !live.isDeleting(MISSION_KIND, held.author, held.dTag)
+        ? held
+        : undefined;
+
+    const dTag = previous ? previous.dTag : takeSlot('mission', now);
+
+    if (dTag === null) return false;
+
+    const createdAt = await stampFor(MISSION_KIND, dTag);
+
+    if (activeWorkflowToken !== token) return false;
+
+    if (createdAt === null) {
+      setError(TIME_UNAVAILABLE);
+      return false;
+    }
+
+    const uid = previous?.uid ?? crypto.randomUUID();
+    const input = missionInput(dTag, uid, payload, createdAt);
+    const undo = previous
+      ? missionInput(dTag, uid, { ...previous.content, location: previous.location }, createdAt + 1)
+      : { tags: tombstoneTags(MISSION_KIND, createdAt + 1), content: '' };
+
+    const published = await publishOwn(
+      input,
+      uid,
+      undo,
+      payload.title,
+      token,
+      'Failed to publish mission — not enough relays confirmed it.',
+      MISSION_QUERY_TIMEOUT_MS,
+    );
+
+    if (!published) return false;
 
     endWorkflow();
 
     // Fly to the mission and open its details.
-    const published = get(appStore).missions[`${client.pubkey}:${dTag}`];
+    const record = get(appStore).missions[`${client.pubkey}:${dTag}`];
 
-    if (published) {
-      openRecord(published, { fly: true, temporary: false });
+    if (record) {
+      openRecord(record, { fly: true, temporary: false });
     }
-  }
 
-  function upsertMissionInStore(
-    record: MissionRecord,
-  ) {
-    appStore.update((s) => ({
-      ...s,
-      missions: {
-        ...s.missions,
-        [record.id]: record,
-      },
-    }));
-  }
-
-  function removeMissionFromStore(
-    id: string,
-  ) {
-    appStore.update((s) => {
-      if (!(id in s.missions)) {
-        return s;
-      }
-
-      const missions = {
-        ...s.missions,
-      };
-
-      delete missions[id];
-
-      return {
-        ...s,
-        missions,
-      };
-    });
+    return true;
   }
 
   /**
-   * One relay's missions, or their tombstones, since `since`, newest first,
-   * page by page: each page asks for the events up to `until` (the oldest
-   * `created_at` of the previous page), and the walk ends when a page brings
-   * no event that this relay hasn't delivered already and is shorter than
-   * the page limit. A full page of events already seen means one second
-   * holds more events than a page: that second is fetched whole before the
-   * walk moves on (see pagedQuery.ts). This assumes the relay answers at
-   * least the page limit per request; a relay capped below it can still cut
-   * a burst within one second short.
-   *
-   * A deleted mission is gone from the relay's mission list (its tombstone
-   * replaced it), but a copy in our cache stays visible until the tombstone
-   * reaches us — so the tombstones need the same page-by-page walk.
+   * One relay's missions since `since`, newest first, page by page: each page
+   * asks for the events up to `until` (the oldest `created_at` of the previous
+   * page), and the walk ends when a page brings no event that this relay hasn't
+   * delivered already and is shorter than the page limit. A full page of events
+   * already seen means one second holds more events than a page: that second is
+   * fetched whole before the walk moves on (see pagedQuery.ts). This assumes the
+   * relay answers at least the page limit per request; a relay capped below it
+   * can still cut a burst within one second short.
    */
-  function walkMissions(line: RelayLine, mark: string, since: number, stop: AbortSignal, unanswered: () => void) {
+  function walkMissions(line: RelayLine, since: number, stop: AbortSignal, unanswered: () => void) {
     return runRelayPages(
       relayPage(line, MISSION_QUERY_TIMEOUT_MS, unanswered),
-      buildFilter({ kinds: [MISSION_KIND], tags: { t: [mark] } }),
+      buildFilter({ kinds: [MISSION_KIND], tags: { t: ['mission'] } }),
       {
         since,
         limit: MISSION_SYNC_PAGE_LIMIT,
@@ -1835,10 +1714,10 @@
   }
 
   /**
-   * One sync: the first → everything of the last MISSION_TTL_DAYS; later →
-   * only what is new since the last complete one (minus a safety overlap).
-   * From all relays of one section. The time is only remembered once every
-   * one of them has answered everything.
+   * One sync, in this order: what is on the slots of the missions we hold; the
+   * missions published since the last complete sync (the first: all of the last
+   * MISSION_TTL_DAYS), minus a safety overlap; what is on the slots of those.
+   * The time is only remembered once all three were answered completely.
    */
   async function syncMissions() {
     if (!relays || destroyed || missionStop) return;
@@ -1850,24 +1729,33 @@
       const now = await getNow();
       if (now === null || stop.signal.aborted) return;
 
-      const windowStart = now - MISSION_TTL_DAYS * 86400;
+      await runSweep();
+
+      const windowStart = horizonSecs(now, MISSION_KIND);
+      const held = Object.values(get(appStore).missions);
+      const known = await askSlots(MISSION_KIND, held, windowStart, { signal: stop.signal });
+
+      if (stop.signal.aborted) return;
+
       const last = recall('missionsSyncedAt');
       const since = last === undefined ? windowStart : Math.max(windowStart, last - MISSION_SYNC_OVERLAP_SECS);
 
       const asked = await relays.ask(
-        relays.ofSection(relays.section()),
         async (line) => {
           let answered = true;
-          const unanswered = () => (answered = false);
-          const complete =
-            (await walkMissions(line, 'mission', since, stop.signal, unanswered)).complete &&
-            (await walkMissions(line, DELETION_TAG_VALUE, since, stop.signal, unanswered)).complete;
-          return { answered, value: complete };
+          const run = await walkMissions(line, since, stop.signal, () => (answered = false));
+          return { answered: answered && run.complete, value: null };
         },
-        { signal: stop.signal },
+        { signal: stop.signal, timeoutMs: MISSION_QUERY_TIMEOUT_MS },
       );
 
-      if (!stop.signal.aborted && asked.complete && asked.values.every(Boolean)) remember('missionsSyncedAt', now);
+      if (stop.signal.aborted) return;
+
+      const before = new Set(held.map((m) => m.id));
+      const fresh = Object.values(get(appStore).missions).filter((m) => !before.has(m.id));
+      const checked = await askSlots(MISSION_KIND, fresh, windowStart, { signal: stop.signal });
+
+      if (!stop.signal.aborted && known.complete && asked.complete && checked.complete) remember('missionsSyncedAt', now);
     } catch (err) {
       console.warn('[Orchestrator] Mission sync failed:', err);
     } finally {
@@ -1894,7 +1782,7 @@
     missionStop = null;
   }
 
-  /** The caller's own listings and missions, and what was deleted of them: whatever this device missed. Once per start; again after a failure. */
+  /** What is on the caller's own slots: whatever this device missed. Once per start; again after a failure. */
   async function fetchOwnEntries(failures = 0) {
     const now = await getNow();
     if (destroyed || !client) return;
@@ -1902,7 +1790,18 @@
     let complete = false;
 
     try {
-      complete = now !== null && (await fetchAuthorEvents(client.pubkey, now));
+      if (now !== null) {
+        const results = await Promise.all(
+          (['listing', 'mission'] as const).map((cls) =>
+            askSlots(
+              kindOf(cls),
+              slotIds(cls).map((dTag) => ({ author: ownPubkey(), dTag })),
+              horizonSecs(now, kindOf(cls)),
+            ),
+          ),
+        );
+        complete = results.every((r) => r.complete);
+      }
     } catch (err) {
       console.warn('[Orchestrator] The own entries could not be fetched:', err);
     }
@@ -2025,6 +1924,7 @@
 
         // Expired records are removed from the database before anything is read from it.
         await runSweep();
+        sweepTimer = setInterval(() => void runSweep(), SWEEP_INTERVAL_MS);
 
         const cached =
           await loadAllListings();
@@ -2051,51 +1951,28 @@
 
         // Only the caller's own listings are on the map after a start; anyone
         // else's appear through a search.
-        const own: Record<string, ListingRecord> = {};
-
         for (const record of cachedListings.values()) {
-          if (record.author === client.pubkey) own[record.id] = record;
-        }
-
-        if (Object.keys(own).length > 0) {
-          appStore.update((s) => ({
-            ...s,
-            listings: { ...s.listings, ...own },
-          }));
+          if (record.author === client.pubkey) putRecord(record);
         }
 
         const cachedMissions =
           await loadAllMissions();
 
-        if (cachedMissions.length > 0) {
-          const hydratedMissions:
-            Record<string, MissionRecord> = {};
-
-          for (const mission of cachedMissions) {
-            // `createdAt` and `expiresAt` are required: a cached mission
-            // without them (or already expired) is dropped from cache and store.
-            if (
-              typeof mission.createdAt !== 'number' ||
-              typeof mission.expiresAt !== 'number' ||
-              mission.expiresAt <= now
-            ) {
-              deleteMissionPersisted(
-                mission.id,
-              ).catch(() => {});
-              continue;
-            }
-
-            hydratedMissions[mission.id] =
-              mission;
+        for (const mission of cachedMissions) {
+          // `createdAt` and `expiresAt` are required: a cached mission
+          // without them (or already expired) is dropped from cache and store.
+          if (
+            typeof mission.createdAt !== 'number' ||
+            typeof mission.expiresAt !== 'number' ||
+            mission.expiresAt <= now
+          ) {
+            deleteMissionPersisted(
+              mission.id,
+            ).catch(() => {});
+            continue;
           }
 
-          appStore.update((s) => ({
-            ...s,
-            missions: {
-              ...s.missions,
-              ...hydratedMissions,
-            },
-          }));
+          putRecord(mission);
         }
 
         // A deep link is resolved only now (see the statement below startTimeDependent).
@@ -2118,14 +1995,14 @@
     return timeDependentStarting;
   }
 
-  // Every link in `$appStore.deepLink` (the one of the URL, one handed over by a second window, or a pasted one) is fetched once,
+  // Every link in `$appStore.deepLink` (the one of the URL, one handed over by a second window, or a pasted one) is opened once,
   // and only after the Nostr client exists and the local records are loaded: what it fetches is then judged against
   // what we already hold.
   let recordsLoaded = false;
   let fetchedLink: DeepLink | null = null;
   $: if (recordsLoaded && $appStore.deepLink && $appStore.deepLink !== fetchedLink) {
     fetchedLink = $appStore.deepLink;
-    void fetchEntityByDeepLink(fetchedLink);
+    void openLink(fetchedLink);
   }
 
   // A link that came in (the address, a second window, a pasted text) opens once it is known whether a ride runs.
@@ -2141,6 +2018,7 @@
     pauseMissionBackground();
     listingStop?.abort();
     clearTimeout(ownFetchTimer);
+    clearInterval(sweepTimer);
     relays?.stop();
 
     client?.disconnect();

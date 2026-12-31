@@ -125,7 +125,7 @@ if (before) {
 }
 
 const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
-const { appStore, requestSubmit, requestDelete, requestMission } = await import('../../src/orchestrator/appStore');
+const { appStore, requestSubmit, requestDelete, requestMission, receivePastedLink } = await import('../../src/orchestrator/appStore');
 const { setLiveTimings } = await import('../../src/live/liveTimings');
 const { devicePosition } = await import('../../src/cesium/location');
 const { loadDeviceMemos, remember } = await import('../../src/orchestrator/deviceStore');
@@ -150,7 +150,7 @@ appStore.subscribe((s: any) => {
 
 let last = '';
 appStore.subscribe((s: any) => {
-  const view = JSON.stringify({ live: s.live, liveStart: s.liveStart, submitting: s.submitting, inFlight: s.inFlight, lastError: s.lastError, missions: Object.keys(s.missions ?? {}).length, missionIds: Object.keys(s.missions ?? {}), listingIds: Object.keys(s.listings ?? {}) });
+  const view = JSON.stringify({ live: s.live, liveStart: s.liveStart, submitting: s.submitting, inFlight: s.inFlight, lastError: s.lastError, missions: Object.keys(s.missions ?? {}).length, missionIds: Object.keys(s.missions ?? {}), listingIds: Object.keys(s.listings ?? {}), deleting: s.deleting, rows: s.listingView?.rows.map((r: any) => r.id) ?? null, opened: s.openRequest?.record.id ?? null, openNonce: s.openRequest?.nonce ?? 0, links: Object.values(s.missions ?? {}).map((m: any) => `/mission/${m.author}/${m.dTag}/${m.uid}`) });
   if (view !== last) {
     last = view;
     log({ state: JSON.parse(view) });
@@ -182,6 +182,8 @@ rl.on('line', async (line) => {
   }
   if (cmd.cmd === 'missionSubmit') requestMission(cmd.value);
   if (cmd.cmd === 'delete') requestDelete(cmd.id, cmd.kind);
+  // A link as About takes it.
+  if (cmd.cmd === 'link') receivePastedLink(cmd.path);
   if (cmd.cmd === 'position') {
     devicePos = cmd.value;
     notifyWatchers();

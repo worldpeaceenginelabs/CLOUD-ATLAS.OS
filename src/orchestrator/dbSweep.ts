@@ -22,7 +22,7 @@ import {
 } from './appDb';
 
 /** How often the caller should run the sweep. */
-export const SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+export const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 
 export interface SweepResult {
   /** Ids (`${author}:${dTag}`) of the listing records that were deleted. */

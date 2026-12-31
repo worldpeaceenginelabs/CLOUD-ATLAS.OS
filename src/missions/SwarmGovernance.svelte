@@ -8,9 +8,11 @@
   // (see cesium/EntityDetails.svelte's Mission Edit section). This
   // component renders its own chrome (`.modal-panel`, own ModalHeader) and
   // talks to the Store only: the mission goes out with requestMission, the
-  // window closes itself (closeMenuWindow), and while anything is filled in
-  // it says so (setMenuWindowDirty), so that another window does not
-  // replace it without asking.
+  // form stays open and locked until the Store says what became of it
+  // (`missionSave`), and closes itself once it is published
+  // (closeMenuWindow). While anything is filled in it says so
+  // (setMenuWindowDirty), so that another window does not replace it without
+  // asking.
   //
   // Still primarily UI: it renders the form and delegates the actual
   // Point/Area picking *session* entirely to hexmenu/Location.svelte, asked
@@ -36,9 +38,7 @@
     type MissionLocation,
   } from '../orchestrator/appStore';
   import { isSet } from '../orchestrator/deviceStore';
-
-  /** One for this form, so that a second try replaces the first and does not add a mission. */
-  const dTag = `mission-${crypto.randomUUID()}`;
+  import { missingMissionFields } from '../orchestrator/SharedValidationRules';
 
   let title = '';
   let description = '';
@@ -56,11 +56,13 @@
     title.trim() !== '' || description.trim() !== '' || Object.values(links).some((link) => link.trim() !== '') || pickedLocation !== null,
   );
 
-  $: formValid =
-    title.trim().length > 0 &&
-    description.trim().length > 0 &&
-    links.brainstorming.trim().length > 0 &&
-    pickedLocation !== null;
+  $: formValid = missingMissionFields({ title, description, lanes: links, location: pickedLocation }).length === 0;
+
+  /** The number of the submit this form is waiting for. */
+  let sent: number | null = null;
+  $: save = sent !== null && $appStore.missionSave?.nonce === sent ? $appStore.missionSave.status : null;
+  $: saving = save === 'saving';
+  $: if (save === 'saved') closeMenuWindow();
 
   // Not part of the picking session (that's entirely Location.svelte's
   // job now) — this only wipes a *confirmed* marker/rectangle left on
@@ -74,10 +76,9 @@
   }
 
   function handleSubmit() {
-    if (!formValid || !pickedLocation) return;
+    if (!formValid || !pickedLocation || saving) return;
 
-    requestMission({
-      dTag,
+    sent = requestMission({
       title: title.trim(),
       description: description.trim(),
       location: pickedLocation,
@@ -88,8 +89,6 @@
         crowdfunding: links.crowdfunding.trim(),
       },
     });
-    // Closed at once; the Orchestrator publishes, and onDestroy below wipes the marker.
-    closeMenuWindow();
   }
 
   // ─── Location picking (Point or Area — never Route, per the mission spec) ──
@@ -165,8 +164,9 @@
     bind:links
     location={pickedLocation}
     pickerOpen={locationPickerOpen}
-    submitLabel="Submit"
+    submitLabel={saving ? 'Saving…' : 'Submit'}
     submitDisabled={!formValid}
+    locked={saving}
     on:submit={handleSubmit}
     on:pick={(e) => openPicker(e.detail)}
     on:change={changeLocation}

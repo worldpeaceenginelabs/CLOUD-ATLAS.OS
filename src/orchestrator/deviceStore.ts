@@ -31,6 +31,8 @@ export interface DeviceMemos {
   mission1: { stars: number; lastShareAt: number };
   /** Start of the last mission sync that every asked relay answered (unix seconds). */
   missionsSyncedAt: number;
+  /** The relays that confirmed an own listing or mission (by its record id): a deletion goes to them as well. */
+  [confirmed: `confirmed.${string}`]: { uid: string; urls: string[] };
   /** Plate and color the driver gave for one vehicle. */
   [vehicleDetails: `vehicleDetails.${string}`]: VehicleDetails;
 }
@@ -81,6 +83,18 @@ export function readVehicleDetails(vehicleId: string): VehicleDetails | null {
 
 export function saveVehicleDetails(vehicleId: string, details: VehicleDetails): void {
   remember(`vehicleDetails.${vehicleId}`, details);
+}
+
+/** The relays known to hold this entry. */
+export function confirmedRelays(id: string, uid: string): string[] {
+  const kept = recall(`confirmed.${id}`);
+  return kept?.uid === uid ? kept.urls : [];
+}
+
+/** A relay confirmed this entry. Another one on the same slot takes over the memo. */
+export function noteConfirmedRelay(id: string, uid: string, url: string): void {
+  const urls = confirmedRelays(id, uid);
+  if (!urls.includes(url)) remember(`confirmed.${id}`, { uid, urls: [...urls, url] });
 }
 
 /** A tour is over: if it was seen to the end (the first-run tour: "Let's go" or "Skip"), the device remembers that. */

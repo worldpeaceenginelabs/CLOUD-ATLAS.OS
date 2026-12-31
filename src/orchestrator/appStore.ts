@@ -84,11 +84,12 @@ export interface LiveStart {
   busy: boolean;
 }
 
-/** Parsed web deep link: `/<domain>/<author-pubkey-hex>/<dTag>`. `domain` is a Cloud Atlas domain id, or `mission` for a Mission. Addresses the replaceable resource (author + d-tag), not one event version. */
+/** Parsed web deep link: `/<domain>/<author-pubkey-hex>/<dTag>/<uid>`. `domain` is a Cloud Atlas domain id, or `mission` for a Mission. Author and d-tag name the slot, `uid` the entry: another one on the same slot is not what the link means. */
 export interface DeepLink {
   domain: string;
   author: string;
   dTag: string;
+  uid: string;
 }
 
 /** A single LISTING record, as far as the rest of the app needs to see it. */
@@ -99,7 +100,10 @@ export interface ListingRecord {
   /** The actual Nostr event id of the current version of this listing — used to detect that a newer version arrived (edit conflict detection), never for application-level identity/dedup or links (that's `id`/`dTag`, which stays stable across republishes; `eventId` changes on every update). */
   eventId: string;
   author: string;
+  /** The slot: one of the fixed `d` tags (SharedValidationRules.slotIds). */
   dTag: string;
+  /** The random number of the entry. A new entry on the same slot has another one. */
+  uid: string;
   domain: string;
   model: string;
   /** Unix seconds. The event's `created_at` — seeds the stale-event guard from the local cache after a reload. */
@@ -136,7 +140,10 @@ export interface MissionRecord {
   /** The actual Nostr event id of the current version — same convention as ListingRecord.eventId. */
   eventId: string;
   author: string;
+  /** The slot, as ListingRecord.dTag. */
   dTag: string;
+  /** The random number of the mission: an edit keeps it. */
+  uid: string;
   location: MissionLocation;
   /** Unix seconds. The event's `created_at` — seeds the stale-event guard from the local cache after a reload. */
   createdAt: number;
@@ -158,6 +165,8 @@ export type ListingViewRow =
       title: string;
       /** Display name(s) of the listing's category/categories. */
       category: string;
+      /** "Departure …" or "Date & Time …"; null for a listing without a date. */
+      dated: string | null;
       /** Unix seconds. */
       expiresAt: number;
       interactionMode: InteractionMode;
@@ -205,8 +214,8 @@ export interface HexMenuPayload {
 
 /** A newly created or edited Mission, as the form hands it over. */
 export interface MissionSubmission {
-  /** Chosen by the form: the same for every try it makes, so a second try replaces the first. */
-  dTag: string;
+  /** Set when an existing mission is edited: which one. */
+  edit?: { id: string; uid: string };
   title: string;
   description: string;
   location: MissionLocation;
@@ -221,7 +230,7 @@ export type OrchestratorRequest =
   | { type: 'submit'; payload: HexMenuPayload; action: 'offer' | 'search' }
   /** Owner-initiated deletion; `kind` picks which of the two (otherwise identical) tombstone flows applies. */
   | { type: 'delete'; id: string; kind: 'listing' | 'mission' }
-  | { type: 'mission'; mission: MissionSubmission }
+  | { type: 'mission'; mission: MissionSubmission; nonce: number }
   /** A key pasted into the profile panel. */
   | { type: 'importKey'; input: string }
   /** A button of the LIVE card; `pillId` only with the quick replies. */
@@ -255,6 +264,7 @@ export interface MarketingRequest {
   domain?: string;
   author?: string;
   dTag?: string;
+  uid?: string;
   text?: string;
   url?: string;
   tag?: string;
@@ -351,10 +361,14 @@ export interface AppState {
   relaysLost: boolean;
   /** The running workflow publishes: it cannot be aborted. */
   publishing: boolean;
-  /** A search has not reached a relay yet. */
-  connecting: boolean;
   /** The relays a listing search is waiting for: how many of them are through. Null while it waits for none. */
   asking: { done: number; total: number } | null;
+  /** What the running workflow says it is doing, in the status pill; null: just that it is synchronizing. */
+  busyText: string | null;
+  /** Ids of the own listings and missions whose deletion not every section has confirmed yet. */
+  deleting: string[];
+  /** The mission that was last handed over for publishing: what became of it. */
+  missionSave: { nonce: number; status: 'saving' | 'saved' | 'failed' } | null;
 
   // ── Relays, shown in the profile ──
   /** All relays that are used or have errors (relays.ts). */
@@ -443,8 +457,10 @@ const initialState: AppState = {
   connectedRelays: 0,
   relaysLost: false,
   publishing: false,
-  connecting: false,
   asking: null,
+  busyText: null,
+  deleting: [],
+  missionSave: null,
   relays: [],
   relayAdd: null,
   requests: [],
@@ -505,9 +521,13 @@ export function requestDelete(id: string, kind: 'listing' | 'mission') {
   ask({ type: 'delete', id, kind });
 }
 
-/** A newly created or edited mission. */
-export function requestMission(mission: MissionSubmission) {
-  ask({ type: 'mission', mission });
+let missionNonce = 0;
+
+/** A newly created or edited mission. Returns the number under which `missionSave` says what became of it. */
+export function requestMission(mission: MissionSubmission): number {
+  const nonce = ++missionNonce;
+  ask({ type: 'mission', mission, nonce }, { missionSave: { nonce, status: 'saving' } });
+  return nonce;
 }
 
 /** A key pasted into the profile panel. */
@@ -571,12 +591,77 @@ export function setPublishing(publishing: boolean) {
   appStore.update((s) => (s.publishing === publishing ? s : { ...s, publishing }));
 }
 
-export function setConnecting(connecting: boolean) {
-  appStore.update((s) => (s.connecting === connecting ? s : { ...s, connecting }));
-}
-
 export function setAsking(asking: AppState['asking']) {
   appStore.update((s) => (s.asking === asking ? s : { ...s, asking }));
+}
+
+export function setBusyText(busyText: string | null) {
+  appStore.update((s) => (s.busyText === busyText ? s : { ...s, busyText }));
+}
+
+export function setDeleting(ids: string[]) {
+  appStore.update((s) => (s.deleting.join() === ids.join() ? s : { ...s, deleting: ids }));
+}
+
+export function finishMissionSave(nonce: number, saved: boolean) {
+  appStore.update((s) => (s.missionSave?.nonce === nonce ? { ...s, missionSave: { nonce, status: saved ? 'saved' : 'failed' } } : s));
+}
+
+/** A message in the status pill that does not end a running workflow. */
+export function showError(message: string) {
+  appStore.update((s) => ({ ...s, lastError: message }));
+}
+
+// ─── Listings and missions: the one place where the drawn ones change ───
+
+/**
+ * A listing or mission as it is now. Another random number on its slot is another entry: what showed the old one
+ * closes. The same entry in a newer version replaces the one shown on its own.
+ */
+function seen(s: AppState, record: ListingRecord | MissionRecord): AppState {
+  const temporary = s.temporaryRecord?.id === record.id ? s.temporaryRecord : null;
+  const held = s.listings[record.id] ?? s.missions[record.id] ?? temporary;
+  if (!held) return s;
+  if (held.uid !== record.uid) return without(s, record.id);
+  return temporary ? { ...s, temporaryRecord: record } : s;
+}
+
+function without(s: AppState, id: string): AppState {
+  const { [id]: _listing, ...listings } = s.listings;
+  const { [id]: _mission, ...missions } = s.missions;
+
+  return {
+    ...s,
+    listings: id in s.listings ? listings : s.listings,
+    missions: id in s.missions ? missions : s.missions,
+    selectedId: s.selectedId === id ? null : s.selectedId,
+    temporaryRecord: s.temporaryRecord?.id === id ? null : s.temporaryRecord,
+  };
+}
+
+/** A record that is not drawn still has to replace what is on screen. */
+export function noteRecord(record: ListingRecord | MissionRecord) {
+  appStore.update((s) => seen(s, record));
+}
+
+/** A listing or mission enters the drawn set, or a newer version of it. */
+export function putRecord(record: ListingRecord | MissionRecord) {
+  appStore.update((s) => {
+    const next = seen(s, record);
+    return record.kind === 'listing'
+      ? { ...next, listings: { ...next.listings, [record.id]: record } }
+      : { ...next, missions: { ...next.missions, [record.id]: record } };
+  });
+}
+
+/** A listing or mission is gone: from the list, the map and the open details. */
+export function dropRecord(id: string) {
+  appStore.update((s) => without(s, id));
+}
+
+/** The drawn listings as a whole: the own ones and the results of the map search. */
+export function setListings(listings: Record<string, ListingRecord>) {
+  appStore.update((s) => ({ ...s, listings }));
 }
 
 // ─── Relays ──────────────────────────────────────────────────────

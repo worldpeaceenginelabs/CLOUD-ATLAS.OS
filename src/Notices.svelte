@@ -19,7 +19,7 @@
   /** The LiveView is on screen: everything about a LIVE ride is said there, and the pill is not shown. */
   $: liveScreen = !!($appStore.live || $appStore.liveStart);
 
-  $: statusVisible = !liveScreen && ($appStore.connecting || $appStore.inFlight || !!$appStore.lastError);
+  $: statusVisible = !liveScreen && ($appStore.inFlight || !!$appStore.lastError);
 </script>
 
 {#if $appStore.tooltip}
@@ -32,13 +32,8 @@
 
 {#if statusVisible}
   <div class="orchestrator-status">
-    <!-- Relays are connected when they are needed: only a search that reaches none says so. -->
-    {#if $appStore.connecting}
-      <span class="row warn">Connecting…</span>
-    {/if}
-
     {#if $appStore.inFlight}
-      <span class="row busy">Synchronizing…</span>
+      <span class="row busy">{$appStore.busyText ?? 'Synchronizing…'}</span>
 
       {#if !$appStore.publishing}
         <button class="abort" on:click={requestAbort}>Abort</button>
@@ -179,10 +174,6 @@
 
   .row {
     white-space: nowrap;
-  }
-
-  .row.warn {
-    color: #ffcc66;
   }
 
   .row.busy {

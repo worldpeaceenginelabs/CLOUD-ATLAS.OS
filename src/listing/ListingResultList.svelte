@@ -87,7 +87,7 @@
       {#if row.type === 'listing'}
         <button type="button" class="row" on:click={() => requestOpenFromList(row.id)}>
           <span class="title">{row.title}</span>
-          <span class="meta">{row.category} · expires {formatExpiry(row.expiresAt, now)}</span>
+          <span class="meta">{row.category}{row.dated ? ` · ${row.dated}` : ''} · expires {formatExpiry(row.expiresAt, now)}</span>
           <span class="badge">{INTERACTION_MODE_LABELS[row.interactionMode]}</span>
         </button>
       {:else}

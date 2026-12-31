@@ -4,11 +4,12 @@
   import Details from './hexmenu/Details.svelte';
   import HexGrid from './hexmenu/HexGrid.svelte';
   import {
-    DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, detailsFor, locationFor, isDetailsComplete, isLocationComplete, isLocationRequired,
+    DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, detailsFor, locationFor, isLocationRequired,
     MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS, HEXES, lockOf,
     type LocationValue,
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
+  import { missingFields } from './orchestrator/SharedValidationRules';
   import { canOpenLocation } from './hexmenu/Location';
   import { LIVE_PICKUP } from './live/liveRoutePick';
   import { recall, remember, readVehicleDetails, saveVehicleDetails } from './orchestrator/deviceStore';
@@ -325,19 +326,26 @@
     // Recognition marks never go into the public content: they stay on this device and reach the matched rider only.
     delete values.plate;
     delete values.color;
+    // A search names a day, an offer a date and time with its zone: only the one of this form travels.
+    if (detailsSchema?.date?.dayOnly) {
+      delete values.date;
+      delete values.timeZone;
+    } else {
+      delete values.day;
+    }
 
     return {
       tags: [
         ['domain', selDomain],
         ['model', selModel],
         ['action', selAction],
-        ...selAnypay.map(id => ['anypay', id]),
       ],
       content: JSON.stringify({
         // A model without the in-person/online/both selector is in person by
         // definition — but every listing states it explicitly.
         ...(inPersonOnlyModel ? { interactionMode: 'in_person' } : {}),
         ...values,
+        anypay: selAnypay,
         location: selLocation,
       }),
     };
@@ -720,20 +728,19 @@
     }
   }
 
-  // Every field group in the schema is optional and independent —
-  // isDetailsComplete() only checks the groups the current schema
-  // actually declares, so a shortcut mode's smaller field set (no
-  // title, no contact) is just as "complete" as a full listing form
-  // once its own fields are filled in. Same idea for isLocationComplete
-  // — both live in domains.ts (see detailsFor()'s comment) so HexMenu
-  // never needs to know the field vocabulary itself.
-  $: detailsDone = isDetailsComplete(detailsSchema, detailsValues);
+  // Which required fields are still empty: the same check the receiver of a
+  // listing makes (SharedValidationRules.missingFields). The three form hexes
+  // turn green by it.
+  $: missing = effectiveModel
+    ? missingFields(effectiveModel, selAction, detailsValues, selLocation, selAnypay)
+    : [];
+  $: detailsDone = missing.every((field) => field === 'location' || field === 'anypay');
   // An online-only choice needs no location at all: the step disappears and
   // counts as done; any location chosen before is dropped, including its
   // marker on the globe (the block below only reacts to a step turning
   // incomplete, which this switch is not).
   $: locationRequired = isLocationRequired(detailsSchema, detailsValues);
-  $: locationDone = !locationRequired || ((!positionNeeded || positionOk) && isLocationComplete(locationSchema, selLocation));
+  $: locationDone = !locationRequired || ((!positionNeeded || positionOk) && !missing.includes('location'));
   let previousLocationDone = false;
 
   $: if (!locationRequired && selLocation) {
@@ -777,7 +784,7 @@
   /** Whether that ride was completed ("Done" by either side). */
   $: rideDone = $appStore.live?.endReason === 'self_done' || $appStore.live?.endReason === 'partner_done';
 
-  $: anypayDone = !showAnypayHex || selAnypay.length > 0;
+  $: anypayDone = !missing.includes('anypay');
 
   $: submitReady = locationDone && detailsDone && anypayDone;
 

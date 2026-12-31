@@ -26,12 +26,12 @@
   // they follow the GPS. A click on the rings is not a record: it opens the
   // profile panel (openProfile).
   //
-  // `$appStore.deepLink` reuses this exact same "look the record up in the
-  // Store and select it" mechanism rather than a second, parallel selection
-  // path, across listings *and* missions alike. A request to show a record
-  // (`$appStore.openRequest`: a list row, a profile row, something just
-  // published) is acted on once: select it, or show it with a marker of its
-  // own, and fly to it.
+  // A request to show a record (`$appStore.openRequest`: a list row, a profile
+  // row, a link, something just published) is acted on once: select it, or
+  // show it with a marker of its own, and fly to it.
+  //
+  // While the details of a listing with a route are open, its destination and
+  // a dashed line to it are drawn, and the camera shows the whole route.
   //
   // Mount once, alongside <Cesium /> (after it, so the viewer exists by
   // the time this tries to place entities — though placement/picking both
@@ -43,11 +43,12 @@
 
   import * as Cesium from 'cesium';
   import { onMount, onDestroy } from 'svelte';
-  import { camera, entity, pick, location, locationRings } from './api';
-  import type { EntityOptions, LocationRings } from './api';
+  import { camera, entity, pick, location, locationRings, route } from './api';
+  import type { EntityOptions, LocationRings, RoutePreview } from './api';
+  import { routeOf } from '../orchestrator/SharedValidationRules';
   import {
-    appStore, selectRecord, selectKnownRecord, showTemporary, clearTemporary, openProfile,
-    type AppState, type ListingRecord, type MissionRecord, type DeepLink,
+    appStore, selectedRecord, selectRecord, selectKnownRecord, showTemporary, clearTemporary, openProfile,
+    type AppState, type ListingRecord, type MissionRecord,
   } from '../orchestrator/appStore';
   import { waitForGlobeLoaded } from './viewer';
 
@@ -66,35 +67,43 @@
   // The marker of a temporary record follows the Store: drawn when one is shown, removed when it goes.
   $: if (globeReady) syncTemporaryMarker($appStore.temporaryRecord);
 
-  // Deep-link resolution: keeps checking every time the Store changes
-  // (a fresh discovery result, a fetch Orchestrator triggered for this
-  // exact resource through `$appStore.deepLink`, ...) until the target
-  // record shows up, then stops — `resolvedLink` also stops it from
-  // reopening itself if the person closes the panel afterward.
-  let resolvedLink: DeepLink | null = null;
+  let globeReady = false;
 
-  $: if ($appStore.deepLink && $appStore.deepLink !== resolvedLink) {
-    const state = appStore.get();
+  // The route of the listing the details show, for as long as they are open.
+  let routeShown: { key: string; preview: RoutePreview } | null = null;
+  $: if (globeReady) syncRoute($selectedRecord);
 
-    const link = $appStore.deepLink;
-    const id = `${link.author}:${link.dTag}`;
+  function removeRoute() {
+    try {
+      routeShown?.preview.remove();
+    } catch {
+      // Cesium viewer already gone.
+    }
 
-    // The domain segment must agree with the record: `mission` only
-    // matches a mission, any other domain only a listing of that domain.
-    const match =
-      link.domain === 'mission'
-        ? state.missions[id]
-        : state.listings[id]?.domain === link.domain
-          ? state.listings[id]
-          : undefined;
+    routeShown = null;
+  }
 
-    if (match) {
-      selectRecord(match.id);
-      resolvedLink = link;
+  /** The start has its pin already: only the destination and the line are added. */
+  function syncRoute(record: EntityRecord | null) {
+    const ends = record?.kind === 'listing' ? routeOf(record.content.location) : null;
+    const key = record && ends ? `${record.id}:${record.uid}` : null;
+
+    if ((routeShown?.key ?? null) === key) return;
+
+    removeRoute();
+    if (!ends || key === null) return;
+
+    try {
+      routeShown = { key, preview: route.preview(ends.from, ends.to, { startPoint: false }) };
+      flyRoute(ends);
+    } catch {
+      // Cesium viewer not mounted yet.
     }
   }
 
-  let globeReady = false;
+  function flyRoute(ends: NonNullable<ReturnType<typeof routeOf>>) {
+    Promise.resolve(route.flyTo(ends.from, ends.to, { duration: 1.5 })).catch(() => {});
+  }
 
   function removeTemporaryMarker() {
     if (temporaryMarker.id) {
@@ -129,13 +138,20 @@
     }
   }
 
-  /** Brings the camera to a record: an area mission to its bounds, everything else to its point. A record without a place stays where the camera is. */
+  /** Brings the camera to a record: an area mission to its bounds, a route to the whole of it, everything else to its point. A record without a place stays where the camera is. */
   function flyToRecord(record: ListingRecord | MissionRecord) {
     try {
       if (record.kind === 'mission' && record.location.kind === 'area') {
         const { west, south, east, north } = record.location;
 
         Promise.resolve(camera.flyToRectangle({ west, south, east, north })).catch(() => {});
+        return;
+      }
+
+      const ends = record.kind === 'listing' ? routeOf(record.content.location) : null;
+
+      if (ends) {
+        flyRoute(ends);
         return;
       }
 
@@ -348,6 +364,7 @@
     activeMarkers.clear();
 
     removeTemporaryMarker();
+    removeRoute();
     releasePosition?.();
     // The viewer may be gone already, and the rings with it.
     try {

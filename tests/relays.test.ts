@@ -1,12 +1,12 @@
 // The relay list and its use (relayList.ts, relays.ts). The 243 relays of update/relays.json all lead to one test
 // relay (the path is the address); single ones are made to reject or to be unreachable.
 import 'fake-indexeddb/auto';
-import { test, before, after, beforeEach } from 'node:test';
+import { test, before, after, beforeEach, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import startList from '../update/relays.json';
 import { startRelay } from './live/relay.mjs';
-import { NostrClient, generateKeypair } from '../src/nostr';
+import { NostrClient, generateKeypair, type RelayLine } from '../src/nostr';
 import { createRelays, type RelayEntry } from '../src/orchestrator/relays';
 import {
   HALVES, RELAY_PAUSE_SECS, SECTIONS, isRemoved, mainDomainOf, relayUrlOf, struck, type Relay,
@@ -46,6 +46,7 @@ after(() => relay.close());
 beforeEach(async () => {
   dead = () => false;
   relay.faults.handle = () => 'ok';
+  relay.faults.request = () => false;
   // What the test before still has to write is written first.
   await new Promise((r) => setTimeout(r, 300));
   await (await getDb()).clear(STORE_RELAYS);
@@ -140,18 +141,91 @@ test('without any relay reachable it gives up when every place has failed once, 
   a.done();
 });
 
-test('a question goes to all relays of a section; one that is missing leaves it incomplete and gets a strike', async () => {
+/** The question every test here puts: one request, answered by EOSE. */
+const question = async (line: RelayLine) => ({ answered: (await line.request({ kinds: [1] })).complete, value: line.url });
+
+const realTimeout = globalThis.setTimeout;
+
+/** Lets the app's time pass: every timer runs on the test's clock, the sockets on the real one. */
+async function pass(t: TestContext, ms: number) {
+  for (let done = 0; done < ms; done += 1000) {
+    t.mock.timers.tick(1000);
+    await new Promise((r) => realTimeout(r, 40));
+  }
+}
+
+test('a question is done once all relays of one section have answered', async () => {
   const a = await app();
-  const urls = a.relays.ofSection(2);
-  assert.deepEqual([...urls].sort(), list.filter(([, s]) => s === 2).map(([u]) => u).sort());
-  dead = (url) => url === urls[0];
-  const asked = await a.relays.ask(urls, async (line) => ({ answered: (await line.request({ kinds: [1] })).complete, value: line.url }));
-  assert.equal(asked.complete, false);
+  const asked = await a.relays.ask(question);
+  assert.equal(asked.complete, true);
   assert.equal(asked.reached, true);
-  assert.equal(asked.values.length, urls.length - 1);
-  assert.deepEqual(await a.struckOnes(), [urls[0]]);
-  assert.ok(!a.relays.ofSection(2).includes(urls[0]), 'paused');
+  assert.equal(new Set(asked.values.map((u) => place.get(u)!.section)).size, 1, 'one section only');
+  assert.equal(asked.values.length, a.relays.ofSection(place.get(asked.values[0])!.section).length);
   a.done();
+});
+
+test('one relay of the section missing: after the time limit the next section is asked too, and the complete one ends it', async () => {
+  const a = await app();
+  let victim = '';
+  dead = (url) => (victim ||= url) === url;
+  const totals: number[] = [];
+  const asked = await a.relays.ask(question, { timeoutMs: 300, onProgress: (_done, total) => totals.push(total) });
+  assert.equal(asked.complete, true);
+  assert.ok(asked.values.every((u) => u !== victim));
+  assert.equal(new Set(asked.values.map((u) => place.get(u)!.section)).size, 2);
+  assert.ok(Math.max(...totals) > Math.min(...totals), 'the second section was added');
+  assert.deepEqual(await a.struckOnes(), [], 'not judged yet');
+  a.done();
+});
+
+test('a relay that says no counts as an error at once', async () => {
+  const a = await app();
+  let victim = '';
+  // The test relay closes a request with more than three tag filters; only the victim gets one.
+  const asked = await a.relays.ask(async (line) => {
+    victim ||= line.url;
+    const filter = line.url === victim ? { '#a': ['1'], '#b': ['1'], '#c': ['1'], '#d': ['1'] } : { kinds: [1] };
+    return { answered: (await line.request(filter)).complete, value: line.url };
+  }, { timeoutMs: 300 });
+  assert.equal(asked.complete, true);
+  assert.deepEqual(await a.struckOnes(), [victim]);
+  a.done();
+});
+
+test('without a connection only the first section is tried, for one minute, and no relay counts an error', async (t) => {
+  const a = await app();
+  dead = () => true;
+  const tried = new Set<string>();
+  a.client.onLink = (url) => void tried.add(url);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let over: Awaited<ReturnType<typeof a.relays.ask<string>>> | undefined;
+  void a.relays.ask(question).then((asked) => (over = asked));
+  await pass(t, 55_000);
+  assert.equal(new Set([...tried].map((u) => place.get(u)!.section)).size, 1);
+  await pass(t, 6000);
+  assert.deepEqual(over, { values: [], complete: false, reached: false });
+  // The silent relays are compared with others after this: none answers either, so none counts an error.
+  await pass(t, 60_000);
+  assert.equal(a.relays.usable().length, list.length);
+  a.done();
+  t.mock.timers.reset();
+});
+
+test('a silent relay counts as an error only after a minute, and because others answer then', async (t) => {
+  const a = await app();
+  let victim = '';
+  // A connection that opens and then says nothing to a request.
+  relay.faults.request = (url: string) => (victim ||= url) === url;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let over = false;
+  void a.relays.ask(question, { timeoutMs: 5000 }).then(() => (over = true));
+  await pass(t, 30_000);
+  assert.equal(over, true, 'nothing waits for the silent relay');
+  assert.ok(a.relays.usable().includes(victim), 'still given time');
+  await pass(t, 100_000);
+  assert.ok(!a.relays.usable().includes(victim), 'paused with its error');
+  a.done();
+  t.mock.timers.reset();
 });
 
 test('a new relay is tested and taken in; one per main domain', async () => {

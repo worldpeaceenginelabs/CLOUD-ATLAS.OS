@@ -112,17 +112,20 @@ import {
     readonly url: string;
     /** True once the connection is gone, which is nobody's fault until the relay cannot be reached. */
     readonly lost: boolean;
-    /** Asks one filter. The time to answer runs from the send. */
-    request(filter: NostrFilter, timeoutMs?: number): Promise<RelayAnswer>;
+    /** Asks one request with one filter or several. The time to answer runs from the send. */
+    request(filter: NostrFilter | readonly NostrFilter[], timeoutMs?: number): Promise<RelayAnswer>;
     /** Sends a signed event; true with the relay's `OK true`. */
     send(event: NostrEvent, timeoutMs?: number): Promise<boolean>;
   }
 
-  /** What became of a job: the relay could not be connected, the caller gave up, or the job ran on it. */
+  /**
+   * What became of a job: the relay could not be connected, the caller gave up, or the job ran on it. `refused`: the
+   * relay said no to something (`CLOSED`, `OK false`), which is not the same as saying nothing.
+   */
   export type RelayUse<T> =
     | { state: 'unreachable' }
     | { state: 'aborted' }
-    | { state: 'used'; value: T; lost: boolean };
+    | { state: 'used'; value: T; lost: boolean; refused: boolean };
 
   /** How long a relay has to open a connection. */
   export const CONNECT_TIMEOUT_MS = 10_000;
@@ -339,7 +342,7 @@ import {
 
         const line = this.line(url, connection, signal);
         const value = await job(line);
-        return signal?.aborted ? { state: 'aborted' } : { state: 'used', value, lost: line.lost };
+        return signal?.aborted ? { state: 'aborted' } : { state: 'used', value, lost: line.lost, refused: line.refused };
       } finally {
         signal?.removeEventListener('abort', abort);
         connection.users--;
@@ -647,7 +650,8 @@ import {
     }
 
     /** What a job can do with its relay. */
-    private line(url: string, connection: Connection, signal?: AbortSignal): RelayLine {
+    private line(url: string, connection: Connection, signal?: AbortSignal): RelayLine & { readonly refused: boolean } {
+      let refused = false;
       const client = this;
       const lost = () => this.connections.get(url) !== connection;
 
@@ -680,12 +684,20 @@ import {
           return lost();
         },
 
+        get refused() {
+          return refused;
+        },
+
         request(filter, timeoutMs = REQUEST_TIMEOUT_MS) {
           const events: unknown[] = [];
           const id = `req-${++client.requestSeq}`;
           return wait<RelayAnswer>(() => ({ complete: false, events }), timeoutMs, (done) => {
-            client.requests.set(id, { event: (e) => events.push(e), end: (complete) => done({ complete, events }) });
-            client.send(url, connection.ws, ['REQ', id, filter]);
+            const end = (complete: boolean) => {
+              refused ||= !complete;
+              done({ complete, events });
+            };
+            client.requests.set(id, { event: (e) => events.push(e), end });
+            client.send(url, connection.ws, ['REQ', id, ...[filter].flat()]);
             return () => {
               client.requests.delete(id);
               if (!lost()) client.send(url, connection.ws, ['CLOSE', id]);
@@ -697,7 +709,10 @@ import {
           const key = `${url} ${event.id}`;
           return wait<boolean>(() => false, timeoutMs, (done) => {
             // Registered BEFORE sending, so no answer can slip by.
-            client.acks.set(key, done);
+            client.acks.set(key, (ok) => {
+              refused ||= !ok;
+              done(ok);
+            });
             client.send(url, connection.ws, ['EVENT', event]);
             return () => client.acks.delete(key);
           });

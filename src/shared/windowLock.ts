@@ -8,7 +8,8 @@
 
 import { shell } from './shell';
 import { DOMAINS } from '../hexmenu/domains';
-import type { DeepLink } from '../orchestrator/appStore';
+import { isSlot, isUid } from '../orchestrator/SharedValidationRules';
+import type { DeepLink, ListingRecord, MissionRecord } from '../orchestrator/appStore';
 
 const LOCK = 'cloudatlas-window';
 /** localStorage: which tab runs the app. */
@@ -74,20 +75,26 @@ export function takeHandedLink(): string | null {
 
 /**
  * Web deep link: the current URL, one a second window left, or one pasted:
- * /<domain>/<author-pubkey-hex>/<dTag>, e.g. /move/<64 hex>/listing-<uuid> or /mission/<64 hex>/mission-<uuid>.
+ * /<domain>/<author-pubkey-hex>/<slot>/<uid>, e.g. /move/<64 hex>/listing-3/<uuid> or /mission/<64 hex>/mission-0/<uuid>.
  * `domain` is a real Cloud Atlas domain (move, goods, food, skills, ...) or the fixed segment `mission` — never
- * "listing" (that's an operating mode, not a domain). The link addresses the replaceable resource (author + d-tag),
- * so it survives edits. Any path that doesn't match this exact shape is no link (null). This is the only URL
- * handling in the app — no router.
+ * "listing" (that's an operating mode, not a domain). Author and slot say where the entry is, so the link survives
+ * edits; the uid says which entry it means. Any path that doesn't match this exact shape is no link (null). This is
+ * the only URL handling in the app — no router.
  */
 export function parseDeepLinkPath(pathname: string): DeepLink | null {
   const parts = pathname.split('/').filter(Boolean);
-  if (parts.length !== 3) return null;
-  const [domain, author, dTag] = parts;
+  if (parts.length !== 4) return null;
+  const [domain, author, dTag, uid] = parts;
   if (domain !== 'mission' && !DOMAINS.some((d) => d.id === domain)) return null;
   if (!/^[0-9a-f]{64}$/.test(author)) return null;
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dTag)) return null;
-  return { domain, author, dTag };
+  if (!isSlot(domain === 'mission' ? 'mission' : 'listing', dTag) || !isUid(uid)) return null;
+  return { domain, author, dTag, uid };
+}
+
+/** Whether this record is what the link means: the same slot, the same entry, and the kind its domain names. */
+export function linkMatches(link: DeepLink, record: ListingRecord | MissionRecord): boolean {
+  if (record.id !== `${link.author}:${link.dTag}` || record.uid !== link.uid) return false;
+  return record.kind === 'mission' ? link.domain === 'mission' : link.domain === record.domain;
 }
 
 /** A link as the "Open link" question shows it. */

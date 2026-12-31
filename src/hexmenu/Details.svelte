@@ -164,10 +164,17 @@
           {/if}
         {/if}
 
-        {#if schema.date}
-          <label class="field-label" for="details-date">
-            {schema.date.label || 'Date & Time'} (local time){schema.date.required ? ' *' : ''}
-          </label>
+        {#if schema.date?.dayOnly}
+          <label class="field-label" for="details-date">{schema.date.label || 'Date & Time'}</label>
+          <input
+            id="details-date"
+            class="text-input"
+            type="date"
+            value={values.day || ''}
+            on:input={(e) => set('day', e.currentTarget.value)}
+          />
+        {:else if schema.date}
+          <label class="field-label" for="details-date">{schema.date.label || 'Date & Time'} (local time) *</label>
           <input
             id="details-date"
             class="text-input"
@@ -187,9 +194,6 @@
             {/each}
           </select>
           <button class="option choice" type="button" disabled={!values.date} on:click={showTimes}>Show this time in UTC and in your time</button>
-          {#if !schema.date.required}
-            <p class="subtle">Optional — leave empty for recurring or open-ended.</p>
-          {/if}
         {/if}
 
         {#if schema.description}

@@ -129,6 +129,20 @@ export function selectedCard(location: MissionLocation): Readable<CardView> {
   });
 }
 
+/** The two cards of a stored route; the addresses follow once they are looked up. */
+export function selectedRouteCards(from: Point, to: Point): Readable<CardView[]> {
+  const address = (point: Point) =>
+    reverse(point.latitude, point.longitude)
+      .then((result) => (result ? formatShortAddress(result) : ''))
+      .catch(() => '');
+
+  return readable([pointCard('From', '', true), pointCard('To', '', true)], (set) => {
+    void Promise.all([address(from), address(to)]).then(([start, end]) =>
+      set([pointCard('From', start, false), pointCard('To', end, false)]),
+    );
+  });
+}
+
 export interface SearchView {
   query: string;
   suggestions: string[];

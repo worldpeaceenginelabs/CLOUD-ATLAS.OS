@@ -13,7 +13,9 @@
  *   3. parseEventShape: the structure check of a raw event (RECEIVE).
  *   4. validateEvent: the rule check of a verified event (APPLY), per kind.
  *   5. The expiration rules, usable to build as well as to check.
- *   6. activeEntityCounts / limitViolation: the rate-limit counting.
+ *   6. The fixed slots: the only addresses a listing or mission can have.
+ *   7. The required fields of a listing and of a mission, used by the forms
+ *      and by the receiver, and the combined search tag of a listing.
  *
  * VERDICTS
  * A failed check says whether the event's author is to be blacklisted.
@@ -26,8 +28,8 @@
  * WHAT COUNTS AS A VIOLATION
  * Only what our own publisher can never produce: a tag we never set, a
  * missing or inconsistent tag, content that is not what the publish form
- * builds. Details of the content that the user types (title, texts) are
- * not judged.
+ * builds, a required field that is empty, an address outside the fixed
+ * slots. What the user types is judged only for being there.
  *
  * EXPIRATION: EXACT
  * Every event carries an expiration that is exactly `created_at` plus the
@@ -51,7 +53,19 @@ import {
 import { encode } from './geohash';
 import { categoryIdsOf } from './listingView';
 import { MATCH_RELAYS, relayUrlOf } from './relayList';
-import { isInteractionMode, ANYPAY_OPTIONS, RIDE_CARGO_CATEGORIES, RIDE_VEHICLES, VEHICLE_DETAIL_MAX, type VehicleDetails } from '../hexmenu/domains';
+import {
+  detailsFor,
+  isInteractionMode,
+  isLocationRequired,
+  locationFor,
+  ANYPAY_OPTIONS,
+  DOMAINS,
+  RIDE_CARGO_CATEGORIES,
+  RIDE_VEHICLES,
+  VEHICLE_DETAIL_MAX,
+  type ModelConfig,
+  type VehicleDetails,
+} from '../hexmenu/domains';
 import type { NostrEvent } from '../nostr';
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -100,7 +114,7 @@ export const EVENT_MAX_FUTURE_SECS = 900;
 export const LISTING_GEOHASH_PRECISION = 5;
 export const MISSION_GEOHASH_PRECISION = 6;
 
-/** Most entities one pubkey may have active at the same time. */
+/** How many slots one pubkey has per class, and so the most it can have active at the same time. */
 export const LIMITS = { mission: 3, listing: 10 } as const;
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -168,7 +182,7 @@ export const MODEL_POLICIES: Record<string, ModelPolicy> = {
 
   // food
   food_production: { mode: 'LISTING', maxLeadDays: 3 },
-  meal_sharing: { mode: 'LISTING', maxLeadDays: 3 },
+  meal_sharing: { mode: 'LISTING', maxLeadDays: 3, referenceField: 'date' },
   food_exchange: { mode: 'LISTING', maxLeadDays: 3 },
   food_rescue: { mode: 'LISTING', maxLeadDays: 1 },
 
@@ -715,6 +729,7 @@ function validateTombstone(event: NostrEvent): Verdict<Validated> {
 
   const dTag = singleTag(event, 'd');
   if (!dTag) return violation('tombstone has no single d tag');
+  if (!isSlot(event.kind === MISSION_KIND ? 'mission' : 'listing', dTag)) return violation('tombstone d tag is not a slot');
 
   const marks = tagValues(event, 't');
   if (marks.length !== 1 || marks[0] !== DELETION_TAG_VALUE) return violation('tombstone t tag is not exactly DELETE');
@@ -728,7 +743,7 @@ function validateTombstone(event: NostrEvent): Verdict<Validated> {
 }
 
 function validateListing(event: NostrEvent): Verdict<Validated> {
-  if (!onlyTagNames(event, ['d', 'domain', 'model', 'expiration', 'anypay', 'c', 't', 'g'])) {
+  if (!onlyTagNames(event, ['d', 'domain', 'model', 'expiration', 'm', 't', 'g'])) {
     return violation('listing carries a tag it never has');
   }
 
@@ -737,11 +752,13 @@ function validateListing(event: NostrEvent): Verdict<Validated> {
   const model = singleTag(event, 'model');
 
   if (!dTag) return violation('listing has no single d tag');
+  if (!isSlot('listing', dTag)) return violation('listing d tag is not a slot');
   if (!domain) return violation('listing has no single domain tag');
   if (!model) return violation('listing has no single model tag');
 
   const policy = policyForListingTags(domain, model);
-  if (!policy || policy.mode !== 'LISTING') return violation('listing model is unknown or not a listing model');
+  const config = listingModelOf(domain, model);
+  if (!policy || policy.mode !== 'LISTING' || !config) return violation('listing model is unknown or not a listing model');
 
   const content = parseJsonObject(event.content);
   if (!content) return violation('listing content is not a JSON object');
@@ -749,9 +766,10 @@ function validateListing(event: NostrEvent): Verdict<Validated> {
   const interactionMode = content.interactionMode;
   if (!isInteractionMode(interactionMode)) return violation('listing has no valid interactionMode');
 
-  const categoryIds = categoryIdsOf(content);
-  if (categoryIds.length === 0) return violation('listing has no category');
-  if (!sameList(tagValues(event, 'c'), categoryIds)) return violation('listing c tags do not match its categories');
+  if (!isUid(content.uid)) return violation('listing has no valid uid');
+
+  const missing = missingFields(config, 'offer', content, content.location, content.anypay);
+  if (missing.length > 0) return violation(`listing lacks a required field: ${missing.join(', ')}`);
 
   const onSite = interactionMode !== 'online';
   const online = interactionMode !== 'in_person';
@@ -772,6 +790,7 @@ function validateListing(event: NostrEvent): Verdict<Validated> {
   }
 
   if (!sameList(tagValues(event, 'g'), expectedG)) return violation('listing g tags do not match its location');
+  if (!tagsMatchContent(event, 'm', offerSearchValues(content))) return violation('listing m tags do not match its search fields');
 
   const expiration = checkListingExpiration(event, policy, content);
   if (expiration.ok === false) return expiration;
@@ -784,6 +803,7 @@ function validateMission(event: NostrEvent): Verdict<Validated> {
 
   const dTag = singleTag(event, 'd');
   if (!dTag) return violation('mission has no single d tag');
+  if (!isSlot('mission', dTag)) return violation('mission d tag is not a slot');
 
   const marks = tagValues(event, 't');
   if (marks.length !== 1 || marks[0] !== 'mission') return violation('mission t tag is not exactly "mission"');
@@ -791,8 +811,9 @@ function validateMission(event: NostrEvent): Verdict<Validated> {
   const content = parseJsonObject(event.content);
   if (!content) return violation('mission content is not a JSON object');
 
-  if (typeof content.title !== 'string') return violation('mission title is not a string');
-  if (typeof content.description !== 'string') return violation('mission description is not a string');
+  if (!isUid(content.uid)) return violation('mission has no valid uid');
+  const missing = missingMissionFields(content);
+  if (missing.length > 0) return violation(`mission lacks a required field: ${missing.join(', ')}`);
 
   if (!isPlainObject(content.lanes)) return violation('mission lanes is not an object');
   if (Object.values(content.lanes).some((v) => typeof v !== 'string')) return violation('a mission lane is not a string');
@@ -1028,74 +1049,165 @@ export function validateAcceptPlaintext(plaintext: string): Verdict<LiveAccept> 
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 7. Rate limit
+// 7. Fixed slots
 // ═══════════════════════════════════════════════════════════════════════
 
+/** What a person has slots for. */
 export type EntityClass = keyof typeof LIMITS;
 
-export interface ActiveEntities {
-  listing: string[];
-  mission: string[];
+/** The `d` tags one pubkey has for this class: listing-0 … listing-9, mission-0 … mission-2. */
+export function slotIds(entityClass: EntityClass): string[] {
+  return Array.from({ length: LIMITS[entityClass] }, (_, i) => `${entityClass}-${i}`);
 }
 
-function entityClassOf(kind: number): EntityClass | null {
-  if (kind === LISTING_KIND) return 'listing';
-  if (kind === MISSION_KIND) return 'mission';
-  return null;
+export function isSlot(entityClass: EntityClass, dTag: string): boolean {
+  return slotIds(entityClass).includes(dTag);
+}
+
+/** The first slot that nothing occupies, or null. */
+export function freeSlot(entityClass: EntityClass, occupied: ReadonlySet<string>): string | null {
+  return slotIds(entityClass).find((dTag) => !occupied.has(dTag)) ?? null;
+}
+
+const UID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The random number of one entry (`content.uid`). A slot is used again after a delete; the uid says whether what is
+ * on it now is still the entry someone was looking at or linked to. An edit keeps it.
+ */
+export function isUid(value: unknown): value is string {
+  return typeof value === 'string' && UID.test(value);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 8. Required fields
+// ═══════════════════════════════════════════════════════════════════════
+
+export type FormField = 'title' | 'description' | 'contact' | 'category' | 'vehicle' | 'plate' | 'date' | 'anypay' | 'location';
+
+export type MissionField = 'title' | 'description' | 'brainstorming' | 'location';
+
+function filled(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+/** The listing model behind the `domain` and `model` of a listing. */
+export function listingModelOf(domain: string, model: string): ModelConfig | undefined {
+  const models = DOMAINS.find((d) => d.id === domain)?.models.filter((m) => !m.internalOnly) ?? [];
+  // A domain with no model-selection step publishes its domain id as the model.
+  if (model === domain && models.length === 1) return models[0];
+  return models.find((m) => m.id === model);
 }
 
 /**
- * The entities (their d tags, per class) one pubkey has active at
- * `nowSecs`, from the events it published. Per kind and d tag only the
- * newest event counts (on the same second the smaller event id, as in
- * the pipeline); that event makes the
- * entity active unless it is a tombstone or has expired. Events without a
- * valid expiration are not counted. Pass the events of ONE pubkey.
+ * The required fields of this form that are still empty. Everything the form of a model shows is required, with one
+ * exception: a search can leave the date open. The forms of HexMenu and the receiver of a listing both ask here.
+ * `values` are the detail fields (the content of a listing), `location` and `anypay` what was chosen for the two
+ * other steps.
  */
-export function activeEntities(events: readonly NostrEvent[], nowSecs: number): ActiveEntities {
-  const newest = new Map<string, NostrEvent>();
+export function missingFields(
+  model: ModelConfig,
+  action: 'offer' | 'search' | null,
+  values: Record<string, any>,
+  location: unknown,
+  anypay: unknown,
+): FormField[] {
+  const schema = detailsFor(model, action);
+  const missing: FormField[] = [];
 
-  for (const event of events) {
-    if (entityClassOf(event.kind) === null || expirationOf(event) === null) continue;
+  if (schema.title && !filled(values.title)) missing.push('title');
+  if (schema.description && !filled(values.description)) missing.push('description');
+  if (schema.contact && !filled(values.contact)) missing.push('contact');
 
-    const dTag = singleTag(event, 'd');
-    if (!dTag) continue;
-
-    const key = `${event.kind}:${dTag}`;
-    const known = newest.get(key);
-
-    if (
-      !known ||
-      event.created_at > known.created_at ||
-      (event.created_at === known.created_at && event.id < known.id)
-    ) {
-      newest.set(key, event);
-    }
+  if (schema.category) {
+    const chosen = schema.category.multi ? values.categoryIds : [values.categoryId];
+    if (!Array.isArray(chosen) || chosen.length === 0 || !chosen.every(filled)) missing.push('category');
   }
 
-  const result: ActiveEntities = { listing: [], mission: [] };
+  if (schema.vehicle && !filled(values.vehicle)) missing.push('vehicle');
+  if (schema.vehicle?.identify && !filled(values.plate)) missing.push('plate');
+  if (schema.date && action === 'offer' && !filled(values.date)) missing.push('date');
 
-  for (const event of newest.values()) {
-    const entityClass = entityClassOf(event.kind);
-    if (entityClass === null || isTombstone(event)) continue;
-    if ((expirationOf(event) as number) <= nowSecs) continue;
-
-    result[entityClass].push(singleTag(event, 'd') as string);
+  if (model.anypay.length > 0 && !(Array.isArray(anypay) && anypay.length > 0 && anypay.every((id) => model.anypay.includes(id)))) {
+    missing.push('anypay');
   }
 
-  return result;
+  if (isLocationRequired(schema, values)) {
+    const geometry = locationFor(model, action).geometry;
+    const chosen = isPlainObject(location) && location.geometry === geometry ? location : null;
+    const complete = chosen && (geometry === 'point' ? toCoordinate(chosen.point) : toCoordinate(chosen.from) && toCoordinate(chosen.to));
+    if (!complete) missing.push('location');
+  }
+
+  return missing;
 }
 
-/** The first class in which the pubkey has more entities active than allowed, or null. */
-export function limitViolation(active: ActiveEntities): EntityClass | null {
-  for (const entityClass of Object.keys(LIMITS) as EntityClass[]) {
-    if (active[entityClass].length > LIMITS[entityClass]) return entityClass;
-  }
+/** The required fields of a mission that are still empty. New mission, edit and receiver ask here. */
+export function missingMissionFields(mission: {
+  title?: unknown;
+  description?: unknown;
+  lanes?: unknown;
+  location?: unknown;
+}): MissionField[] {
+  const missing: MissionField[] = [];
 
-  return null;
+  if (!filled(mission.title)) missing.push('title');
+  if (!filled(mission.description)) missing.push('description');
+  if (!isPlainObject(mission.lanes) || !filled(mission.lanes.brainstorming)) missing.push('brainstorming');
+  if (!isPlainObject(mission.location)) missing.push('location');
+
+  return missing;
 }
 
-/** How many more entities of this class the pubkey may publish. */
-export function remainingSlots(active: ActiveEntities, entityClass: EntityClass): number {
-  return Math.max(0, LIMITS[entityClass] - active[entityClass].length);
+// ═══════════════════════════════════════════════════════════════════════
+// 9. The combined search tag of a listing
+// ═══════════════════════════════════════════════════════════════════════
+//
+// One `m` tag for category, AnyPay method, destination and day, because relays commonly allow only 3 tag filters per
+// request (`t`, `g`, `m`). An offer carries every combination it can be found by; a search asks for the combinations
+// it accepts. They match if one value is the same, at the relay and on this device.
+
+/** The day part of a value whose search left the date open. */
+const ANY_DAY = '*';
+
+function searchCombinations(categories: readonly string[], anypay: unknown, destinations: string[], days: string[]): string[] {
+  const methods = Array.isArray(anypay) && anypay.length > 0 ? (anypay as string[]) : [''];
+
+  return categories.flatMap((c) =>
+    methods.flatMap((p) => destinations.flatMap((dest) => days.map((day) => `${c}:${p}:${dest}:${day}`))),
+  );
+}
+
+/** Both ends of a route location, or null. */
+export function routeOf(location: unknown): { from: Coordinate; to: Coordinate } | null {
+  if (!isPlainObject(location) || location.geometry !== 'route') return null;
+  const from = toCoordinate(location.from);
+  const to = toCoordinate(location.to);
+  return from && to ? { from, to } : null;
+}
+
+/** The destination of a route, or null. */
+function destinationOf(location: unknown): Coordinate | null {
+  return isPlainObject(location) && location.geometry === 'route' ? toCoordinate(location.to) : null;
+}
+
+/** The `m` tag values of an offered listing. A route is found by its destination cell of 5 × 5 km and of 40 × 20 km. */
+export function offerSearchValues(content: Record<string, any>): string[] {
+  const to = destinationOf(content.location);
+  const destinations = to
+    ? [LISTING_GEOHASH_PRECISION, LISTING_GEOHASH_PRECISION - 1].map((p) => encode(to.latitude, to.longitude, p))
+    : [''];
+  // The day of the place, as written in the date.
+  const days = filled(content.date) ? [String(content.date).slice(0, 10), ANY_DAY] : [ANY_DAY];
+
+  return searchCombinations(categoryIdsOf(content), content.anypay, destinations, days);
+}
+
+/** The `m` values a search asks for. `precision`: the size of the destination cell, the same as of the start cell. */
+export function querySearchValues(search: Record<string, any>, precision: number): string[] {
+  const to = destinationOf(search.location);
+  const destinations = [to ? encode(to.latitude, to.longitude, precision) : ''];
+  const days = [filled(search.day) ? String(search.day) : ANY_DAY];
+
+  return searchCombinations(categoryIdsOf(search), search.anypay, destinations, days);
 }

@@ -9,7 +9,8 @@ export function startRelay(port = 0) {
   const stats = { received: 0, missionAsked: 0 };
   // What this relay does with an incoming event: 'ok' (store, forward, answer OK), 'silent' (store, forward, no answer),
   // 'reject' (answer OK false, store nothing), 'drop' (do nothing at all). Decided per relay URL and event; tests replace it.
-  const faults = { handle: (_url, _event) => 'ok' };
+  // `request`: true and this relay URL says nothing at all to a REQ.
+  const faults = { handle: (_url, _event) => 'ok', request: (_url) => false };
   // While `hold.promise` is set, the answer to a mission catch-up request (kind 30080 with a page limit) is kept back until it resolves.
   const hold = { promise: null, held: 0 };
 
@@ -62,6 +63,7 @@ export function startRelay(port = 0) {
         if (fault !== 'silent') ws.send(JSON.stringify(['OK', e.id, accepted, accepted ? '' : 'duplicate: replaced']));
       } else if (msg[0] === 'REQ') {
         const [, id, ...filters] = msg;
+        if (faults.request(url)) return;
         // strfry's default (relay.maxTagsPerFilter): at most 3 tag filters.
         if (filters.some((f) => Object.keys(f).filter((k) => k[0] === '#').length > 3)) {
           ws.send(JSON.stringify(['CLOSED', id, 'ERROR: bad req: too many tags in filter']));

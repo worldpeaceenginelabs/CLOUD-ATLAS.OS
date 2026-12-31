@@ -37,16 +37,7 @@
  * Every event ends in an IngestResult — stored, deleted, known, stale,
  * rejected — so the caller (the orchestrator) can update what the user sees
  * without knowing any rule. Blacklisting also reaches the caller through
- * `onBlacklisted`, because it can happen later than the event that
- * triggered it (the rate-limit check runs in the background).
- *
- * RATE LIMIT
- * More active entities of one pubkey than SharedValidationRules.LIMITS
- * allows is a suspicion first. The pubkey's events are fetched from all
- * relays (`fetchAuthorEvents`), run through this same pipeline (so only
- * verified events count, and tombstones and expirations are applied), and
- * the entities are counted again. Only if the count still exceeds the
- * limit is the pubkey blacklisted. LIVE claims have no limit.
+ * `onBlacklisted`, because the person can block someone at any time.
  */
 
 import { getEventHash, verifyEvent, type Event as NostrEvent } from 'nostr-tools/pure';
@@ -70,12 +61,10 @@ import {
 } from './appDb';
 import type { ListingRecord, MissionLocation, MissionRecord } from './appStore';
 import {
-  LIMITS,
   LISTING_KIND,
   LIVE_KIND,
   MISSION_KIND,
   isKnownKind,
-  limitViolation,
   parseEventShape,
   startCoordinateOf,
   validateAcceptPlaintext,
@@ -84,7 +73,6 @@ import {
   type LivePositionMessage,
   type LiveAccept,
   validateEvent,
-  type ActiveEntities,
   type Validated,
   type ValidatedListing,
   type ValidatedLive,
@@ -106,16 +94,12 @@ export type { NostrEvent };
 
 /** LIVE event ids remembered for the session, oldest forgotten first. */
 export const SESSION_SEEN_MAX = 5000;
-/** A pubkey whose limits were checked is not checked again for this long. */
-export const RECHECK_COOLDOWN_SECS = 300;
-/** At most this many pubkeys are re-checked against the relays at the same time. */
-export const MAX_CONCURRENT_RECHECKS = 2;
 
 // ═══════════════════════════════════════════════════════════════════════
 // Types
 // ═══════════════════════════════════════════════════════════════════════
 
-export type IngestSource = 'subscription' | 'query' | 'deeplink' | 'echo' | 'recheck';
+export type IngestSource = 'subscription' | 'query' | 'deeplink' | 'echo';
 
 export interface IngestItem {
   /** The parsed JSON value of the event, or the JSON text itself. */
@@ -172,13 +156,10 @@ export interface PipelineDeps {
   /** Decrypts what the author encrypted for us; null if it cannot be read. Needs the secret key, so the caller provides it. */
   decrypt?: (event: NostrEvent) => Promise<string | null> | string | null;
   /**
-   * Fetches the events of one pubkey (all relevant kinds, all pages) from all
-   * relays and hands the answer of EACH relay to `ingestMany` on its own,
-   * with the relay named, before the next one is looked at. Without it a
-   * rate-limit suspicion cannot be confirmed and nobody is blacklisted for it.
-   * False: not every relay asked has answered, so nobody is blacklisted either.
+   * A tombstone that must not take effect yet: the person's own deletion that not every section has confirmed.
+   * The entry stays until they have (liveRuntime.ts).
    */
-  fetchAuthorEvents?: (pubkey: string, nowSecs: number) => Promise<boolean>;
+  isHeldBack?: (event: NostrEvent) => boolean;
   /** Called whenever a pubkey was blacklisted, with what was deleted. */
   onBlacklisted?: (info: BlacklistInfo) => void;
   /** Called when a relay was blocked, so the connection can be closed. */
@@ -321,6 +302,7 @@ function buildListingRecord(event: NostrEvent, v: ValidatedListing): ListingReco
     eventId: event.id,
     author: event.pubkey,
     dTag: v.dTag,
+    uid: v.content.uid as string,
     domain: v.domain,
     model: v.model,
     createdAt: event.created_at,
@@ -339,6 +321,7 @@ function buildMissionRecord(event: NostrEvent, v: ValidatedMission): MissionReco
     eventId: event.id,
     author: event.pubkey,
     dTag: v.dTag,
+    uid: content.uid as string,
     location: content.location as MissionLocation,
     createdAt: event.created_at,
     expiresAt: v.expiresAt,
@@ -386,7 +369,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       }),
     verifySignature: overrides.verifySignature ?? ((event: NostrEvent) => verifyEvent(event)),
     decrypt: overrides.decrypt,
-    fetchAuthorEvents: overrides.fetchAuthorEvents,
+    isHeldBack: overrides.isHeldBack,
     onBlacklisted: overrides.onBlacklisted,
     onRelayBlocked: overrides.onRelayBlocked,
     warn: overrides.warn ?? ((message: string) => console.warn(message)),
@@ -404,14 +387,6 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   /** Writes of relay blocks to the database that are under way. */
   const relayBlockWrites = new Set<Promise<void>>();
   const sessionSeen = new Set<string>();
-
-  /** Pubkeys whose suspicion is being confirmed against the relays right now (capped by MAX_CONCURRENT_RECHECKS). */
-  const checking = new Set<string>();
-  const lastChecked = new Map<string, number>();
-  /** One limit check per pubkey at a time; an event that arrives meanwhile asks for another run afterwards. */
-  const running = new Map<string, Promise<void>>();
-  const runAgain = new Set<string>();
-  const background = new Set<Promise<void>>();
 
   /**
    * For the block and blacklist lookups only. 0 while no validated time is at
@@ -922,14 +897,14 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       return { status: 'stored', entity: record, replaced: !!existing };
     });
 
-    if (outcome.status === 'stored') scheduleLimitCheck(event.pubkey);
-
     return { result: outcome, closes: true };
   }
 
   async function persistTombstone(event: NostrEvent, validated: ValidatedTombstone, now: number): Promise<Outcome> {
     // An expired tombstone is not considered (see SharedValidationRules): the entity it retires has run out as well.
     if (validated.expiresAt <= now) return { result: { status: 'stale' }, closes: true };
+
+    if (deps.isHeldBack?.(event)) return { result: { status: 'known' }, closes: false };
 
     const db = await getDb();
     const storeName = entityStoreOf(event.kind);
@@ -996,89 +971,14 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     for (const id of ids) sessionSeen.delete(id);
   }
 
-  // ─── rate limit ──────────────────────────────────────────────────────
+  // ─── stamps ──────────────────────────────────────────────────────────
 
-  /**
-   * What a pubkey has active, from the database. `at` is the `created_at` of the
-   * event its publisher is about to sign. Without it the count is made at the
-   * newest `created_at` held of the pubkey, per class: only the sender's own
-   * stamps are compared, never his with ours.
-   */
-  async function activeEntities(pubkey: string, at?: number): Promise<ActiveEntities> {
-    const db = await getDb();
-
-    const [listings, missions] = await Promise.all([
-      db.getAllFromIndex<ListingRecord>(STORE_LISTINGS, IDX_AUTHOR, { query: pubkey }),
-      db.getAllFromIndex<MissionRecord>(STORE_MISSIONS, IDX_AUTHOR, { query: pubkey }),
-    ]);
-
-    const activeOf = (records: Array<ListingRecord | MissionRecord>) => {
-      const moment = at ?? records.reduce((newest, r) => Math.max(newest, r.createdAt), 0);
-      return records.filter((r) => r.expiresAt > moment).map((r) => r.dTag);
-    };
-
-    return { listing: activeOf(listings), mission: activeOf(missions) };
-  }
-
-  function scheduleLimitCheck(pubkey: string): void {
-    if (running.has(pubkey)) {
-      runAgain.add(pubkey);
-      return;
-    }
-
-    const task: Promise<void> = (async () => {
-      do {
-        runAgain.delete(pubkey);
-
-        try {
-          await checkLimits(pubkey);
-        } catch {
-          // A failed check changes nothing; the next event of this pubkey asks again.
-        }
-      } while (runAgain.has(pubkey));
-    })().finally(() => {
-      running.delete(pubkey);
-      background.delete(task);
-    });
-
-    running.set(pubkey, task);
-    background.add(task);
-  }
-
-  async function checkLimits(pubkey: string): Promise<void> {
-    if (!deps.fetchAuthorEvents) return;
-    if (isBlacklisted(pubkey)) return;
-
-    const startedAt = await deps.getNow();
-    if (startedAt === null) return;
-    const last = lastChecked.get(pubkey);
-    if (last !== undefined && startedAt - last < RECHECK_COOLDOWN_SECS) return;
-
-    const violated = limitViolation(await activeEntities(pubkey));
-    if (violated === null || checking.size >= MAX_CONCURRENT_RECHECKS) return;
-
-    checking.add(pubkey);
-    lastChecked.set(pubkey, startedAt);
-
-    try {
-      // Each relay's answer goes through this pipeline on its own, relay by relay; only then is the count made.
-      if (!(await deps.fetchAuthorEvents(pubkey, startedAt))) return;
-
-      const confirmed = limitViolation(await activeEntities(pubkey));
-      if (confirmed === null) return;
-
-      const now = await deps.getNow();
-      if (now === null) return;
-
-      await blacklistPubkey(pubkey, `more than ${LIMITS[confirmed]} ${confirmed} entities active at the same time`, now);
-    } finally {
-      checking.delete(pubkey);
-    }
-  }
-
-  /** Resolves when the background work (rate-limit checks) that is running has finished. */
-  async function idle(): Promise<void> {
-    while (background.size > 0) await Promise.all([...background]);
+  /** The newest `created_at` held for a slot, of the entry or of its tombstone; undefined: none. */
+  async function latestStamp(kind: number, author: string, dTag: string): Promise<number | undefined> {
+    const snapshot = await loadSnapshot([{ id: '', kind, author, dTag }]);
+    const state = snapshot.states.get(tombstoneId(kind, author, dTag));
+    const stamps = [state?.entity?.createdAt, state?.tomb?.createdAt].filter((v): v is number => v !== undefined);
+    return stamps.length ? Math.max(...stamps) : undefined;
   }
 
   return {
@@ -1086,9 +986,8 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     ingestMany,
     init,
     isBlacklisted,
-    idle,
     forget,
-    activeEntities,
+    latestStamp,
     block,
     isRelayBlocked,
     blockedRelays,

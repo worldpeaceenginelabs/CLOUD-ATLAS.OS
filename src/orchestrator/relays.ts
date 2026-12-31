@@ -7,7 +7,7 @@
  */
 
 import startList from '../../update/relays.json';
-import { buildFilter, type NostrClient, type NostrEvent, type NostrFilter, type RelayAnswer, type RelayLine } from '../nostr';
+import { buildFilter, REQUEST_TIMEOUT_MS, type NostrClient, type NostrEvent, type NostrFilter, type RelayAnswer, type RelayLine } from '../nostr';
 import { getDb, STORE_RELAYS, type RelayRecord } from './appDb';
 import { getNow, cachedNow } from './TimeSync';
 import { RELAY_EVENT_TTL_SECS, RELAY_KIND } from './SharedValidationRules';
@@ -16,6 +16,8 @@ import {
   RELAY_SEND_SPREAD_SECS,
   SECTIONS,
   HALVES,
+  RELAY_PATIENCE_MS,
+  RELAY_RETRY_PAUSE_MS,
   carriers,
   isPaused,
   isRemoved,
@@ -24,8 +26,10 @@ import {
   placeOf,
   randomSection,
   relayUrlOf,
+  sectionOrder,
   sectionRelays,
   struck,
+  witnessesOf,
   type Relay,
   type RelayPlace,
 } from './relayList';
@@ -45,7 +49,7 @@ export interface RelayEntry {
 /** What became of a new relay. `write`, `read`, `search`: the step of the test it failed. */
 export type RelayAdd = 'added' | 'known' | 'invalid' | 'time' | 'unreachable' | 'write' | 'read' | 'search';
 
-/** What one relay gave a job; `answered` false counts as this relay's failure. */
+/** What one relay gave a job; `answered` false: it is tried again, and looked at (see doubt). */
 export interface JobResult<T> {
   answered: boolean;
   value: T;
@@ -53,7 +57,7 @@ export interface JobResult<T> {
 
 export interface Asked<T> {
   values: T[];
-  /** Every relay asked has answered. */
+  /** Every relay of one section has answered. */
   complete: boolean;
   /** At least one relay has answered. */
   reached: boolean;
@@ -62,6 +66,21 @@ export interface Asked<T> {
 export interface AskOptions {
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
+  /** The time limit of this question: after it, the next section is asked as well. */
+  timeoutMs?: number;
+}
+
+/** Resolves after `ms`, or at once when `signal` ends the waiting. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done);
+  });
 }
 
 export interface RelaysHost {
@@ -151,70 +170,159 @@ export function createRelays(host: RelaysHost) {
     if (relay && relay.strikes > 0) put({ ...relay, strikes: 0, errorAt: 0 });
   }
 
-  /** Errors count only if another relay can be reached: otherwise it is the device that is cut off. */
-  function failed(urls: string[], reached: boolean): void {
+  /** One more error of this relay: it said no, or it is the one that does not answer. */
+  function strike(url: string): void {
     const now = cachedNow();
-    if (now === null || !urls.length) return;
-    if (!reached && !client.getConnectedRelayUrls().some((url) => !urls.includes(url))) return;
+    const relay = relays.get(url);
+    if (now === null || !relay || isRemoved(relay)) return;
+    const next = struck(relay, now);
+    if (next !== relay) put({ ...next, sendAt: null });
+  }
 
-    for (const url of urls) {
-      const relay = relays.get(url);
-      if (!relay || isRemoved(relay)) continue;
-      const next = struck(relay, now);
-      if (next !== relay) put({ ...next, sendAt: null });
+  /** Silent relays that are being looked at. */
+  const doubted = new Set<string>();
+  const stopping = new AbortController();
+
+  async function answers(url: string): Promise<boolean> {
+    const use = await client.use(url, async (line) => (await line.request({ kinds: [RELAY_KIND], limit: 1 })).complete, stopping.signal);
+    return use.state === 'used' && use.value;
+  }
+
+  /**
+   * A relay said nothing. It may be the relay, or this device's connection: it is tried again for a while, then it
+   * and relays of other sections are asked at once. It counts as an error only if one of the others answers and it
+   * does not. Nobody waits for this.
+   */
+  async function doubt(url: string): Promise<void> {
+    if (doubted.has(url) || stopping.signal.aborted) return;
+    doubted.add(url);
+
+    let over = false;
+    const patience = setTimeout(() => (over = true), RELAY_PATIENCE_MS);
+
+    try {
+      while (!over) {
+        await pause(RELAY_RETRY_PAUSE_MS, stopping.signal);
+        if (stopping.signal.aborted) return;
+        if (await answers(url)) return succeeded(url);
+      }
+
+      const [own, ...others] = await Promise.all([url, ...witnessesOf(all(), url, usable, Math.random)].map(answers));
+      if (own) succeeded(url);
+      else if (others.some(Boolean)) strike(url);
+    } finally {
+      clearTimeout(patience);
+      doubted.delete(url);
     }
   }
 
   // ─── Asking ────────────────────────────────────────────────────────
 
-  /** A section to ask, picked at random. */
+  /** A section to use, picked at random. */
   const section = () => randomSection(all(), usable, Math.random());
 
-  /** Everything that is asked at once: the usable relays of one section. */
+  /** The usable relays of one section. */
   const ofSection = (s: number) => sectionRelays(all(), s, usable);
 
-  /** Runs one job on each of these relays, at most as many at a time as nostr.ts connects. */
-  async function ask<T>(urls: string[], job: (line: RelayLine) => Promise<JobResult<T>>, options: AskOptions = {}): Promise<Asked<T>> {
-    const values: T[] = [];
-    const errors: string[] = [];
-    let answered = 0;
-    let done = 0;
+  /**
+   * Puts one question to the relays: `job` runs on every relay of a section, at most as many at a time as nostr.ts
+   * connects. It is done once one section has answered completely. While one has not, after the time limit the next
+   * section is asked as well, and the earlier ones are still waited for; as long as no relay at all has answered,
+   * only the first one is tried again. After RELAY_PATIENCE_MS it ends with what has arrived.
+   */
+  function ask<T>(job: (line: RelayLine) => Promise<JobResult<T>>, options: AskOptions = {}): Promise<Asked<T>> {
+    const order = sectionOrder(all(), usable, section());
 
-    options.onProgress?.(0, urls.length);
+    return new Promise((resolve) => {
+      const stop = new AbortController();
+      const values: T[] = [];
+      let sections = 0;
+      let total = 0;
+      let done = 0;
+      let complete = false;
+      let reached = false;
+      let nextSection: ReturnType<typeof setTimeout> | undefined;
+      let patience: ReturnType<typeof setTimeout> | undefined;
+      /** Relays that were asked and have not answered yet. */
+      const silent = new Set<string>();
 
-    await Promise.all(
-      urls.map(async (url) => {
-        const use = await client.use(url, job, options.signal);
-        if (use.state === 'aborted') return;
+      const finish = () => {
+        if (stop.signal.aborted) return;
+        stop.abort();
+        clearTimeout(nextSection);
+        clearTimeout(patience);
+        options.signal?.removeEventListener('abort', finish);
+        resolve({ values, complete, reached });
+      };
 
-        if (use.state === 'used') {
-          values.push(use.value.value);
-          if (use.value.answered) {
-            answered++;
-            succeeded(url);
-          } else if (!use.lost) errors.push(url);
-        } else errors.push(url);
+      async function askRelay(url: string, missing: Set<string>): Promise<void> {
+        while (!stop.signal.aborted) {
+          const use = await client.use(
+            url,
+            (line) => {
+              silent.add(url);
+              return job(line);
+            },
+            stop.signal,
+          );
+          if (use.state === 'aborted') return;
+          silent.delete(url);
 
-        options.onProgress?.(++done, urls.length);
-      }),
-    );
+          if (use.state === 'used') {
+            values.push(use.value.value);
+            if (use.value.answered) {
+              reached = true;
+              succeeded(url);
+              missing.delete(url);
+              options.onProgress?.(++done, total);
+              if (!missing.size) {
+                complete = true;
+                finish();
+              }
+              return;
+            }
+            if (use.refused) {
+              strike(url);
+              return;
+            }
+          }
 
-    if (!options.signal?.aborted) failed(errors, answered > 0);
+          void doubt(url);
+          await pause(RELAY_RETRY_PAUSE_MS, stop.signal);
+        }
+      }
 
-    return { values, complete: urls.length > 0 && answered === urls.length, reached: answered > 0 };
+      function askNext(): void {
+        if ((reached || sections === 0) && sections < order.length) {
+          // Silent after the time limit while others answer: looked at, also if the question ends before its own limit.
+          for (const url of silent) void doubt(url);
+          const urls = ofSection(order[sections++]);
+          const missing = new Set(urls);
+          total += urls.length;
+          options.onProgress?.(done, total);
+          for (const url of urls) void askRelay(url, missing);
+        }
+        nextSection = setTimeout(askNext, options.timeoutMs ?? REQUEST_TIMEOUT_MS);
+      }
+
+      if (!order.length || options.signal?.aborted) {
+        resolve({ values, complete, reached });
+        return;
+      }
+
+      options.signal?.addEventListener('abort', finish);
+      patience = setTimeout(finish, RELAY_PATIENCE_MS);
+      askNext();
+    });
   }
 
-  /** One filter to these relays; what comes back goes through the pipeline, relay by relay. */
-  function askOne(urls: string[], filter: NostrFilter, options: AskOptions = {}): Promise<Asked<IngestResult[]>> {
-    return ask(
-      urls,
-      async (line) => {
-        const answer = await line.request(filter);
-        const results = await host.ingest(answer.events.map((raw) => ({ raw, relay: line.url, source: 'query' as const })));
-        return { answered: answer.complete, value: results };
-      },
-      options,
-    );
+  /** One filter; what comes back goes through the pipeline, relay by relay. */
+  function askOne(filter: NostrFilter, options: AskOptions = {}): Promise<Asked<IngestResult[]>> {
+    return ask(async (line) => {
+      const answer = await line.request(filter, options.timeoutMs);
+      const results = await host.ingest(answer.events.map((raw) => ({ raw, relay: line.url, source: 'query' as const })));
+      return { answered: answer.complete, value: results };
+    }, options);
   }
 
   // ─── Saving ────────────────────────────────────────────────────────
@@ -222,9 +330,9 @@ export function createRelays(host: RelaysHost) {
   /**
    * Saves an entry: one relay of each half of every section, a failed one replaced by the next of its section.
    * Saved once every section has given an OK; resolves then with one relay that did, to read it back from. Null:
-   * a section did not give one.
+   * a section did not give one. `onAccept` hears of every relay that gives an OK, also after the resolve.
    */
-  async function publish(event: NostrEvent): Promise<string | null> {
+  async function publish(event: NostrEvent, onAccept?: (url: string) => void): Promise<string | null> {
     const dTag = event.tags.find((t) => t[0] === 'd')?.[1] ?? '';
     const ranked = await carriers(all(), event.pubkey, dTag, usable);
 
@@ -232,7 +340,6 @@ export function createRelays(host: RelaysHost) {
       const stop = new AbortController();
       const taken = new Set<string>();
       const done = new Set<number>();
-      const errors: string[] = [];
       let accepted: string | null = null;
       let firstFailures = 0;
 
@@ -261,12 +368,14 @@ export function createRelays(host: RelaysHost) {
           if (use.state === 'used' && use.value) {
             accepted ??= at;
             succeeded(at);
+            onAccept?.(at);
             done.add(s);
             if (done.size === SECTIONS) resolve(accepted);
             return;
           }
 
-          if (use.state === 'unreachable' || !use.lost) errors.push(at);
+          if (use.state === 'used' && use.refused) strike(at);
+          else void doubt(at);
           // The whole first round without one OK: given up at once.
           if (first && ++firstFailures === places.length) {
             stop.abort();
@@ -276,33 +385,25 @@ export function createRelays(host: RelaysHost) {
         }
       }
 
-      void Promise.all(places.map(fill)).then(() => {
-        failed(errors, accepted !== null);
-        resolve(null);
-      });
+      void Promise.all(places.map(fill)).then(() => resolve(null));
     });
   }
 
-  /** Sends to exactly these relays (the ones of a match); true with the first OK. */
-  function send(urls: string[], event: NostrEvent): Promise<boolean> {
+  /** Sends to exactly these relays; true with the first OK. `onAccept` hears of every relay that gives one. */
+  function send(urls: string[], event: NostrEvent, onAccept?: (url: string) => void): Promise<boolean> {
     return new Promise((resolve) => {
-      const errors: string[] = [];
-      let ok = false;
-
       void Promise.all(
         urls.map(async (url) => {
           const use = await client.use(url, async (line) => ({ sent: await line.send(event) }));
           if (use.state === 'aborted') return;
           if (use.state === 'used' && use.value.sent) {
-            ok = true;
             succeeded(url);
+            onAccept?.(url);
             resolve(true);
-          } else if (use.state === 'unreachable' || !use.lost) errors.push(url);
+          } else if (use.state === 'used' && use.refused) strike(url);
+          else void doubt(url);
         }),
-      ).then(() => {
-        failed(errors, ok);
-        resolve(false);
-      });
+      ).then(() => resolve(false));
     });
   }
 
@@ -383,7 +484,7 @@ export function createRelays(host: RelaysHost) {
 
   /** Asks one section for relay events; `urls`: what they name. */
   async function fetchRelayEvents(filter: NostrFilter): Promise<{ urls: Set<string>; complete: boolean }> {
-    const asked = await askOne(ofSection(section()), filter);
+    const asked = await askOne(filter);
     const urls = new Set<string>();
     for (const result of asked.values.flat()) if (result.status === 'relay') urls.add(result.url);
     return { urls, complete: asked.complete };
@@ -448,6 +549,7 @@ export function createRelays(host: RelaysHost) {
 
   function stop(): void {
     stopped = true;
+    stopping.abort();
     clearTimeout(sendTimer);
   }
 
@@ -462,7 +564,7 @@ export function createRelays(host: RelaysHost) {
     firstCarriers,
     matchRelays,
     /** A connection that is kept could not be made again. */
-    down: (url: string) => failed([url], false),
+    down: (url: string) => void doubt(url),
     /** The blocks of the pipeline changed. */
     blocksChanged: changed,
     add,

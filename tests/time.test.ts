@@ -7,7 +7,12 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTimeSync, validateOffsets, parseDateHeader, TIME_SYNC_CACHE_MS, type TimeSource } from '../src/orchestrator/TimeSync';
-import { validateEvent, liveExpiration, missionExpiration, MISSION_KIND, MISSION_GEOHASH_PRECISION } from '../src/orchestrator/SharedValidationRules';
+import {
+  validateEvent, liveExpiration, missionExpiration, missingFields, missingMissionFields, listingModelOf, offerSearchValues,
+  slotIds, freeSlot, LISTING_KIND, MISSION_KIND, MISSION_GEOHASH_PRECISION,
+} from '../src/orchestrator/SharedValidationRules';
+import { detailsFor } from '../src/hexmenu/domains';
+import { slotQueries } from '../src/orchestrator/tombstoneCheck';
 
 const MIN = 60_000;
 
@@ -164,7 +169,7 @@ function mission(sk: Uint8Array, dTag: string, createdAt: number) {
       kind: MISSION_KIND,
       created_at: createdAt,
       tags: [['d', dTag], ['t', 'mission'], ['expiration', String(missionExpiration(createdAt))], ['g', encode(10, 106, MISSION_GEOHASH_PRECISION)]],
-      content: JSON.stringify({ title: 't', description: 'd', lanes: {}, location: { kind: 'point', latitude: 10, longitude: 106 } }),
+      content: JSON.stringify({ title: 't', description: 'd', lanes: { brainstorming: 'https://example.org' }, location: { kind: 'point', latitude: 10, longitude: 106 }, uid: crypto.randomUUID() }),
     },
     sk,
   );
@@ -172,48 +177,123 @@ function mission(sk: Uint8Array, dTag: string, createdAt: number) {
 }
 
 /** A receiver whose validated time is `now`, with no relays to ask back. */
-const receiver = (now: number) => createPipeline({ getNow: async () => now, cachedNow: () => now, fetchAuthorEvents: async () => true, warn: () => {} });
-
-test('the limit count compares only the stamps of the sender: a receiver that is behind blocks nobody', async () => {
-  const T = 1_800_000_000;
-  const ttl = missionExpiration(0);
-  for (const behind of [0, 4, 600]) {
-    const sk = generateSecretKey();
-    const pipeline = receiver(T + 1 - behind);
-    // The first of three has run out for the sender one second before he publishes the fourth.
-    for (const [d, at] of [['a', T - ttl], ['b', T - 100], ['c', T - 100], ['d', T + 1]] as const) {
-      await pipeline.ingest(mission(sk, `${d}-${behind}`, at));
-      await pipeline.idle();
-    }
-    assert.equal(pipeline.isBlacklisted(getPublicKey(sk)), false, `${behind} s behind`);
-  }
-});
-
-test('four active at the same time are still a violation', async () => {
-  const T = 1_800_000_000;
-  const sk = generateSecretKey();
-  const pipeline = receiver(T);
-  for (let i = 0; i < 4; i++) {
-    await pipeline.ingest(mission(sk, `x${i}`, T - 50 + i));
-    await pipeline.idle();
-  }
-  assert.equal(pipeline.isBlacklisted(getPublicKey(sk)), true);
-});
+const receiver = (now: number) => createPipeline({ getNow: async () => now, cachedNow: () => now, warn: () => {} });
 
 test('a pubkey the person blocks is dropped with everything held of it; without a time nothing happens', async () => {
   const T = 1_800_000_000;
   const sk = generateSecretKey();
   const pubkey = getPublicKey(sk);
   const pipeline = receiver(T);
-  await pipeline.ingest(mission(sk, 'held', T - 10));
+  await pipeline.ingest(mission(sk, 'mission-0', T - 10));
 
   const offline = createPipeline({ getNow: async () => null, cachedNow: () => null });
   assert.equal(await offline.block(pubkey), false);
 
   assert.equal(await pipeline.block(pubkey), true);
-  assert.deepEqual((await pipeline.activeEntities(pubkey)).mission, []);
-  const next = await pipeline.ingest(mission(sk, 'later', T));
+  assert.equal(await pipeline.latestStamp(MISSION_KIND, pubkey, 'mission-0'), undefined);
+  const next = await pipeline.ingest(mission(sk, 'mission-1', T));
   assert.equal((next as any).reason, 'pubkey is blacklisted');
+});
+
+// ─── Fixed slots and required fields: one check for the forms and the receiver ───
+
+const T0 = Date.UTC(2027, 0, 10, 12, 0, 0) / 1000;
+const UID_A = '11111111-1111-4111-8111-111111111111';
+const PLACE = { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } };
+
+const modelOf = (domain: string, model: string) => listingModelOf(domain, model)!;
+const categoryOf = (domain: string, model: string) => detailsFor(modelOf(domain, model), 'offer').category!.options[0].id;
+
+/** A valid listing of Meal Sharing (it has a date), signed by `sk`. */
+function listing(sk: Uint8Array, over: { dTag?: string; content?: Record<string, unknown>; createdAt?: number; expiresAt?: number } = {}) {
+  const createdAt = over.createdAt ?? T0;
+  const content: Record<string, unknown> = {
+    title: 'Dinner', description: 'Soup', contact: '@me', categoryId: categoryOf('food', 'meal_sharing'), anypay: ['share', 'swap'],
+    date: '2027-01-11T18:00:00+07:00', timeZone: 'Asia/Ho_Chi_Minh', interactionMode: 'in_person', location: PLACE, uid: UID_A, ...over.content,
+  };
+  const g5 = encode(PLACE.point.latitude, PLACE.point.longitude, 5);
+  const expiresAt = over.expiresAt ?? Math.floor(Date.parse('2027-01-11T18:00:00+07:00') / 1000);
+  return finalizeEvent({
+    kind: LISTING_KIND,
+    created_at: createdAt,
+    tags: [
+      ['d', over.dTag ?? 'listing-0'], ['domain', 'food'], ['model', 'meal_sharing'], ['expiration', String(expiresAt)],
+      ...offerSearchValues(content).map((v) => ['m', v]), ['t', 'listing-meal_sharing'], ['g', g5], ['g', g5.slice(0, 4)],
+    ],
+    content: JSON.stringify(content),
+  }, sk);
+}
+
+const judged = (event: ReturnType<typeof listing>) => validateEvent(event, { nowSecs: T0 + 10 });
+
+test('slots: listing-0 … listing-9 and mission-0 … mission-2, the first free one is taken', () => {
+  assert.equal(slotIds('listing').length, 10);
+  assert.deepEqual(slotIds('mission'), ['mission-0', 'mission-1', 'mission-2']);
+  assert.equal(freeSlot('mission', new Set()), 'mission-0');
+  assert.equal(freeSlot('mission', new Set(['mission-0', 'mission-2'])), 'mission-1');
+  assert.equal(freeSlot('mission', new Set(slotIds('mission'))), null);
+});
+
+test('a listing on a slot with every field is valid; another d tag or a missing random number is a violation', () => {
+  const sk = generateSecretKey();
+  assert.equal(judged(listing(sk)).ok, true);
+  assert.equal(judged(listing(sk, { dTag: 'listing-9' })).ok, true);
+  for (const over of [{ dTag: 'listing-10' }, { dTag: 'listing-x' }, { content: { uid: 'x' } }]) {
+    const verdict = judged(listing(sk, over));
+    assert.equal(verdict.ok, false, JSON.stringify(over));
+    assert.equal((verdict as any).blacklist, true);
+  }
+});
+
+test('every field of the form is required: a listing that lacks one is a violation', () => {
+  const sk = generateSecretKey();
+  for (const field of ['title', 'description', 'contact', 'categoryId', 'anypay', 'date']) {
+    const verdict = judged(listing(sk, { content: { [field]: field === 'anypay' ? [] : '' }, expiresAt: T0 + 3 * 86400 }));
+    assert.equal(verdict.ok, false, field);
+    assert.equal((verdict as any).blacklist, true, field);
+    assert.match((verdict as any).reason, /required field/, field);
+  }
+});
+
+test('Meal Sharing runs out at its date, three days ahead at most', () => {
+  const sk = generateSecretKey();
+  const at = Math.floor(Date.parse('2027-01-11T18:00:00+07:00') / 1000);
+  assert.equal(judged(listing(sk, { expiresAt: at })).ok, true);
+  assert.equal(judged(listing(sk, { expiresAt: T0 + 3 * 86400 })).ok, false);
+  assert.equal(judged(listing(sk, { content: { date: '2027-01-20T18:00:00+07:00' } })).ok, false);
+});
+
+test('a search can leave the date open, an offer cannot', () => {
+  const model = modelOf('food', 'meal_sharing');
+  const values = { categoryId: categoryOf('food', 'meal_sharing'), title: 't', description: 'd', contact: 'c' };
+  assert.ok(!missingFields(model, 'search', values, PLACE, ['share']).includes('date'));
+  assert.ok(missingFields(model, 'offer', values, PLACE, ['share']).includes('date'));
+});
+
+test('a mission needs title, description, brainstorming link and location', () => {
+  const full = { title: 't', description: 'd', lanes: { brainstorming: 'https://example.org' }, location: { kind: 'point' } };
+  assert.deepEqual(missingMissionFields(full), []);
+  assert.deepEqual(missingMissionFields({ title: ' ', description: '', lanes: { brainstorming: '' }, location: null }), ['title', 'description', 'brainstorming', 'location']);
+});
+
+test('a slot holds the newest event only; its tombstone and the entry before it share the slot', async () => {
+  const sk = generateSecretKey();
+  const pubkey = getPublicKey(sk);
+  const pipeline = receiver(T0 + 60);
+  await pipeline.ingest(JSON.stringify(listing(sk)));
+  assert.equal(await pipeline.latestStamp(LISTING_KIND, pubkey, 'listing-0'), T0);
+  const other = await pipeline.ingest(JSON.stringify(listing(sk, { createdAt: T0 + 5, content: { uid: '22222222-2222-4222-8222-222222222222', title: 'Lunch' } })));
+  assert.equal((other as any).status, 'stored');
+  assert.equal(await pipeline.latestStamp(LISTING_KIND, pubkey, 'listing-0'), T0 + 5);
+});
+
+test('a slot question: one filter per slot number, in packets of 100 entries', () => {
+  const keys = Array.from({ length: 150 }, (_, i) => ({ author: `a${i}`, dTag: `listing-${i % 10}` }));
+  const queries = slotQueries(keys, LISTING_KIND, T0);
+  assert.equal(queries.length, 2);
+  assert.ok(queries.every((filters) => filters.length <= 10));
+  assert.equal(queries[0].reduce((n, f) => n + f.authors!.length, 0), 100);
+  assert.ok(queries.flat().every((f) => (f['#d'] as string[]).length === 1 && f.since === T0));
 });
 
 test('guard: the device clock is read only in TimeSync.ts', () => {

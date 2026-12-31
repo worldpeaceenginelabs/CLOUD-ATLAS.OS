@@ -1,46 +1,39 @@
 /**
- * tombstoneCheck.ts — Builds the filters that ask relays "were THESE
- * listings deleted?". A tombstone replaces its listing on the relay and
- * carries nothing about the listing's segment, so it cannot be found by
- * model/category/area — but it shares author and `d` tag with the listing,
- * and we know those for every listing we show. Each filter comes with the
- * listings it asks about, so the caller can tell which of them were
- * answered. Pure.
+ * tombstoneCheck.ts — Builds the question "what is on these slots now?". An
+ * entry and its tombstone share author, kind and `d` tag (the slot), so this
+ * one question answers both: whether an entry we hold was deleted or replaced
+ * by another, and what a slot holds that we do not have yet. It serves the
+ * search, the mission sync, publishing and links. Pure.
  */
 
 import type { NostrFilter } from '../nostr';
 
-export interface ListingKey {
+export interface SlotKey {
   author: string;
   dTag: string;
 }
 
-export interface TombstoneBlock<T extends ListingKey> {
-  /** The listings this block's filter asks about. */
-  keys: T[];
-  filter: NostrFilter;
-}
+/** Entries per request. */
+const SLOT_BLOCK = 100;
 
-/** Splits `keys` into blocks of at most `blockSize` listings, one filter each. */
-export function tombstoneBlocks<T extends ListingKey>(
-  keys: T[],
-  options: { kind: number; deletionTag: string; blockSize: number },
-): TombstoneBlock<T>[] {
-  const blocks: TombstoneBlock<T>[] = [];
+/**
+ * One request per block of `keys`: one filter per slot, with the authors of
+ * the block who have something there. `since`: the oldest `created_at` that
+ * can still matter.
+ */
+export function slotQueries(keys: readonly SlotKey[], kind: number, since: number): NostrFilter[][] {
+  const queries: NostrFilter[][] = [];
 
-  for (let i = 0; i < keys.length; i += options.blockSize) {
-    const block = keys.slice(i, i + options.blockSize);
+  for (let i = 0; i < keys.length; i += SLOT_BLOCK) {
+    const authors = new Map<string, Set<string>>();
 
-    blocks.push({
-      keys: block,
-      filter: {
-        kinds: [options.kind],
-        authors: [...new Set(block.map((k) => k.author))],
-        '#d': [...new Set(block.map((k) => k.dTag))],
-        '#t': [options.deletionTag],
-      },
-    });
+    for (const { author, dTag } of keys.slice(i, i + SLOT_BLOCK)) {
+      if (!authors.has(dTag)) authors.set(dTag, new Set());
+      authors.get(dTag)!.add(author);
+    }
+
+    queries.push([...authors].map(([dTag, who]) => ({ kinds: [kind], authors: [...who], '#d': [dTag], since })));
   }
 
-  return blocks;
+  return queries;
 }

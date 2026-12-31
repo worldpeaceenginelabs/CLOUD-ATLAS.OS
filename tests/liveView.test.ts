@@ -3,11 +3,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { liveMap, liveView } from '../src/live/liveView';
 import { airDistance, distanceLabel } from '../src/hexmenu/Location';
-import type { LiveRecord } from '../src/orchestrator/appStore';
-import { validatePositionPlaintext, validateEvent, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
+import type { LiveRecord, ListingRecord } from '../src/orchestrator/appStore';
+import { matchesSearch, searchFilter, segmentKey, type ListingSearch } from '../src/orchestrator/listingView';
+import { offerSearchValues } from '../src/orchestrator/SharedValidationRules';
+import { linkMatches, parseDeepLinkPath } from '../src/shared/windowLock';
+import { encode } from '../src/orchestrator/geohash';
+import { validatePositionPlaintext, validateEvent, missingFields, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
 import { PICKUP_MAX_SHIFT_M, pickupAllowed } from '../src/live/liveRoutePick';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
-import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, isDetailsComplete, vehicleIdsOf } from '../src/hexmenu/domains';
+import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, vehicleIdsOf, type ModelConfig } from '../src/hexmenu/domains';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
 
@@ -207,6 +211,10 @@ test('claim rules: category and AnyPay tags are required and match the content; 
   assert.equal(judge(claim({ ...content, status: 'matched' }, tags, 61)), false);
 });
 
+/** Whether the Details of this form are complete (location and AnyPay are their own steps). */
+const detailsComplete = (model: ModelConfig, action: 'offer' | 'search', values: Record<string, unknown>) =>
+  missingFields(model, action, values, null, null).every((field) => field === 'location' || field === 'anypay');
+
 test('the vehicle: "both" stands for every vehicle, and without a choice the details are not complete', () => {
   assert.deepEqual(vehicleIdsOf('both'), ['motorbike', 'car']);
   assert.deepEqual(vehicleIdsOf('car'), ['car']);
@@ -214,10 +222,9 @@ test('the vehicle: "both" stands for every vehicle, and without a choice the det
   assert.deepEqual(vehicleIdsOf('bus'), []);
   const model = DOMAINS.flatMap((d) => d.models).find((m) => m.id === 'ridehailing')!;
   for (const action of ['search', 'offer'] as const) {
-    const schema = detailsFor(model, action);
     const values = action === 'search' ? { categoryId: 'person' } : { categoryIds: ['person'], plate: 'ABC 123' };
-    assert.equal(isDetailsComplete(schema, values), false, `${action}: no vehicle yet`);
-    assert.equal(isDetailsComplete(schema, { ...values, vehicle: 'car' }), true, `${action}: with a vehicle`);
+    assert.equal(detailsComplete(model, action, values), false, `${action}: no vehicle yet`);
+    assert.equal(detailsComplete(model, action, { ...values, vehicle: 'car' }), true, `${action}: with a vehicle`);
   }
   assert.equal(detailsFor(model, 'search').description, undefined, 'the rider has no free text');
   assert.ok(RIDE_CARGO_CATEGORIES.find((c) => c.id === 'food')?.unavailable, 'food is on hold');
@@ -308,12 +315,11 @@ test('a pickup is valid up to 50 m from the live position, not further', () => {
 
 test('the driver must give a plate to offer rides; color is optional', () => {
   const model = DOMAINS.flatMap((d) => d.models).find((m) => m.id === 'ridehailing')!;
-  const offer = detailsFor(model, 'offer');
   const values = { categoryIds: ['person'], vehicle: 'car' };
-  assert.equal(isDetailsComplete(offer, values), false, 'no plate');
-  assert.equal(isDetailsComplete(offer, { ...values, plate: '  ' }), false, 'a blank plate');
-  assert.equal(isDetailsComplete(offer, { ...values, plate: 'ABC 123' }), true);
-  assert.equal(isDetailsComplete(detailsFor(model, 'search'), { categoryId: 'person', vehicle: 'car' }), true, 'the rider gives none');
+  assert.equal(detailsComplete(model, 'offer', values), false, 'no plate');
+  assert.equal(detailsComplete(model, 'offer', { ...values, plate: '  ' }), false, 'a blank plate');
+  assert.equal(detailsComplete(model, 'offer', { ...values, plate: 'ABC 123' }), true);
+  assert.equal(detailsComplete(model, 'search', { categoryId: 'person', vehicle: 'car' }), true, 'the rider gives none');
 });
 
 test('the vehicle in a position: plate and color, within their limits', () => {
@@ -403,4 +409,61 @@ test('the driver can share the ride with his own vehicle and the route of the re
 
   assert.equal(matched({}).shareRide, null, 'no vehicle on this device, nothing to share');
   assert.equal(matched({ vehicle: null }).shareRide, null);
+});
+
+// ─── The listing search and what a link means ───
+
+const HERE = { latitude: 10.3157, longitude: 123.8854 };
+const AIRPORT = { latitude: 10.3075, longitude: 123.979 };
+const FAR = { latitude: 11.0, longitude: 124.6 };
+
+const rideOffer = (over: Record<string, unknown> = {}): ListingRecord => ({
+  kind: 'listing', id: 'a'.repeat(64) + ':listing-0', author: 'a'.repeat(64), dTag: 'listing-0', uid: '11111111-1111-4111-8111-111111111111',
+  eventId: 'e', createdAt: 1, expiresAt: 2, domain: 'move', model: 'route_sharing', location: HERE,
+  content: {
+    title: 'To the airport', categoryIds: ['person'], anypay: ['free', 'share'], date: '2027-01-15T18:00:00+07:00',
+    interactionMode: 'in_person', location: { geometry: 'route', from: HERE, to: AIRPORT }, ...over,
+  },
+}) as ListingRecord;
+
+const search = (over: Record<string, unknown> = {}, scope: 'nearby' | 'wider' = 'nearby'): ListingSearch => ({
+  mode: 'map', model: 'route_sharing', scope,
+  cell5: encode(HERE.latitude, HERE.longitude, 5), cell4: encode(HERE.latitude, HERE.longitude, 4),
+  content: { categoryIds: ['person'], anypay: ['share'], location: { geometry: 'route', from: HERE, to: AIRPORT }, ...over },
+});
+
+test('search: a shared AnyPay method is enough, none is not', () => {
+  assert.equal(matchesSearch(rideOffer(), search()), true);
+  assert.equal(matchesSearch(rideOffer(), search({ anypay: ['zerodollar'] })), false);
+});
+
+test('search: the destination must lie in the same cell, the wider search takes the larger one', () => {
+  const near = { latitude: AIRPORT.latitude + 0.06, longitude: AIRPORT.longitude };
+  const nearby = { location: { geometry: 'route', from: HERE, to: near } };
+  assert.equal(matchesSearch(rideOffer(), search(nearby)), false);
+  assert.equal(matchesSearch(rideOffer(), search(nearby, 'wider')), true);
+  assert.equal(matchesSearch(rideOffer(), search({ location: { geometry: 'route', from: HERE, to: FAR } }, 'wider')), false);
+});
+
+test('search: without a date every one, with a date only that day', () => {
+  assert.equal(matchesSearch(rideOffer(), search({ day: '2027-01-15' })), true);
+  assert.equal(matchesSearch(rideOffer(), search({ day: '2027-01-16' })), false);
+});
+
+test('search: the relays are asked with three tag filters, and every criterion is part of what counts as loaded', () => {
+  const filter = searchFilter(search({ day: '2027-01-15' }));
+  assert.equal(Object.keys(filter).filter((key) => key.startsWith('#')).length, 3);
+  assert.ok((filter['#m'] as string[]).every((value) => offerSearchValues(rideOffer().content).includes(value)));
+  const keys = [search(), search({ anypay: ['free'] }), search({ day: '2027-01-15' }), search({}, 'wider')].map((s) => segmentKey(s));
+  assert.equal(new Set(keys).size, keys.length);
+});
+
+test('a link names author, slot and random number; another entry on the slot is not what it means', () => {
+  const record = rideOffer();
+  const link = parseDeepLinkPath(`/move/${record.author}/listing-0/${record.uid}`)!;
+  assert.equal(linkMatches(link, record), true);
+  assert.equal(linkMatches(link, { ...record, uid: '22222222-2222-4222-8222-222222222222' }), false);
+  assert.equal(linkMatches({ ...link, domain: 'food' }, record), false);
+  assert.equal(parseDeepLinkPath(`/move/${record.author}/listing-10/${record.uid}`), null);
+  assert.equal(parseDeepLinkPath(`/move/${record.author}/listing-0`), null);
 });

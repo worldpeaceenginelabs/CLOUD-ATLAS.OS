@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 
 /** The half of each relay of the start list: every section has relays of both. */
 const HALF = new Map(JSON.parse(readFileSync('update/relays.json', 'utf8')).map(([url, , half]) => [url, half]));
+const SECTION = new Map(JSON.parse(readFileSync('update/relays.json', 'utf8')).map(([url, section]) => [url, section]));
 
 /** Waits until the relay holds a claim with this `t` prefix (searching is shown before the claim has arrived). */
 async function claimOnRelay(relay, prefix) {
@@ -530,7 +531,7 @@ test('somebody who pays differently is not seen', async () => {
   try {
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
-    driver.send({ cmd: 'submit', action: 'offer', payload: { tags: [['domain', 'move'], ['model', 'ridehailing'], ['anypay', 'swap']], content: JSON.stringify(DRIVER_CONTENT) } });
+    driver.send({ cmd: 'submit', action: 'offer', payload: { tags: [['domain', 'move'], ['model', 'ridehailing']], content: JSON.stringify({ ...DRIVER_CONTENT, anypay: ['swap'] }) } });
     await driver.waitFor((p) => p.live?.status === 'searching', 'driver searching');
     await sleep(2500);
     assert.equal(driver.live.offer, null);
@@ -1027,13 +1028,16 @@ test('an accept that cannot go out is given up after the wait; the rider is offe
 const state = (p) => p.states.at(-1);
 const missionsOnRelay = (relay) => [...relay.events.values()].filter((e) => e.kind === 30080);
 const isDeleted = (e) => e.tags.some((t) => t[0] === 't' && t[1] === 'DELETE');
+/** The missions the relay holds that are not deletions, and the slot of an event. */
+const liveMissions = (relay) => missionsOnRelay(relay).filter((e) => !isDeleted(e));
+const slotOf = (e) => e.tags.find((t) => t[0] === 'd')[1];
 const offerListing = (peer) =>
   peer.send({
     cmd: 'submit',
     action: 'offer',
     payload: {
-      tags: [['domain', 'goods'], ['model', 'goods_sharing'], ['anypay', 'share']],
-      content: JSON.stringify({ title: 'Ladder', categoryId: 'tools-equipment', interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } }),
+      tags: [['domain', 'goods'], ['model', 'goods_sharing']],
+      content: JSON.stringify({ title: 'Ladder', description: 'Three metres', contact: '@me', anypay: ['share'], categoryId: 'tools-equipment', interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } }),
     },
   });
 
@@ -1043,14 +1047,14 @@ test('a mission that no relay confirms is not published; a second try does not a
     // The worst case: the relay took it, only its answer is lost.
     relay.faults.handle = () => 'silent';
     me.publishMission('Beach cleanup');
-    await me.waitFor((p) => state(p)?.lastError === 'Failed to publish mission — not enough relays confirmed it.', 'the failure', 12000);
+    await me.waitFor((p) => state(p)?.lastError === 'Failed to publish mission — not enough relays confirmed it.', 'the failure', 25000);
     assert.equal(state(me).inFlight, false);
 
     await sleep(1100); // a newer created_at, or the relay keeps the older one
     relay.faults.handle = (url) => (HALF.get(url) === 0 ? 'ok' : 'silent');
     me.publishMission('Beach cleanup');
-    await me.waitFor((p) => state(p).missions === 1 && !state(p).inFlight, 'published', 12000);
-    assert.equal(missionsOnRelay(relay).length, 1);
+    await me.waitFor((p) => state(p).missions === 1 && !state(p).inFlight, 'published', 30000);
+    assert.equal(liveMissions(relay).length, 1);
   } finally { close(); }
 });
 
@@ -1103,25 +1107,150 @@ test('the own listings are fetched at app start: a device that lost them has the
   } finally { close(); }
 });
 
-test('Delete: gone here at once, stays gone over a reload, and goes out once a relay answers', async () => {
+test('Delete: without any relay nothing changes and the person is told', async () => {
   const { relay, peers: [me], close } = await setup(['me']);
   try {
     me.publishMission('Beach cleanup');
     await me.waitFor((p) => state(p)?.missions === 1 && !state(p).inFlight, 'published', 12000);
     const [id] = state(me).missionIds;
 
+    await sleep(1100);
     relay.faults.handle = () => 'drop';
     me.send({ cmd: 'delete', kind: 'mission', id });
-    await me.waitFor((p) => state(p).missions === 0, 'gone here', 3000);
-    await sleep(500);
-    assert.ok(!missionsOnRelay(relay).some(isDeleted), 'the relay has not heard of it');
+    await me.waitFor((p) => state(p).lastError === "Couldn't reach any relay — try again.", 'the reason', 20000);
+    assert.equal(state(me).missions, 1);
+    assert.deepEqual(state(me).deleting, []);
+    assert.ok(!missionsOnRelay(relay).some(isDeleted));
+  } finally { close(); }
+});
+
+test('Delete: "Deleting…" until every section has confirmed, also after a restart; the slot stays taken', async () => {
+  const { relay, peers: [me], close } = await setup(['me']);
+  try {
+    me.publishMission('Beach cleanup');
+    await me.waitFor((p) => state(p)?.missions === 1 && !state(p).inFlight, 'published', 12000);
+    const [id] = state(me).missionIds;
+
+    await sleep(1100);
+    // One section does not take the marker.
+    relay.faults.handle = (url, e) => (isDeleted(e) && SECTION.get(url) === 3 ? 'drop' : 'ok');
+    me.send({ cmd: 'delete', kind: 'mission', id });
+    await me.waitFor((p) => state(p).deleting?.includes(id), 'deleting', 3000);
+    await sleep(1000);
+    assert.equal(state(me).missions, 1, 'still there');
 
     await me.reload();
-    await sleep(3000); // the relays still hand out the mission
-    assert.equal(state(me)?.missions ?? 0, 0, 'it does not come back');
+    await me.waitFor((p) => state(p)?.missions === 1 && state(p).deleting.includes(id), 'still deleting after the restart', 12000);
+
+    me.publishMission('Second one');
+    await me.waitFor((p) => state(p).missions === 2 && !state(p).inFlight, 'published', 12000);
+    assert.ok(state(me).missionIds.some((other) => other.endsWith(':mission-1')), 'not on the slot that is being deleted');
 
     relay.faults.handle = () => 'ok';
-    await sleepUntil(() => missionsOnRelay(relay).every(isDeleted), 'the deletion arrived', 30000);
-    assert.equal(state(me)?.missions ?? 0, 0);
+    await me.waitFor((p) => state(p).missions === 1 && !state(p).deleting.length, 'gone once all confirmed', 40000);
+    assert.ok(!state(me).missionIds.includes(id));
+  } finally { close(); }
+});
+
+test('the most entries allowed at once: a fourth mission is not published', async () => {
+  const { relay, peers: [me], close } = await setup(['me']);
+  try {
+    for (const [i, title] of ['One', 'Two', 'Three'].entries()) {
+      me.publishMission(title);
+      await me.waitFor((p) => state(p)?.missions === i + 1 && !state(p).inFlight, title, 12000);
+    }
+    assert.deepEqual(liveMissions(relay).map(slotOf).sort(), ['mission-0', 'mission-1', 'mission-2']);
+    me.publishMission('Four');
+    await me.waitFor((p) => state(p).lastError === 'You already have 3 active missions, the most allowed at once. Delete one first.', 'the reason', 12000);
+    assert.equal(liveMissions(relay).length, 3);
+  } finally { close(); }
+});
+
+test('a publish that the app does not live to finish is undone at the next start', async () => {
+  const { relay, peers: [me], close } = await setup(['me']);
+  try {
+    relay.faults.handle = () => 'silent';
+    me.publishMission('Beach cleanup');
+    await me.waitFor((p) => state(p)?.inFlight, 'publishing');
+    await sleepUntil(() => liveMissions(relay).length === 1, 'the relay has taken it', 12000);
+
+    relay.faults.handle = () => 'ok';
+    await me.reload();
+    await me.waitFor((p) => /^Publishing of “Beach cleanup” was interrupted/.test(state(p)?.lastError ?? ''), 'the message', 12000);
+    await sleepUntil(() => liveMissions(relay).length === 0, 'undone at the relay', 30000);
+    assert.equal(state(me).missions ?? 0, 0);
+  } finally { close(); }
+});
+
+test('an entry that one of the own devices deleted is gone on the other when it asks again', async () => {
+  const { peers: [me], close } = await setup(['me']);
+  try {
+    offerListing(me);
+    await me.waitFor((p) => state(p)?.listingIds.length === 1 && !state(p).inFlight, 'published', 12000);
+    const [id] = state(me).listingIds;
+
+    await sleep(1100);
+    me.send({ cmd: 'delete', kind: 'listing', id });
+    await me.waitFor((p) => state(p).listingIds.length === 0, 'gone once all confirmed', 12000);
+    await me.reload();
+    await sleep(3000);
+    assert.equal(state(me)?.listingIds.length ?? 0, 0);
+  } finally { close(); }
+});
+
+const search = (peer, anypay) =>
+  peer.send({
+    cmd: 'submit',
+    action: 'search',
+    payload: {
+      tags: [['domain', 'goods'], ['model', 'goods_sharing']],
+      content: JSON.stringify({ categoryId: 'tools-equipment', anypay, interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } }),
+    },
+  });
+
+test('a search finds another\'s listing by its AnyPay method, and no longer shows it once it was deleted', async () => {
+  const { peers: [owner, seeker], close } = await setup(['owner', 'seeker']);
+  try {
+    offerListing(owner);
+    await owner.waitFor((p) => state(p)?.listingIds.length === 1 && !state(p).inFlight, 'published', 12000);
+    const [id] = state(owner).listingIds;
+
+    search(seeker, ['swap']);
+    await seeker.waitFor((p) => state(p)?.rows && !state(p).inFlight, 'the other method', 20000);
+    assert.deepEqual(state(seeker).rows, []);
+
+    search(seeker, ['swap', 'share']);
+    await seeker.waitFor((p) => state(p)?.rows?.includes(id) && !state(p).inFlight, 'found', 20000);
+    assert.ok(state(seeker).listingIds.includes(id), 'on the map');
+
+    await sleep(1100);
+    owner.send({ cmd: 'delete', kind: 'listing', id });
+    await owner.waitFor((p) => state(p).listingIds.length === 0, 'deleted', 12000);
+
+    search(seeker, ['share']);
+    await seeker.waitFor((p) => state(p)?.rows?.length === 0 && !state(p).listingIds.length && !state(p).inFlight, 'gone', 20000);
+  } finally { close(); }
+});
+
+test('a link opens the entry it means; once that is deleted, the person is told', async () => {
+  const { peers: [owner], addPeer, close } = await setup(['owner']);
+  try {
+    owner.publishMission('Beach cleanup');
+    await owner.waitFor((p) => state(p)?.missions === 1 && !state(p).inFlight, 'published', 12000);
+    const [id] = state(owner).missionIds;
+    const [link] = state(owner).links;
+
+    const reader = await addPeer('reader');
+    reader.send({ cmd: 'link', path: link });
+    await reader.waitFor((p) => state(p)?.opened === id, 'opened', 20000);
+
+    await sleep(1100);
+    owner.send({ cmd: 'delete', kind: 'mission', id });
+    await owner.waitFor((p) => state(p).missions === 0, 'deleted', 12000);
+
+    // The reader still has it: the link asks again, and it goes.
+    reader.send({ cmd: 'link', path: link });
+    await reader.waitFor((p) => state(p).missions === 0, 'gone', 20000);
+    await reader.waitFor((p) => state(p).lastError === 'This mission is no longer available.', 'the reason', 20000);
   } finally { close(); }
 });

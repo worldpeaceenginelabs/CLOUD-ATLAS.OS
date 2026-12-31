@@ -25,7 +25,8 @@
   // form (Mission only, for now — Listing never had an edit
   // capability to begin with, so there's nothing to move over for them);
   // Save sends a mission request, Delete a delete request (requestMission,
-  // requestDelete). The actual publish/tombstone stays entirely in
+  // requestDelete). After a Delete the panel stays, saying "Deleting…", until
+  // the Store drops the record. The actual publish/tombstone stays entirely in
   // Orchestrator's existing flow.
   //
   // Marketing is shown to everyone on Listing/Mission records: the owner
@@ -43,7 +44,8 @@
   //
   // Locking: while a workflow runs (`$appStore.inFlight`) or this panel's own Save is
   // still waiting for its outcome (`saving`), every owner action — Edit,
-  // Marketing, Delete and the whole edit form — is disabled. Close stays
+  // Marketing, Delete and the whole edit form — is disabled; while the record
+  // is being deleted, Edit and Delete are. Close stays
   // available: it changes nothing and must never trap the person during a
   // long relay round trip.
   //
@@ -68,14 +70,14 @@
   } from '../orchestrator/appStore';
   import { pick } from './api';
   import LocationSelected from '../hexmenu/LocationSelected.svelte';
-  import { selectedCard, type LocationResult } from '../hexmenu/Location';
+  import { selectedCard, selectedRouteCards, type LocationResult } from '../hexmenu/Location';
   import MissionForm, { LANES, type LaneId } from '../missions/MissionForm.svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import { formatExpiry } from '../shared/formatExpiry';
   import { shell } from '../shared/shell';
   import { getNow } from '../orchestrator/TimeSync';
-  import { describeLocalTime } from '../orchestrator/SharedValidationRules';
-  import { INTERACTION_MODE_LABELS, type InteractionMode } from '../hexmenu/domains';
+  import { describeLocalTime, missingMissionFields, routeOf } from '../orchestrator/SharedValidationRules';
+  import { ANYPAY_OPTIONS, INTERACTION_MODE_LABELS, type InteractionMode } from '../hexmenu/domains';
   import { ENTITY_OWNER_STEPS, ENTITY_VISITOR_STEPS } from '../onboarding/entitySteps';
   import { isSet } from '../orchestrator/deviceStore';
 
@@ -118,6 +120,7 @@
       domain: record.kind === 'mission' ? 'mission' : record.domain,
       author: record.author,
       dTag: record.dTag,
+      uid: record.uid,
       title: marketingLabel,
     });
   }
@@ -185,9 +188,19 @@
   };
   let pickedLocation: MissionLocation | null = null;
   // A listing stores a point without a kind, and may have none; a mission's location carries its kind.
-  $: shownCard = !record?.location
+  // A listing with a route shows both of its ends instead.
+  $: routeEnds = record?.kind === 'listing' ? routeOf(record.content.location) : null;
+  $: routeCards = routeEnds ? selectedRouteCards(routeEnds.from, routeEnds.to) : null;
+  $: shownCard = !record?.location || routeEnds
     ? null
     : selectedCard(record.kind === 'mission' ? record.location : { kind: 'point', ...record.location });
+
+  $: anypayLabel = record?.kind === 'listing'
+    ? ANYPAY_OPTIONS.filter((option) => (record as ListingRecord).content.anypay instanceof Array
+        && ((record as ListingRecord).content.anypay as string[]).includes(option.id))
+        .map((option) => option.label)
+        .join(', ')
+    : '';
   /** The location dialog is open for this panel's edit form. */
   $: locationPickerOpen = $appStore.locationPick?.asker === 'entity';
 
@@ -218,49 +231,24 @@
 
   // ─── Save / lock state ──────────────────────────────────────────────────
   //
-  // Save no longer leaves edit mode on the spot (that showed the *old*
-  // record until the publish had round-tripped through the relays, and lost
+  // Save does not leave edit mode on the spot (that would show the *old*
+  // record until the publish has round-tripped through the relays, and lose
   // the input if it failed). It stays in the — now locked — form until the
-  // outcome is known:
-  //   • the record's eventId changed → the new version came back through the
-  //     Store, `record` already carries it → leave edit mode;
-  //   • the workflow ended without a new version (failed / aborted) → unlock
-  //     and stay in the form with the input intact (the reason shows in
-  //     Orchestrator's own status pill).
-  let saving = false;
-  let saveBaseEventId: string | null = null;
-  let sawBusy = false;
-  let saveGraceTimer: ReturnType<typeof setTimeout> | undefined;
+  // Store says what became of it (`missionSave`): saved → leave edit mode;
+  // failed → unlock and stay in the form with the input intact (the reason
+  // shows in Orchestrator's own status pill).
 
-  /** If no workflow ever starts (e.g. Orchestrator refused up front), don't stay locked forever. */
-  const SAVE_START_GRACE_MS = 2000;
+  /** The number of the save this panel is waiting for. */
+  let sent: number | null = null;
+  $: save = sent !== null && $appStore.missionSave?.nonce === sent ? $appStore.missionSave.status : null;
+  $: saving = save === 'saving';
+  $: if (save === 'saved') editing = false;
 
   $: locked = busy || saving;
+  /** The record is being deleted: not every section of relays has confirmed it yet. */
+  $: deleting = !!record && $appStore.deleting.includes(record.id);
 
-  $: if (saving) {
-    if (busy) sawBusy = true;
-
-    if (record && record.eventId !== saveBaseEventId) {
-      finishSave(true);
-    } else if (sawBusy && !busy) {
-      finishSave(false);
-    }
-  }
-
-  function finishSave(success: boolean) {
-    clearTimeout(saveGraceTimer);
-    saving = false;
-    sawBusy = false;
-    if (success) editing = false;
-  }
-
-  onDestroy(() => clearTimeout(saveGraceTimer));
-
-  $: formValid =
-    title.trim().length > 0 &&
-    description.trim().length > 0 &&
-    links.brainstorming.trim().length > 0 &&
-    pickedLocation !== null;
+  $: formValid = missingMissionFields({ title, description, lanes: links, location: pickedLocation }).length === 0;
 
   // Not part of the picking session (that's entirely Location.svelte's
   // job now, delegated the same way SwarmGovernance.svelte does) — this
@@ -298,7 +286,7 @@
 
   function startEdit() {
     if (inBrowser) return showAppOnly();
-    if (locked || !record || record.kind !== 'mission') return;
+    if (locked || deleting || !record || record.kind !== 'mission') return;
     loadFormFrom(record);
     editing = true;
   }
@@ -316,17 +304,8 @@
 
     clearPickerPreview();
 
-    saveBaseEventId = record.eventId;
-    sawBusy = false;
-    saving = true;
-
-    clearTimeout(saveGraceTimer);
-    saveGraceTimer = setTimeout(() => {
-      if (saving && !sawBusy) finishSave(false);
-    }, SAVE_START_GRACE_MS);
-
-    requestMission({
-      dTag: record.dTag,
+    sent = requestMission({
+      edit: { id: record.id, uid: record.uid },
       title: title.trim(),
       description: description.trim(),
       location: pickedLocation,
@@ -350,9 +329,9 @@
 
   function deleteRecord() {
     if (inBrowser) return showAppOnly();
-    if (locked || !record) return;
+    if (locked || deleting || !record) return;
+    // The panel stays; it goes with the record, once every section of relays has confirmed.
     requestDelete(record.id, record.kind);
-    close(); // optimistic — the record disappears from the map once the tombstone round-trips; no reason to keep showing it now
   }
 
   function onKeydown(e: KeyboardEvent) {
@@ -364,13 +343,6 @@
   /** `some_id` / `some-id` -> `some id`. IDs in this app use either separator depending on where they come from. */
   function humanize(s: string): string {
     return s.replace(/[_-]/g, ' ');
-  }
-
-  function titleOf(r: ListingRecord | MissionRecord): string {
-    if (r.kind === 'mission') return r.content.title || 'Mission';
-    const content = r.content as Record<string, unknown>;
-    if (typeof content?.title === 'string' && content.title) return content.title;
-    return humanize(r.model);
   }
 
   function categoryOf(r: ListingRecord | MissionRecord): string | null {
@@ -421,7 +393,7 @@
     {:else}
       <div class="scroll">
         <!-- ─── Read-only record view ─────────────────────────────────── -->
-        <h2 class="title">{titleOf(record)}</h2>
+        <h2 class="title">{record.content.title}</h2>
 
         {#if record.kind !== 'mission'}
           <div class="model">{record.model.replace(/_/g, ' ')}</div>
@@ -458,6 +430,13 @@
               </div>
             {/if}
 
+            {#if anypayLabel}
+              <div class="field">
+                <span class="label">AnyPay</span>
+                <span class="value">{anypayLabel}</span>
+              </div>
+            {/if}
+
             <div class="field">
               <span class="label">Participation</span>
               <span class="value">{interactionModeLabel}</span>
@@ -465,7 +444,11 @@
           </div>
         {/if}
 
-        {#if $shownCard}
+        {#if routeCards && $routeCards}
+          <div class="place">
+            <LocationSelected cards={$routeCards} />
+          </div>
+        {:else if $shownCard}
           <div class="place">
             <LocationSelected cards={[$shownCard]} />
           </div>
@@ -496,10 +479,10 @@
         {#if isOwner}
           <div class="owner-actions">
             {#if record.kind === 'mission'}
-              <button class="owner-btn edit" disabled={locked} on:click={startEdit}>Edit</button>
+              <button class="owner-btn edit" disabled={locked || deleting} on:click={startEdit}>Edit</button>
             {/if}
             <button class="owner-btn marketing" data-onboarding="entity-marketing" disabled={locked} on:click={showMarketing}>{marketingLabel}</button>
-            <button class="owner-btn delete" disabled={locked} on:click={deleteRecord}>Delete</button>
+            <button class="owner-btn delete" disabled={locked || deleting} on:click={deleteRecord}>{deleting ? 'Deleting…' : 'Delete'}</button>
           </div>
         {:else}
           <!-- Non-owner: same Marketing panel, just labelled "Share". -->

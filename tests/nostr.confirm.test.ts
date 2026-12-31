@@ -49,7 +49,7 @@ test('a relay is connected for its job and let go after it', async () => {
   const r = await relay();
   const c = client();
   const use = await c.use(r.url, (line) => line.send(event(c)));
-  assert.deepEqual(use, { state: 'used', value: true, lost: false });
+  assert.deepEqual(use, { state: 'used', value: true, lost: false, refused: false });
   assert.deepEqual(c.getConnectedRelayUrls(), []);
   c.disconnect();
   r.close();
@@ -78,6 +78,31 @@ test('a request ends with EOSE, without one it is incomplete after its time', as
   assert.deepEqual(answers.map((u) => u.state === 'used' && u.value.complete), [true, false]);
   c.disconnect();
   rs.forEach((r) => r.close());
+});
+
+test('one request can carry several filters; CLOSED is a no, silence is not', async () => {
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  const requests: unknown[][] = [];
+  wss.on('connection', (ws) => {
+    ws.on('message', (data) => {
+      const msg = JSON.parse(String(data));
+      if (msg[0] !== 'REQ') return;
+      requests.push(msg.slice(2));
+      ws.send(JSON.stringify([msg.length > 3 ? 'EOSE' : 'CLOSED', msg[1]]));
+    });
+  });
+  await new Promise((r) => wss.on('listening', r));
+  const url = `ws://127.0.0.1:${(wss.address() as any).port}`;
+  const c = client();
+  const several = await c.use(url, (line) => line.request([{ kinds: [1] }, { kinds: [2] }], 300));
+  assert.equal(several.state === 'used' && several.value.complete, true);
+  assert.equal(several.state === 'used' && several.refused, false);
+  const refused = await c.use(url, (line) => line.request({ kinds: [1] }, 300));
+  assert.equal(refused.state === 'used' && refused.refused, true);
+  assert.deepEqual(requests, [[{ kinds: [1] }, { kinds: [2] }], [{ kinds: [1] }]]);
+  c.disconnect();
+  for (const ws of wss.clients) ws.terminate();
+  wss.close();
 });
 
 test(`at most ${MAX_OPEN_RELAYS} relays are connected at once; a free place goes to the next`, async () => {
