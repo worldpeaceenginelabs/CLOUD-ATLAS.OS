@@ -337,7 +337,7 @@
     return {
       tags: [
         ['domain', selDomain],
-        ['model', selModel],
+        ['model', effectiveModel.id],
         ['action', selAction],
       ],
       content: JSON.stringify({

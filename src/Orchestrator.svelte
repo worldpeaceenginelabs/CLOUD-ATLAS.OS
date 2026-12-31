@@ -717,8 +717,8 @@
     const domain = tagValue(payload.tags, 'domain');
     const model = tagValue(payload.tags, 'model');
 
-    if (!domain) {
-      setError('Payload is missing domain.');
+    if (!domain || !model) {
+      setError('Payload is missing domain or model.');
       return;
     }
 
@@ -731,23 +731,17 @@
       return;
     }
 
-    const policy = getModelPolicy(model, domain);
+    const policy = getModelPolicy(model);
 
     if (!policy) {
-      setError(
-        model
-          ? `No operating-mode policy known for model "${model}".`
-          : `Domain "${domain}" requires a model.`,
-      );
+      setError(`No operating-mode policy known for model "${model}".`);
       return;
     }
-
-    const effectiveModel = model ?? domain;
 
     // A LIVE ride is not a workflow: it has its own steps (live/liveRuntime.ts), buttons and messages (LiveView).
     if (policy.mode === 'LIVE') {
       const role = action === 'offer' ? 'provider' : 'requester';
-      const started = live.start(role, effectiveModel, content);
+      const started = live.start(role, model, content);
       // From here on the LiveView keeps the menu locked, and lets go as soon as the person leaves it.
       releaseSubmitLock();
       if (!(await started)) return;
@@ -769,9 +763,9 @@
     void startMissionBackground();
 
     if (policy.mode === 'LISTING' && action === 'offer') {
-      await orFailed(token, () => publishListing(domain, effectiveModel, content, policy, token));
+      await orFailed(token, () => publishListing(domain, model, content, policy, token));
     } else {
-      await searchListings(effectiveModel, content, token, now);
+      await searchListings(model, content, token, now);
     }
   }
 

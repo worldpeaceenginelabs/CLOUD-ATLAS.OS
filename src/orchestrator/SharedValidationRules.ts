@@ -203,39 +203,9 @@ export const MODEL_POLICIES: Record<string, ModelPolicy> = {
   social_time: { mode: 'LISTING', maxLeadDays: 14, referenceField: 'date' },
 };
 
-/**
- * Domains with no model-selection step at all (today: "goods" — its
- * payload carries no `model` tag, by design). For these, the domain id
- * itself is what determines the operating mode/policy. Kept as its own
- * small map, separate from MODEL_POLICIES (which stays exactly what its
- * name says — a lookup by model id), rather than overloading one map
- * with two different kinds of keys.
- */
-export const MODELLESS_DOMAIN_POLICIES: Record<string, ModelPolicy> = {
-  goods: { mode: 'LISTING', maxLeadDays: 14 },
-};
-
-/**
- * Looks up the policy for a submission. Most domains have a model, and
- * `model` is looked up directly. A domain with no model-selection step
- * (see MODELLESS_DOMAIN_POLICIES) has no `model` at all — `domain` is
- * used instead in that case. Returns undefined if neither resolves,
- * exactly like an unrecognized model id would have before.
- */
-export function getModelPolicy(model: string | undefined, domain: string): ModelPolicy | undefined {
-  if (model) return MODEL_POLICIES[model];
-  return MODELLESS_DOMAIN_POLICIES[domain];
-}
-
-/**
- * The policy of a published listing, from its `domain` and `model` tags.
- * A listing of a modelless domain is published with its domain id as the
- * `model` tag, so that case is resolved here and not in getModelPolicy.
- */
-export function policyForListingTags(domain: string, model: string): ModelPolicy | undefined {
-  const byModel = MODEL_POLICIES[model];
-  if (byModel) return byModel;
-  return model === domain ? MODELLESS_DOMAIN_POLICIES[domain] : undefined;
+/** The policy of a model, or undefined for an unknown one. */
+export function getModelPolicy(model: string): ModelPolicy | undefined {
+  return MODEL_POLICIES[model];
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -756,7 +726,7 @@ function validateListing(event: NostrEvent): Verdict<Validated> {
   if (!domain) return violation('listing has no single domain tag');
   if (!model) return violation('listing has no single model tag');
 
-  const policy = policyForListingTags(domain, model);
+  const policy = getModelPolicy(model);
   const config = listingModelOf(domain, model);
   if (!policy || policy.mode !== 'LISTING' || !config) return violation('listing model is unknown or not a listing model');
 
@@ -1093,10 +1063,7 @@ function filled(value: unknown): boolean {
 
 /** The listing model behind the `domain` and `model` of a listing. */
 export function listingModelOf(domain: string, model: string): ModelConfig | undefined {
-  const models = DOMAINS.find((d) => d.id === domain)?.models.filter((m) => !m.internalOnly) ?? [];
-  // A domain with no model-selection step publishes its domain id as the model.
-  if (model === domain && models.length === 1) return models[0];
-  return models.find((m) => m.id === model);
+  return DOMAINS.find((d) => d.id === domain)?.models.find((m) => !m.internalOnly && m.id === model);
 }
 
 /**
