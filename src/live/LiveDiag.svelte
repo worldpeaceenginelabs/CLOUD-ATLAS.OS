@@ -6,6 +6,7 @@
     liveDiag, diagShown, diagView, diagSaved, diagKey, diagTyped, diagClose, diagRefresh, diagSave, runConnectionTest,
     headText, diagOverview, diagRows, relayStateText, logText, deviceText, blacklistText, outboxText, DIAG_COLUMNS,
     runEventTest, eventTestRows, EVENT_TEST_COLUMNS, runSwarmScan, diagDots,
+    runRelayEvents, relayEventView, RELAY_EVENT_COLUMNS,
   } from './liveDiag';
 
   const TABS = ['Relays', 'Swarm', 'Device', 'Blacklist', 'Outbox'] as const;
@@ -34,6 +35,10 @@
   const WORLD = `${import.meta.env.BASE_URL}textures/blue-marble-1024.jpg`;
 
   $: dots = tab === 'Swarm' && $diagView ? diagDots($diagView.data, $liveDiag.swarm) : null;
+  $: relayEvents =
+    $diagView && $liveDiag.relayEvents.found
+      ? relayEventView($liveDiag.relayEvents, $diagView.data, $diagView.head.relays, $diagView.head.time)
+      : null;
 </script>
 
 <svelte:window on:keydown|capture={onKey} on:input|capture={onInput} />
@@ -61,12 +66,42 @@
             {/each}
             <button type="button" disabled={$liveDiag.testing} on:click={runConnectionTest}>Connection test</button>
             <button type="button" disabled={$liveDiag.testing} on:click={runEventTest}>Event test</button>
+            <button type="button" disabled={$liveDiag.relayEvents.asking} on:click={runRelayEvents}>Relay events</button>
+            {#if $liveDiag.relayEvents.note}
+              <div>{$liveDiag.relayEvents.note}</div>
+            {/if}
+            {#if relayEvents}
+              {#each relayEvents.totals as [label, value]}
+                <div>{label}: <strong>{value}</strong></div>
+              {/each}
+            {/if}
             {#if $liveDiag.eventTest}
               <div>Relays tested: <strong>{$liveDiag.eventTest.results.length} of {$liveDiag.eventTest.total}</strong></div>
             {/if}
           </div>
 
           <div class="table">
+            {#if relayEvents}
+              <table>
+                <thead>
+                  <tr>
+                    {#each RELAY_EVENT_COLUMNS as column}
+                      <th>{column}</th>
+                    {/each}
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each relayEvents.rows as row}
+                    <tr>
+                      {#each row as cell}
+                        <td>{cell}</td>
+                      {/each}
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
+
             <table>
               <thead>
                 <tr>

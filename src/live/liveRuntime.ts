@@ -834,7 +834,6 @@ export function createLiveRuntime(host: LiveHost) {
       ...order,
       id: `${order.kind}:${order.requestId}:${order.to}`,
       from: client.pubkey,
-      since: cachedNow(),
       // Newer than the position it replaces, or the relays would keep the position.
       notBefore: (livePositionCreatedAt.get(dTag) ?? 0) + 1,
     };

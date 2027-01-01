@@ -87,9 +87,9 @@ export async function placeOf(url: string): Promise<RelayPlace> {
   return { section: hash[0] % SECTIONS, half: hash[1] % HALVES };
 }
 
-export const isRemoved = (relay: Pick<Relay, 'strikes'>): boolean => relay.strikes >= RELAY_MAX_STRIKES;
+export const isRemoved = (relay: Relay): boolean => relay.strikes >= RELAY_MAX_STRIKES;
 
-export const isPaused = (relay: Pick<Relay, 'strikes' | 'errorAt'>, now: number): boolean => relay.strikes > 0 && now < relay.errorAt + RELAY_PAUSE_SECS;
+export const isPaused = (relay: Relay, now: number): boolean => relay.strikes > 0 && now < relay.errorAt + RELAY_PAUSE_SECS;
 
 export type Usable = (relay: Relay) => boolean;
 

@@ -1,13 +1,16 @@
 // DIAG: the diagnosis of the app as it runs on real devices: relay connections, what is on the device, the
 // blacklist, the outbox and a log that stays across restarts, a test of what the relays do with our events, and a
 // world map of where the app is used. The window (LiveDiag.svelte) opens with a code and its "Save" writes all of
-// it to a text file. Lines marked DIAG elsewhere report into it.
+// it to a text file. Lines marked DIAG elsewhere report into it; the app keeps nothing for it. What the diagnosis
+// has to remember is in a database of its own, what it wants from the relays it asks for itself.
 //
 // Connections are counted from the app start on, for everything that goes through the client.
 import { writable, get } from 'svelte/store';
 import type { Readable } from 'svelte/store';
 import { version as WEB_VERSION } from '../../package.json';
+import { IdbDatabase, type IdbSchema } from '../idb';
 import {
+  buildFilter,
   generateKeypair,
   MAX_OPEN_RELAYS,
   NostrClient,
@@ -21,6 +24,7 @@ import {
   BEACON_D_TAG,
   BEACON_GEOHASH_PRECISION,
   BEACON_KIND,
+  BEACON_TTL_SECS,
   LISTING_KIND,
   LIVE_KIND,
   MAX_CONTENT_CHARS,
@@ -31,29 +35,82 @@ import {
 import { decode, encode } from '../orchestrator/geohash';
 import {
   getDb,
-  BLOCKED_BY_USER,
-  EVIDENCE_MAX_ENTRIES,
   STORE_BLACKLIST,
-  STORE_EVIDENCE,
   STORE_LISTINGS,
-  STORE_LOG,
   STORE_MISSIONS,
   STORE_RELAY_BLOCKS,
   STORE_RELAYS,
   type BlacklistRecord,
-  type EvidenceRecord,
-  type LogRecord,
   type RelayBlockRecord,
   type RelayRecord,
 } from '../orchestrator/appDb';
-import { isPaused, isRemoved } from '../orchestrator/relayList';
+import { isPaused, isRemoved, type Relay } from '../orchestrator/relayList';
+import type { RelaysApi } from '../orchestrator/relays';
+import type { IngestItem, IngestResult } from '../orchestrator/ReceiveVerifyApply';
+import { runRelayPages, type RelayPageQuery } from '../orchestrator/pagedQuery';
 import type { AppState, ListingRecord, MissionRecord } from '../orchestrator/appStore';
 import { shell } from '../shared/shell';
 import { loadLiveOrders, type StoredOrder } from './liveSessionStore';
 
 export const LOG_MAX_LINES = 1000;
+/** How many of the newest blocks keep their reason and the event that caused them. */
+export const BLOCK_NOTES_MAX = 1000;
+/** The reason the pipeline gives for a block the person made. */
+const BLOCKED_BY_USER = 'blocked by the user';
+/** The query limits of the app for one page and one answer. */
+const QUERY_TIMEOUT_MS = 15_000;
+const PAGE_LIMIT = 100;
+/** How often the outbox is looked at, to know since when an entry waits. */
+const OUTBOX_LOOK_MS = 5_000;
 /** How long a request may wait for its EOSE; an event waits as long for its OK as a publish does. */
 const EOSE_LIMIT_MS = 15_000;
+
+/** One line of the diagnosis log. */
+export interface LogRecord {
+  seq: number;
+  /** Validated time in unix seconds, or null as long as there was none. */
+  time: number | null;
+  text: string;
+  /** How often the same line came in a row. */
+  count: number;
+}
+
+/** What the diagnosis remembers of a block: the reason, and for a block by the app the event, complete as it arrived. */
+export interface BlockNote {
+  pubkey: string;
+  /** When it was noted, validated time. */
+  at: number;
+  reason: string;
+  event?: unknown;
+  /** What the rule was broken in, where the event itself carries it encrypted (LIVE positions and accepts). */
+  decrypted?: string;
+}
+
+/** Since when a ride message or block of the outbox has been there. */
+export interface OutboxNote {
+  id: string;
+  since: number | null;
+}
+
+const DIAG_DB: IdbSchema = {
+  name: 'cloud-atlas-diagnosis',
+  version: 1,
+  stores: [
+    { name: 'log', keyPath: 'seq' },
+    { name: 'blocks', keyPath: 'pubkey' },
+    { name: 'outbox', keyPath: 'id' },
+  ],
+};
+
+let diagDbPromise: Promise<IdbDatabase> | null = null;
+
+function diagDb(): Promise<IdbDatabase> {
+  diagDbPromise ??= IdbDatabase.open(DIAG_DB).catch((err) => {
+    diagDbPromise = null;
+    throw err;
+  });
+  return diagDbPromise;
+}
 
 export interface RelayDiag {
   connected: boolean;
@@ -83,6 +140,16 @@ export interface DiagState {
   eventTest: { total: number; results: RelayTest[] } | null;
   /** What the swarm map knows beyond the device's database. */
   swarm: Swarm;
+  /** The last "Relay events" query. */
+  relayEvents: RelayEvents;
+}
+
+export interface RelayEvents {
+  asking: boolean;
+  /** Per address: how many authors have a relay event for it. Null before the first answer. */
+  found: Record<string, number> | null;
+  /** What was wrong with the last query; empty if nothing was. */
+  note: string;
 }
 
 export interface Swarm {
@@ -133,6 +200,7 @@ export function diagClose(): void {
 export const liveDiag = writable<DiagState>({
   relays: {}, peak: 0, failed: 0, lost: 0, unanswered: 0, testing: false, lines: [], seen: null,
   eventTest: null, swarm: { live: [], beacons: {}, scanning: false, note: '' },
+  relayEvents: { asking: false, found: null, note: '' },
 });
 
 /** The validated time in unix seconds, or null: the device clock is not read here. */
@@ -155,26 +223,39 @@ function count(change: (s: DiagState) => void): void {
 
 const relay = (s: DiagState, url: string): RelayDiag => (s.relays[short(url)] ??= blank());
 
-/** What the window needs from the app. */
+/** The app's own tools, which the diagnosis uses as they are. */
 export interface DiagApp {
   /** Every relay of the list. */
   relays(): string[];
-  /** Asks the relays of one section for the beacons; each arrives through diagBeacon. False if none answered. */
-  scanBeacons(): Promise<boolean>;
   /** The own position, or null. */
   position(): { lat: number; lon: number } | null;
+  /** The relay management, once it is there. */
+  network(): Pick<RelaysApi, 'ask'> | null;
+  /** The receive path: every event is checked there. */
+  ingest(items: IngestItem[]): Promise<IngestResult[]>;
+  /** One relay's answer to one page of a query, run through the receive path. */
+  page(line: RelayLine, timeoutMs: number, unanswered: () => void): RelayPageQuery;
+  /** The validated time, checked anew if needed. */
+  now(): Promise<number | null>;
 }
 
 let appSide: DiagApp | null = null;
+let decryptOwn: (pubkey: string, content: string) => string = () => {
+  throw new Error('no key');
+};
+let outboxLook: ReturnType<typeof setInterval> | undefined;
 
 /** Before the client connects: from here on everything it does is counted. */
 export function diagAttach(client: NostrClient, time: () => number | null, app: DiagApp): void {
   appSide = app;
   readTime = time;
   ownKey = () => client.pubkey;
+  decryptOwn = (pubkey, content) => client.decrypt(pubkey, content);
   client.onLink = diagLink;
   client.onSend = diagSend;
   client.onFrame = diagFrame;
+  clearInterval(outboxLook);
+  outboxLook = setInterval(() => void noteOutbox(), OUTBOX_LOOK_MS);
 }
 
 export function diagLine(text: string): void {
@@ -225,10 +306,10 @@ function saveLog(): void {
 
   logWrites = logWrites
     .then(async () => {
-      const db = await getDb();
+      const db = await diagDb();
 
       if (!logLoaded) {
-        const stored = await db.getAll<LogRecord>(STORE_LOG);
+        const stored = await db.getAll<LogRecord>('log');
         count((s) => (s.lines = joinLog(stored, s.lines)));
         savedSeq = stored[stored.length - 1]?.seq ?? 0;
         logLoaded = true;
@@ -238,8 +319,8 @@ function saveLog(): void {
       const last = lines[lines.length - 1];
       if (!last) return;
 
-      await db.runTransaction(STORE_LOG, 'readwrite', (tx) => {
-        const store = tx.objectStore(STORE_LOG);
+      await db.runTransaction('log', 'readwrite', (tx) => {
+        const store = tx.objectStore('log');
         // The last saved line is written again: it may have been counted up since.
         for (const line of lines) if (line.seq >= savedSeq) store.put(line);
 
@@ -301,21 +382,92 @@ export function diagFollow(app: Readable<AppState>): () => void {
   });
 }
 
-/** An event that was not taken in, as it arrived. */
-export function diagDiscarded(item: { raw: unknown; relay?: string }, result: { status: string; reason?: string }): void {
-  let event = item.raw as { kind?: unknown; pubkey?: unknown } | null;
+type SeenEvent = { kind?: unknown; pubkey?: unknown; content?: unknown };
 
-  if (typeof item.raw === 'string') {
-    try {
-      event = JSON.parse(item.raw);
-    } catch {
-      event = null;
-    }
+/** The event as an object, also where it arrived as text. */
+function eventOf(raw: unknown): SeenEvent | null {
+  if (typeof raw !== 'string') return raw as SeenEvent | null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
   }
+}
+
+/** What an event carries encrypted, read with the own key; undefined if it is not for us or not encrypted. */
+function decryptedOf(event: SeenEvent): string | undefined {
+  try {
+    const content = event.kind === POSITION_KIND ? event.content : event.kind === LIVE_KIND ? JSON.parse(String(event.content)).accept : undefined;
+    return typeof content === 'string' ? decryptOwn(String(event.pubkey), content) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+let noteWrites: Promise<void> = Promise.resolve();
+
+/** Keeps one block note; notes of blocks the app no longer holds go, and all but the newest ones. */
+function keepBlockNote(note: BlockNote): void {
+  if (typeof indexedDB === 'undefined') return;
+
+  noteWrites = noteWrites
+    .then(async () => {
+      const db = await diagDb();
+      await db.set<BlockNote>('blocks', note);
+
+      const blocked = new Set(await (await getDb()).getAllKeys(STORE_BLACKLIST));
+      const notes = (await db.getAll<BlockNote>('blocks')).sort((a, b) => b.at - a.at);
+      let kept = 0;
+
+      for (const held of notes) {
+        if (!blocked.has(held.pubkey) || ++kept > BLOCK_NOTES_MAX) await db.delete('blocks', held.pubkey);
+      }
+    })
+    .catch(() => {});
+}
+
+/** The app has blocked a pubkey. */
+export function diagBlocked(info: { pubkey: string; reason: string }): void {
+  diagLine(`Blocked ${info.pubkey}: ${info.reason}`);
+  keepBlockNote({ pubkey: info.pubkey, at: readTime() ?? 0, reason: info.reason });
+}
+
+/** An event that was not taken in, as it arrived. `ride`: what a ride receives is written into the log by liveRuntime.ts. */
+export function diagDiscarded(
+  item: { raw: unknown; relay?: string },
+  result: { status: string; reason?: string; blacklisted?: { pubkey: string; reason: string } },
+  ride = false,
+): void {
+  const event = eventOf(item.raw);
+  const block = result.blacklisted;
+
+  if (block) {
+    keepBlockNote({ pubkey: block.pubkey, at: readTime() ?? 0, reason: block.reason, event, decrypted: event ? decryptedOf(event) : undefined });
+  }
+
+  if (ride) return;
 
   diagLine(
     `Discarded event kind ${event?.kind ?? '?'} from ${event?.pubkey ?? '?'}${item.relay ? ` via ${short(item.relay)}` : ''}: ${result.reason ?? result.status}`,
   );
+}
+
+/** Notes since when each ride message and block of the outbox has been there; deletions carry their own time. */
+async function noteOutbox(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+
+  try {
+    const orders = (await loadLiveOrders()).filter((o) => o.kind !== 'delete' && o.kind !== 'rollback');
+    const db = await diagDb();
+    const held = await db.getAll<OutboxNote>('outbox');
+    const known = new Set(held.map((n) => n.id));
+    const present = new Set(orders.map((o) => o.id));
+
+    for (const order of orders) if (!known.has(order.id)) await db.set<OutboxNote>('outbox', { id: order.id, since: readTime() });
+    for (const note of held) if (!present.has(note.id)) await db.delete('outbox', note.id);
+  } catch {
+    // Looked at again in a few seconds.
+  }
 }
 
 /** A ride search begins: the count of the other side starts again. */
@@ -440,6 +592,8 @@ export interface DiagHead {
   /** The validated time, or null if there is none. */
   time: number | null;
   pubkey: string | null;
+  /** Every relay of the list. */
+  relays: string[];
 }
 
 /** What is stored on the device. */
@@ -447,10 +601,11 @@ export interface DiagData {
   listings: ListingRecord[];
   missions: MissionRecord[];
   blacklist: BlacklistRecord[];
-  evidence: EvidenceRecord[];
+  blockNotes: BlockNote[];
   relayBlocks: RelayBlockRecord[];
   relays: RelayRecord[];
   orders: StoredOrder[];
+  outboxNotes: OutboxNote[];
 }
 
 /** `data` as text: why it could not be read. */
@@ -501,15 +656,20 @@ export function diagRows(s: DiagState): string[][] {
   ]);
 }
 
+/** A stored relay that is not in use because of its errors, and why. */
+function faultOf(record: RelayRecord, now: number | null): 'removed' | 'paused' | null {
+  // The place in the sections plays no part in this.
+  const relay: Relay = { section: 0, half: 0, ...record };
+  if (isRemoved(relay)) return 'removed';
+  return now !== null && isPaused(relay, now) ? 'paused' : null;
+}
+
 /** The blocked relays and those with errors. */
 export function relayStateText(data: DiagData | string, now: number | null): string {
   if (typeof data === 'string') return data;
 
   const faulty = data.relays.filter((r) => r.strikes > 0);
-  const state = (r: RelayRecord) => {
-    if (isRemoved(r)) return 'removed';
-    return now !== null && isPaused(r, now) ? 'paused' : 'in use';
-  };
+  const state = (r: RelayRecord) => faultOf(r, now) ?? 'in use';
 
   return [
     `Blocked relays: ${data.relayBlocks.length}`,
@@ -551,19 +711,18 @@ export function deviceText(data: DiagData | string, own: string | null, seen: Se
 export function blacklistText(data: DiagData | string): string {
   if (typeof data === 'string') return data;
 
-  const byApp = data.blacklist.filter((b) => b.reason !== BLOCKED_BY_USER);
+  const notes = new Map(data.blockNotes.map((n) => [n.pubkey, n]));
+  const reasonOf = (b: BlacklistRecord) => notes.get(b.pubkey)?.reason ?? '-';
+  const byApp = data.blacklist.filter((b) => reasonOf(b) !== BLOCKED_BY_USER);
   // The order in which old entries are dropped, the other way round: by time, then by key.
-  const newest = [...data.blacklist].sort((a, b) => b.at - a.at || (a.pubkey < b.pubkey ? 1 : -1)).slice(0, EVIDENCE_MAX_ENTRIES);
-  const proofs = new Map(data.evidence.map((e) => [e.pubkey, e]));
+  const newest = [...data.blacklist].sort((a, b) => b.at - a.at || (a.pubkey < b.pubkey ? 1 : -1)).slice(0, BLOCK_NOTES_MAX);
 
   const entry = (b: BlacklistRecord): string => {
-    const proof = proofs.get(b.pubkey);
-    const lines = ['', b.pubkey, `reason: ${b.reason}`, `blocked: ${stamp(b.at)}, until ${stamp(b.expiresAt)}`];
+    const note = notes.get(b.pubkey);
+    const lines = ['', b.pubkey, `reason: ${reasonOf(b)}`, `blocked: ${stamp(b.at)}, until ${stamp(b.expiresAt)}`];
 
-    if (proof && proof.at === b.at && b.reason !== BLOCKED_BY_USER) {
-      lines.push(`event: ${JSON.stringify(proof.event)}`);
-      if (proof.decrypted !== undefined) lines.push(`decrypted: ${proof.decrypted}`);
-    }
+    if (note?.event !== undefined) lines.push(`event: ${JSON.stringify(note.event)}`);
+    if (note?.decrypted !== undefined) lines.push(`decrypted: ${note.decrypted}`);
 
     return lines.join('\n');
   };
@@ -571,7 +730,7 @@ export function blacklistText(data: DiagData | string): string {
   return [
     `Blocked keys: ${data.blacklist.length}`,
     `Blocked by the app: ${byApp.length}`,
-    ...tally(byApp.map((b) => b.reason)).map(([reason, n]) => `  ${n} x ${reason}`),
+    ...tally(byApp.map(reasonOf)).map(([reason, n]) => `  ${n} x ${reason}`),
     `Blocked by you: ${data.blacklist.length - byApp.length}`,
     '',
     `Newest ${newest.length} entries:`,
@@ -580,7 +739,7 @@ export function blacklistText(data: DiagData | string): string {
 }
 
 /** What an entry of the outbox is, what it waits for and since when. */
-function orderText(order: StoredOrder, own: string | null): string {
+function orderText(order: StoredOrder, own: string | null, notes: OutboxNote[]): string {
   let what: string;
   let waits: string;
   let since: number | null;
@@ -599,7 +758,7 @@ function orderText(order: StoredOrder, own: string | null): string {
       waits = order.held ? 'the publish to finish' : 'every section of relays to confirm it';
     }
   } else {
-    since = order.since;
+    since = notes.find((n) => n.id === order.id)?.since ?? null;
     what = order.kind === 'block' ? `Block of ${order.to}` : `Ride message “${order.kind}” to ${order.to}`;
     waits = order.kind === 'block' ? 'a validated time' : `a relay of the match to confirm it (${order.relays.join(', ')})`;
   }
@@ -611,7 +770,7 @@ function orderText(order: StoredOrder, own: string | null): string {
 
 export function outboxText(data: DiagData | string, own: string | null): string {
   if (typeof data === 'string') return data;
-  return [`Entries in the outbox: ${data.orders.length}`, ...data.orders.map((o) => orderText(o, own))].join('\n');
+  return [`Entries in the outbox: ${data.orders.length}`, ...data.orders.map((o) => orderText(o, own, data.outboxNotes))].join('\n');
 }
 
 /** Everything as plain text, uncut: what "Save" writes. */
@@ -628,6 +787,7 @@ export function diagReport(view: DiagView, s: DiagState): string {
     ...diagRows(s).map((row) => row.join(' | ')),
     relayStateText(data, head.time),
     ...(s.eventTest ? ['', '== Event test ==', eventTestText(s.eventTest)] : []),
+    ...(s.relayEvents.found ? ['', '== Relay events ==', relayEventText(relayEventView(s.relayEvents, data, head.relays, head.time))] : []),
     'Log:',
     logText(s.lines),
     '',
@@ -657,22 +817,27 @@ function readHead(): DiagHead {
     device: info?.device ?? navigator.userAgent,
     time: readTime(),
     pubkey: ownKey(),
+    relays: appSide?.relays() ?? [],
   };
 }
 
 async function readData(): Promise<DiagData | string> {
   try {
+    await noteOutbox();
+    await noteWrites;
     const db = await getDb();
-    const [listings, missions, blacklist, evidence, relayBlocks, relays, orders] = await Promise.all([
+    const own = await diagDb();
+    const [listings, missions, blacklist, blockNotes, relayBlocks, relays, orders, outboxNotes] = await Promise.all([
       db.getAll<ListingRecord>(STORE_LISTINGS),
       db.getAll<MissionRecord>(STORE_MISSIONS),
       db.getAll<BlacklistRecord>(STORE_BLACKLIST),
-      db.getAll<EvidenceRecord>(STORE_EVIDENCE),
+      own.getAll<BlockNote>('blocks'),
       db.getAll<RelayBlockRecord>(STORE_RELAY_BLOCKS),
       db.getAll<RelayRecord>(STORE_RELAYS),
       loadLiveOrders(),
+      own.getAll<OutboxNote>('outbox'),
     ]);
-    return { listings, missions, blacklist, evidence, relayBlocks, relays, orders };
+    return { listings, missions, blacklist, blockNotes, relayBlocks, relays, orders, outboxNotes };
   } catch (err) {
     return `The device data could not be read: ${describe(err)}`;
   }
@@ -1039,6 +1204,93 @@ export async function runEventTest(): Promise<void> {
   count((s) => (s.testing = false));
 }
 
+// ─── Relay events ──────────────────────────────────────────────────────
+//
+// Which relays of this device the others can learn of: one relay event per address has to lie on the relays.
+
+/** Asks the relays of one section for all relay events, as the app does at its start. */
+export async function runRelayEvents(): Promise<void> {
+  const app = appSide;
+  const network = app?.network();
+  if (!app || !network || get(liveDiag).relayEvents.asking) return;
+
+  count((s) => (s.relayEvents = { ...s.relayEvents, asking: true, note: 'Asking…' }));
+
+  /** Per address the authors of its relay events. */
+  const authors = new Map<string, Set<string>>();
+  let found: Record<string, number> | null = null;
+  let note = '';
+
+  try {
+    const asked = await network.ask(async (line) => {
+      const answer = await line.request(buildFilter({ kinds: [RELAY_KIND] }));
+      const results = await app.ingest(answer.events.map((raw) => ({ raw, relay: line.url, source: 'query' as const })));
+
+      results.forEach((result, i) => {
+        if (result.status !== 'relay') return;
+        const held = authors.get(result.url) ?? new Set<string>();
+        authors.set(result.url, held.add((answer.events[i] as NostrEvent).pubkey));
+      });
+
+      return { answered: answer.complete, value: null };
+    });
+
+    if (asked.reached) found = Object.fromEntries([...authors].map(([url, keys]) => [url, keys.size]));
+    if (!asked.reached) note = 'No relay could be asked.';
+    else if (!asked.complete) note = 'Not every relay of the section answered.';
+  } catch (err) {
+    note = `The query failed: ${describe(err)}`;
+  }
+
+  // The send times as they are now.
+  await diagRefresh();
+  count((s) => (s.relayEvents = { asking: false, found: found ?? s.relayEvents.found, note }));
+}
+
+export const RELAY_EVENT_COLUMNS = ['Relay', 'Relay events', 'Send at'];
+
+export interface RelayEventView {
+  /** Label and number. */
+  totals: [string, number][];
+  /** The missing ones first. */
+  rows: string[][];
+}
+
+/** The relays of this device against the relay events found, in the order of RELAY_EVENT_COLUMNS. */
+export function relayEventView(events: RelayEvents, data: DiagData | string, relays: string[], now: number | null): RelayEventView {
+  const found = events.found ?? {};
+  const stored = new Map(typeof data === 'string' ? [] : data.relays.map((r) => [r.url, r]));
+
+  const sendAt = (url: string) => {
+    const record = stored.get(url);
+    if (!record) return 'not planned';
+    return faultOf(record, now) ?? (record.sendAt === null ? 'not planned' : stamp(record.sendAt));
+  };
+
+  const missing = relays.filter((url) => !found[url]).sort();
+  const there = relays.filter((url) => found[url]).sort();
+
+  return {
+    totals: [
+      ['Relays on this device', relays.length],
+      ['With a relay event on the relays', there.length],
+      ['Missing', missing.length],
+    ],
+    rows: [
+      ...missing.map((url) => [short(url), '0', sendAt(url)]),
+      ...there.map((url) => [short(url), String(found[url]), '-']),
+    ],
+  };
+}
+
+export function relayEventText(view: RelayEventView): string {
+  return [
+    ...view.totals.map(([label, value]) => `${label}: ${value}`),
+    RELAY_EVENT_COLUMNS.join(' | '),
+    ...view.rows.map((row) => row.join(' | ')),
+  ].join('\n');
+}
+
 // ─── Swarm map ─────────────────────────────────────────────────────────
 //
 // Where the app is used: one dot per geohash of 4 characters, about 20 km.
@@ -1057,6 +1309,28 @@ export function diagBeacon(pubkey: string, beacon: Beacon): void {
   });
 }
 
+/** The beacons the relays of one section hold, page by page; each arrives through diagBeacon. False if none answered. */
+async function scanBeacons(app: DiagApp): Promise<boolean> {
+  const now = await app.now();
+  const network = app.network();
+  if (now === null || !network) return false;
+
+  const asked = await network.ask(
+    async (line) => {
+      let answered = true;
+      const run = await runRelayPages(
+        app.page(line, QUERY_TIMEOUT_MS, () => (answered = false)),
+        buildFilter({ kinds: [BEACON_KIND] }),
+        { since: now - BEACON_TTL_SECS, limit: PAGE_LIMIT, maxPages: Infinity },
+      );
+      return { answered: answered && run.complete, value: null };
+    },
+    { timeoutMs: QUERY_TIMEOUT_MS },
+  );
+
+  return asked.reached;
+}
+
 /** Asks for the beacons anew; what comes back replaces the beacon dots. */
 export async function runSwarmScan(): Promise<void> {
   if (get(liveDiag).swarm.scanning || !appSide) return;
@@ -1069,7 +1343,7 @@ export async function runSwarmScan(): Promise<void> {
 
   let reached = false;
   try {
-    reached = await appSide.scanBeacons();
+    reached = await scanBeacons(appSide);
   } catch (err) {
     diagLine(`Swarm-Scan: ${describe(err)}`);
   }

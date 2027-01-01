@@ -153,7 +153,7 @@
   import { isInteractionMode, type InteractionMode, type LocationValue } from './hexmenu/domains';
   import { createLiveRuntime, type IngestHooks } from './live/liveRuntime';
   import { LIVE_OFFLINE_NOTICE_SECS } from './live/liveTimings';
-  import { diagAttach, diagBeacon, diagDiscarded, diagFollow, diagLine, diagLiveSeen } from './live/liveDiag'; // DIAG
+  import { diagAttach, diagBeacon, diagBlocked, diagDiscarded, diagFollow, diagLine, diagLiveSeen } from './live/liveDiag'; // DIAG
   // ─── Tuning constants (orchestrator's own policy, not infrastructure) ──
 
   const LISTING_SEARCH_PRECISION_INITIAL = 5;
@@ -451,8 +451,7 @@
     const results = await pipeline.ingestMany(items, seen);
 
     results.forEach((result, i) => {
-      // DIAG: what a ride receives is written by liveRuntime.ts.
-      if ((result.status === 'rejected' || result.status === 'error') && !hooks.live && !hooks.position) diagDiscarded(items[i], result);
+      if (result.status === 'rejected' || result.status === 'error') diagDiscarded(items[i], result, !!(hooks.live || hooks.position)); // DIAG
       applyResult(result, hooks);
     });
 
@@ -508,7 +507,7 @@
 
   /** A pubkey was blacklisted and everything of it deleted from the database: drop it from memory too. */
   function dropBlacklisted(info: BlacklistInfo) {
-    diagLine(`Blocked ${info.pubkey}: ${info.reason}`); // DIAG
+    diagBlocked(info); // DIAG
     for (const id of info.listings) forgetListing(id);
     for (const id of info.missions) dropRecord(id);
   }
@@ -625,27 +624,6 @@
     } catch (err) {
       console.warn('[Orchestrator] No beacon sent:', err);
     }
-  }
-
-  /** The beacons the relays of one section hold, page by page, through the pipeline. False if no relay answered. */
-  async function scanBeacons(): Promise<boolean> {
-    const now = await getNow();
-    if (now === null || !relays) return false;
-
-    const asked = await relays.ask(
-      async (line) => {
-        let answered = true;
-        const run = await runRelayPages(
-          relayPage(line, LISTING_QUERY_TIMEOUT_MS, () => (answered = false)),
-          buildFilter({ kinds: [BEACON_KIND] }),
-          { since: now - BEACON_TTL_SECS, limit: LISTING_PAGE_LIMIT, maxPages: Infinity, shouldStop: () => destroyed },
-        );
-        return { answered: answered && run.complete, value: null };
-      },
-      { timeoutMs: LISTING_QUERY_TIMEOUT_MS },
-    );
-
-    return asked.reached;
   }
 
   /** The validated time, but newer than everything held for the slot: an entry or a tombstone must be strictly newer than what it replaces. */
@@ -1941,8 +1919,11 @@
     // DIAG: counts from the first connection on
     diagAttach(client, cachedNow, {
       relays: () => get(appStore).relays.map((r) => r.url),
-      scanBeacons,
       position: () => deviceLocation.position.latest(),
+      network: () => relays,
+      ingest: ingestRaw,
+      page: relayPage,
+      now: getNow,
     });
     diagFollow(appStore); // DIAG
     client.onRelayCountChange(setConnectedRelays);

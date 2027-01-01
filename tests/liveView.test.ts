@@ -11,7 +11,7 @@ import { encode } from '../src/orchestrator/geohash';
 import { validatePositionPlaintext, validateEvent, missingFields, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
 import { PICKUP_MAX_SHIFT_M, pickupAllowed } from '../src/live/liveRoutePick';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
-import { addLogLine, joinLog, logText, blacklistText, deviceText, outboxText, relayStateText, swarmDots, LOG_MAX_LINES, type DiagData } from '../src/live/liveDiag';
+import { addLogLine, joinLog, logText, blacklistText, deviceText, outboxText, relayStateText, relayEventView, swarmDots, LOG_MAX_LINES, type DiagData } from '../src/live/liveDiag';
 import { mapRecords } from '../src/orchestrator/appStore';
 import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, vehicleIdsOf, changeMode, NO_SELECTION, type ModelConfig } from '../src/hexmenu/domains';
 
@@ -472,7 +472,7 @@ test('a link names author, slot and random number; another entry on the slot is 
 
 // ─── Diagnosis: what the window shows and the file holds ───
 
-const device: DiagData = { listings: [], missions: [], blacklist: [], evidence: [], relayBlocks: [], relays: [], orders: [] };
+const device: DiagData = { listings: [], missions: [], blacklist: [], blockNotes: [], relayBlocks: [], relays: [], orders: [], outboxNotes: [] };
 
 test('log: the same line is counted, 1,000 lines stay, lines from before loading go after the stored ones', () => {
   let lines = addLogLine(addLogLine([], 1_800_000_000, 'a'), 1_800_000_001, 'a');
@@ -492,10 +492,13 @@ test('blacklist: counts per reason, own blocks apart, full keys and events', () 
   const text = blacklistText({
     ...device,
     blacklist: [
-      { pubkey: 'a'.repeat(64), at: 10, expiresAt: 20, reason: 'blocked by the user' },
-      { pubkey: 'b'.repeat(64), at: 11, expiresAt: 21, reason: 'bad rule' },
+      { pubkey: 'a'.repeat(64), at: 10, expiresAt: 20 },
+      { pubkey: 'b'.repeat(64), at: 11, expiresAt: 21 },
     ],
-    evidence: [{ pubkey: 'b'.repeat(64), at: 11, expiresAt: 21, event, decrypted: 'secret text' }],
+    blockNotes: [
+      { pubkey: 'a'.repeat(64), at: 10, reason: 'blocked by the user' },
+      { pubkey: 'b'.repeat(64), at: 11, reason: 'bad rule', event, decrypted: 'secret text' },
+    ],
   });
   assert.match(text, /Blocked by the app: 1\n  1 x bad rule\nBlocked by you: 1/);
   assert.ok(text.includes('a'.repeat(64)));
@@ -511,12 +514,13 @@ test('device, outbox and relays as text', () => {
     relays: [{ url: 'wss://x', strikes: 1, errorAt: 100, sendAt: null }],
     orders: [
       { kind: 'rollback', id: 'r', from: 'me', held: true, title: 'Dinner', event: { created_at: 100, tags: [['d', 'listing-0']] } as any },
-      { kind: 'cancel', id: 'c', from: 'me', to: 'peer', requestId: 'q', relays: ['wss://x'], notBefore: 0, since: 100 },
+      { kind: 'cancel', id: 'c', from: 'me', to: 'peer', requestId: 'q', relays: ['wss://x'], notBefore: 0 },
     ],
+    outboxNotes: [{ id: 'c', since: 100 }],
   };
   assert.match(deviceText(data, 'me', { role: 'requester', keys: ['k'] }), /Listings on this device: 2 \(own: 1\)\n  ridesharing: 2[\s\S]*Drivers seen.*: 1/);
   assert.match(outboxText(data, 'me'), /Rollback of “Dinner” \(listing-0\)\n  waits for: the publish to finish\n  since: 1970-01-01 00:01:40 UTC/);
-  assert.match(outboxText(data, 'me'), /Ride message “cancel” to peer/);
+  assert.match(outboxText(data, 'me'), /Ride message “cancel” to peer\n  waits for: .*\n  since: 1970-01-01 00:01:40 UTC/);
   assert.match(relayStateText(data, 101), /wss:\/\/x \| errors: 1 .* paused/);
   assert.equal(outboxText('not readable', 'me'), 'not readable');
 });
@@ -532,9 +536,29 @@ test('log: a "Connected" line is counted wherever it stands and moves to the end
 });
 
 test('blacklist: entries of the same second stand in the reverse of the order in which they are dropped', () => {
-  const entry = (pubkey: string) => ({ pubkey: pubkey.repeat(64), at: 10, expiresAt: 20, reason: 'bad rule' });
+  const entry = (pubkey: string) => ({ pubkey: pubkey.repeat(64), at: 10, expiresAt: 20 });
   const text = blacklistText({ ...device, blacklist: [entry('c'), entry('d')] });
   assert.ok(text.indexOf('d'.repeat(64)) < text.indexOf('c'.repeat(64)));
+});
+
+test('relay events: how many of the own relays have one, and when the missing ones are sent', () => {
+  const data: DiagData = {
+    ...device,
+    relays: [
+      { url: 'wss://b', strikes: 0, errorAt: 0, sendAt: 200 },
+      { url: 'wss://c', strikes: 1, errorAt: 100, sendAt: 150 },
+    ],
+  };
+  const events = { asking: false, found: { 'wss://a': 2, 'wss://other': 1 }, note: '' };
+  const view = relayEventView(events, data, ['wss://c', 'wss://b', 'wss://a', 'wss://d'], 101);
+
+  assert.deepEqual(view.totals.map(([, n]) => n), [4, 1, 3]);
+  assert.deepEqual(view.rows, [
+    ['b', '0', '1970-01-01 00:03:20 UTC'],
+    ['c', '0', 'paused'],
+    ['d', '0', 'not planned'],
+    ['a', '2', '-'],
+  ]);
 });
 
 test('swarm map: every geohash once, the own one apart, an area at its middle, expired records left out', () => {

@@ -84,8 +84,6 @@ export interface StoredLiveOrder extends LiveOrder {
   from: string;
   /** The end event has to be newer than the position it replaces. */
   notBefore: number;
-  /** When the order was given, validated time; null if there was none. */
-  since: number | null;
 }
 
 export async function loadLiveOrders(): Promise<StoredOrder[]> {
