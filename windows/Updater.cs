@@ -115,7 +115,7 @@ namespace CloudAtlasOS
             }
             catch (Exception e)
             {
-                Note("no latest.json from GitHub: " + e.GetType().Name + ": " + e.Message);
+                Note("no latest.json from GitHub: " + Why(e));
             }
             try
             {
@@ -123,7 +123,7 @@ namespace CloudAtlasOS
             }
             catch (Exception e)
             {
-                Note("relay search failed: " + e.GetType().Name + ": " + e.Message);
+                Note("relay search failed: " + Why(e));
             }
 
             long broken = Number("broken");
@@ -165,7 +165,7 @@ namespace CloudAtlasOS
                 catch (Exception e)
                 {
                     // This address gave nothing usable; the next one may.
-                    Note("update failed from " + address + ": " + e.GetType().Name + ": " + e.Message);
+                    Note("update failed from " + address + ": " + Why(e));
                 }
                 finally
                 {
@@ -174,6 +174,10 @@ namespace CloudAtlasOS
             }
             return Result.Failed;
         }
+
+        /// <summary>An error with its causes: a failed request names the real one only further inside.</summary>
+        static string Why(Exception e) =>
+            e.GetType().Name + ": " + e.Message + (e.InnerException == null ? "" : " <- " + Why(e.InnerException));
 
         /// <summary>The page of this version says that it runs: the versions before it are not needed any more.</summary>
         public static void Confirm(long version)

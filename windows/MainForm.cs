@@ -401,9 +401,13 @@ namespace CloudAtlasOS
                 var answer = new TaskCompletionSource<string>();
                 core.WebMessageReceived += (s, e) => answer.TrySetResult(e.TryGetWebMessageAsString());
                 core.Navigate("https://" + SearchHost + "/update.html");
-                if (await Task.WhenAny(answer.Task, Task.Delay(SearchWait)) == answer.Task) return answer.Task.Result;
-                Updater.Note("relay search: no answer");
-                return "[]";
+                if (await Task.WhenAny(answer.Task, Task.Delay(SearchWait)) != answer.Task)
+                {
+                    Updater.Note("relay search: no answer");
+                    return "[]";
+                }
+                if (answer.Task.Result == "[]") Updater.Note("relay search: nothing found");
+                return answer.Task.Result;
             }
             finally
             {
