@@ -6,7 +6,7 @@
  * Also here: what a link is (parseDeepLinkPath) and how it is shown (shortLink).
  */
 
-import { shell } from './shell';
+import { androidShell } from './shell';
 import { DOMAINS } from '../hexmenu/domains';
 import { isSlot, isUid } from '../orchestrator/SharedValidationRules';
 import type { DeepLink, ListingRecord, MissionRecord } from '../orchestrator/appStore';
@@ -60,7 +60,7 @@ export function handLinkOver(path: string): void {
  * it later.
  */
 export function takeHandedLink(): string | null {
-  const fromShell = shell()?.takeLink?.();
+  const fromShell = androidShell()?.takeLink();
   if (fromShell) return fromShell;
   const left = localStorage.getItem(LINK_KEY);
   if (left === null) return null;

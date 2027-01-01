@@ -78,7 +78,7 @@ import {
   type StoredRollbackOrder,
 } from './liveSessionStore';
 import { createLiveWakeLock } from './wakeLock';
-import { shell } from '../shared/shell';
+import { androidShell } from '../shared/shell';
 import { diagCounterpart, diagLine, diagSearch } from './liveDiag'; // DIAG
 
 /** The hooks the pipeline's results go to. */
@@ -122,7 +122,7 @@ function askToNotify() {
 
 function alertPerson() {
   navigator.vibrate?.(LIVE_VIBRATION_MS);
-  const app = shell();
+  const app = androidShell();
   if (app) {
     app.alert();
     return;

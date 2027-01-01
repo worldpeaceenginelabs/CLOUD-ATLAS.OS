@@ -23,18 +23,10 @@ namespace CloudAtlasOS
     [ComVisible(true)]
     public class Shell
     {
-        internal Action Alert;
         internal Action<string> Identified;
         internal Action<string> Started;
         /// <summary>The number of the update that runs.</summary>
         internal Func<long> Running;
-        /// <summary>A LIVE ride is running: no update is taken then.</summary>
-        internal bool Live;
-
-        public void alert()
-        {
-            Alert();
-        }
 
         /// <summary>The web app runs: its version stays, and its relay list is kept for the update search.</summary>
         public void started(string relays)
@@ -46,12 +38,6 @@ namespace CloudAtlasOS
         public void identify(string pubkey)
         {
             if (Regex.IsMatch(pubkey, "^[0-9a-f]{64}$")) Identified(pubkey);
-        }
-
-        /// <summary>The page says that a LIVE ride starts or ends.</summary>
-        public void live(bool busy)
-        {
-            Live = busy;
         }
 
         static readonly string KeyFile = Path.Combine(Updater.Data, "key");
@@ -193,7 +179,6 @@ namespace CloudAtlasOS
         readonly Panel diagnosisButtons = new Panel { Dock = DockStyle.Bottom, Height = 44 };
         readonly Button diagnosisCopy = new Button { Text = "Copy", Location = new Point(8, 8), Size = new Size(90, 28) };
         readonly Button diagnosisClose = new Button { Text = "Close", Location = new Point(106, 8), Size = new Size(90, 28) };
-        readonly NotifyIcon tray = new NotifyIcon { Visible = true };
         readonly Shell shell = new Shell();
         readonly string pubkeyFile = Path.Combine(Updater.Data, "pubkey");
 
@@ -219,7 +204,6 @@ namespace CloudAtlasOS
         {
             Text = "Cloud Atlas OS";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            tray.Icon = Icon;
             ClientSize = new Size(1100, 760);
             StartPosition = FormStartPosition.CenterScreen;
             notice.Controls.Add(noticeText);
@@ -247,12 +231,6 @@ namespace CloudAtlasOS
                 }
             };
 
-            // No notification while the window is the one in use.
-            shell.Alert = () =>
-            {
-                if (WindowState == FormWindowState.Minimized || ActiveForm != this)
-                    tray.ShowBalloonTip(5000, "Cloud Atlas OS", "LIVE update", ToolTipIcon.None);
-            };
             shell.Identified = pubkey =>
             {
                 Directory.CreateDirectory(Updater.Data);
@@ -332,11 +310,10 @@ namespace CloudAtlasOS
             core.AddHostObjectToScript("shell", shell);
             await core.AddScriptToExecuteOnDocumentCreatedAsync("window.CaosShell = window.chrome.webview.hostObjects.sync.shell;");
 
-            // Location and notifications only for the page of the app itself.
+            // Location only for the page of the app itself.
             core.PermissionRequested += (s, e) =>
             {
-                bool wanted = e.PermissionKind == CoreWebView2PermissionKind.Geolocation
-                    || e.PermissionKind == CoreWebView2PermissionKind.Notifications;
+                bool wanted = e.PermissionKind == CoreWebView2PermissionKind.Geolocation;
                 e.State = wanted && IsOurs(e.Uri) ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
             };
             core.ProcessFailed += (s, e) => Updater.Note("page process failed: " + e.ProcessFailedKind + ", " + e.Reason
@@ -384,25 +361,17 @@ namespace CloudAtlasOS
             }
         }
 
-        /// <summary>At every start and every return to the window, except while a LIVE ride runs.</summary>
+        /// <summary>At every start and every return to the window.</summary>
         async Task UpdateAsync()
         {
             if (checking) return;
             checking = true;
             // A running app is not covered while the search goes on.
             if (!running) ShowNotice(Checking, -1);
-            var result = Updater.Result.None;
-            if (shell.Live)
-            {
-                Updater.Note("update skipped: a LIVE ride is running");
-            }
-            else
-            {
-                // The relays are asked while GitHub is.
-                Task<string> relaySearch = AskRelaysAsync();
-                result = await Task.Run(() => Updater.RefreshAsync(relaySearch, percent =>
-                    BeginInvoke(new Action(() => ShowNotice("Updating Cloud Atlas OS… " + percent + " %", percent)))));
-            }
+            // The relays are asked while GitHub is.
+            Task<string> relaySearch = AskRelaysAsync();
+            var result = await Task.Run(() => Updater.RefreshAsync(relaySearch, percent =>
+                BeginInvoke(new Action(() => ShowNotice("Updating Cloud Atlas OS… " + percent + " %", percent)))));
             checking = false;
             string folder = Updater.Current();
             if (folder == null)
@@ -462,7 +431,7 @@ namespace CloudAtlasOS
         void ShowDiagnosis(string title, bool closable)
         {
             diagnosisTitle.Text = title;
-            diagnosisText.Text = Updater.Report(shell.Live);
+            diagnosisText.Text = Updater.Report();
             diagnosisText.Select(0, 0);
             diagnosisClose.Visible = closable;
             diagnosisClosable = closable;
@@ -531,12 +500,6 @@ namespace CloudAtlasOS
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
             Wake();
-        }
-
-        protected override void OnFormClosed(FormClosedEventArgs e)
-        {
-            tray.Dispose();
-            base.OnFormClosed(e);
         }
     }
 }

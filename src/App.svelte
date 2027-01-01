@@ -7,7 +7,7 @@
   import Orchestrator from "./Orchestrator.svelte";
   import FirstStart from "./onboarding/FirstStart.svelte";
     import { claimWindow, handLinkOver, takeHandedLink, parseDeepLinkPath } from "./shared/windowLock";
-  import { shell, reportStarted } from "./shared/shell";
+  import { shell, androidShell, reportStarted } from "./shared/shell";
   import { loadLiveSession } from "./live/liveSessionStore";
   import { checkFirstStart, isSet, loadDeviceMemos } from "./orchestrator/deviceStore";
   import { appStore, isLive, offerLink, openTour, receiveLink, type AppState, type DeepLink } from "./orchestrator/appStore";
@@ -54,7 +54,7 @@
 
   // The app around the page learns who this is and when a LIVE ride runs (no update is taken then).
   $: if ($appStore.ownPubkey) shell()?.identify($appStore.ownPubkey);
-  $: shell()?.live(isLive($appStore.live?.status));
+  $: androidShell()?.live(isLive($appStore.live?.status));
 
   async function startAsSecondWindow(link: DeepLink | null) {
     // The running window stores its ride: asked there, not at the window, which may be asleep.

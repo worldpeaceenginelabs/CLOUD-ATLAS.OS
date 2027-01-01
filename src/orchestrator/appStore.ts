@@ -24,6 +24,7 @@
 import type { RelayAdd, RelayEntry } from './relays';
 import { derived } from 'svelte/store';
 import { parseDeepLinkPath } from '../shared/windowLock';
+import type { AppRequirement } from '../hexmenu/domains';
 import { createStore, type Store } from '../store';
 import type { InteractionMode, ModelConfig, VehicleDetails } from '../hexmenu/domains';
 import type { Draft, LocalCoords, LocationResult, PickupRule } from '../hexmenu/Location';
@@ -386,8 +387,8 @@ export interface AppState {
 
   // ── Hints ──
   tooltip: Tooltip | null;
-  /** The text of the "Get the full app" window; null while it is closed. */
-  needApp: string | null;
+  /** What the "Get the full app" window says and offers; null while it is closed. */
+  needApp: AppRequirement | null;
   /** The text of the toast; null while there is none. */
   toast: string | null;
 
@@ -690,9 +691,9 @@ export function showTooltip(model: Tooltip | null) {
   appStore.update((s) => (s.tooltip === model ? s : { ...s, tooltip: model }));
 }
 
-/** The text of the "Get the full app" window; a hex that needs the app says so. */
-export function askForApp(text: string) {
-  appStore.update((s) => ({ ...s, needApp: text }));
+/** Opens the "Get the full app" window; a hex that does not work here asks for it. */
+export function askForApp(required: AppRequirement) {
+  appStore.update((s) => ({ ...s, needApp: required }));
 }
 
 export function closeNeedApp() {

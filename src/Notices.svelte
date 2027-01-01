@@ -9,12 +9,15 @@
   // -----------------------------------------------------------------------
   import { appStore, closeToast, closeNeedApp, declineLink, acceptOfferedLink, confirmMenuSwitch, declineMenuSwitch, requestAbort, showTooltip } from './orchestrator/appStore';
   import { shortLink } from './shared/windowLock';
+  import { platform } from './shared/shell';
   import ModalHeader from './shared/ModalHeader.svelte';
 
   // The newest release carries both files under these names.
   const RELEASE = 'https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download';
   const ANDROID_FILE = `${RELEASE}/CloudAtlasOS.apk`;
   const WINDOWS_FILE = `${RELEASE}/CloudAtlasOS-Setup.exe`;
+
+  const onIOS = platform() === 'ios';
 
   /** The LiveView is on screen: everything about a LIVE ride is said there, and the pill is not shown. */
   $: liveScreen = !!($appStore.live || $appStore.liveStart);
@@ -77,10 +80,17 @@
     <div class="link-dialog app-dialog glass-window" role="dialog" aria-modal="true" aria-label="Get the full app">
       <ModalHeader title="Get the full app" onClose={closeNeedApp} />
       <div class="app-body">
-        <p>{$appStore.needApp}</p>
+        <p>{$appStore.needApp.text}</p>
+        {#if onIOS}
+          <p class="no-app">There is no app for iPhone or iPad yet.</p>
+        {/if}
         <div class="link-actions">
-          <a href={ANDROID_FILE}>Android</a>
-          <a href={WINDOWS_FILE}>Windows</a>
+          {#if $appStore.needApp.openOn.includes('android')}
+            <a href={ANDROID_FILE}>Android</a>
+          {/if}
+          {#if $appStore.needApp.openOn.includes('windows')}
+            <a href={WINDOWS_FILE}>Windows</a>
+          {/if}
         </div>
       </div>
     </div>
@@ -260,6 +270,10 @@
 
   .app-body {
     padding: 1.4em;
+  }
+
+  .app-body .no-app {
+    color: #ff6b6b;
   }
 
   .link-actions button.yes {

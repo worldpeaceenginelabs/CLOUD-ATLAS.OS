@@ -18,7 +18,7 @@
     hexCenter, hexPath, computeNeededBox, computeBgHexes, globeMiddleX, wrapLabel, fitLabelFont,
   } from './hexmenu/geometry';
   import { pick, location as deviceLocation } from './cesium/api';
-  import { shell } from './shared/shell';
+  import { platform } from './shared/shell';
   import {
     appStore, askForApp, clearError, finishRepick, requestSubmit, requestEndSearch, setMenuOnMap, showTooltip,
     openMenuWindow, toggleMenuWindow, dismissMenuWindow, closeMenuWindow, takeOperatorReplay, takeLocationAnswer,
@@ -224,8 +224,8 @@
     tour = $appStore.tourMenu;
     applyTour(tour);
   }
-  // The page runs in a browser, not in an app: the hexes that need the app only say so (`requiresApp` in domains.ts).
-  const inBrowser = !shell();
+  // What the page runs on: a hex that does not work there only says so (`requiresApp` in domains.ts).
+  const runsOn = platform();
   let touring = false;
 
   function applyTour(t) {
@@ -251,7 +251,7 @@
   // ─── FLAGS OF A HEX ───
   // `requiresOperatorAgreement`, `requiresApp` and `locked` sit in domains.ts on a mode, an action or a placeholder hex
   // of a mode; HexMenu only asks by id, whatever kind of hex it is.
-  const appTextOf = (id: string) => HEXES.find(h => h.id === id)?.requiresApp;
+  const requiredAppOf = (id: string) => HEXES.find(h => h.id === id)?.requiresApp;
 
   // ─── OPERATOR AGREEMENT ───
   // The first-ever click on a gated hex (LIVE, OFFER, mission 2) opens
@@ -373,11 +373,11 @@
         showTooltip(null);
       }
 
-    // A hex that needs the app (in a browser) only says so; a closed hex does nothing and asks nothing, so the
+    // A hex that needs another app only says so; a closed hex does nothing and asks nothing, so the
     // Operator Agreement below opens only for a hex that can really be used.
-    const lock = lockOf(id, inBrowser, missionsUnlocked);
+    const lock = lockOf(id, runsOn, missionsUnlocked);
     if (lock === 'app') {
-      askForApp(appTextOf(id));
+      askForApp(requiredAppOf(id)!);
       return;
     }
     if (lock === 'closed') return;
@@ -524,13 +524,13 @@
   // ─── DERIVED NODE ROWS ───
   // How a hex looks when `lockOf` (domains.ts) says it is locked: a lock line above the label. Takes the state as
   // arguments (not read inside) so the `$:` blocks below re-run when it changes.
-  function lockLook(id: string, label: string, inBrowser: boolean, missionsUnlocked: boolean) {
-    const lock = lockOf(id, inBrowser, missionsUnlocked);
+  function lockLook(id: string, label: string, missionsUnlocked: boolean) {
+    const lock = lockOf(id, runsOn, missionsUnlocked);
     return { label: lock ? `🔒\n${label}` : label, lock };
   }
 
   $: headerNodes = MODES.map((m, i) => ({
-    id: m.id, ...lockLook(m.id, m.label, inBrowser, missionsUnlocked), col: i, lrow: 0,
+    id: m.id, ...lockLook(m.id, m.label, missionsUnlocked), col: i, lrow: 0,
     dimmed: selMode !== null && m.id !== selMode, selected: m.id === selMode,
   }));
 
@@ -539,12 +539,12 @@
   // doesn't know these are about rides at all, only that the active
   // mode has its own fixed set of action buttons.
   $: shortcutNodes = activeShortcut ? activeShortcut.actions.map((a, i) => ({
-    id: a.id, label: a.label, col: i, lrow: 1, action: a.action,
+    id: a.id, ...lockLook(a.id, a.label, missionsUnlocked), col: i, lrow: 1, action: a.action,
     dimmed: selAction !== null && a.action !== selAction, selected: a.action === selAction,
   })) : [];
 
   $: actionNodes = isGenericFlow ? ACTIONS.map((a, i) => ({
-    id: a.id, ...lockLook(a.id, a.label, inBrowser, missionsUnlocked), col: i, lrow: 1, action: a.id,
+    id: a.id, ...lockLook(a.id, a.label, missionsUnlocked), col: i, lrow: 1, action: a.id,
     dimmed: selAction !== null && a.id !== selAction, selected: a.id === selAction,
   })) : [];
 
@@ -554,7 +554,7 @@
   // The mission hexes' labels are two lines (see domains.ts), so a locked one is three lines — that's why there is
   // no extra "Coming Soon" line; the lock already says it.
   $: placeholderNodes = activeMode?.placeholderNodes ? activeMode.placeholderNodes.map((m, i) => ({
-    id: m.id, ...lockLook(m.id, m.label, inBrowser, missionsUnlocked), col: i, lrow: 1,
+    id: m.id, ...lockLook(m.id, m.label, missionsUnlocked), col: i, lrow: 1,
   })) : [];
 
   // Hex-grid wrap width for the domain row — a generic layout choice

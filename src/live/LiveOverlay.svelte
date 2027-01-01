@@ -37,12 +37,8 @@
   let asking: 'abort' | 'finish' | 'block' | null = null;
   $: if (asking && !view?.confirm?.[asking]) asking = null;
 
-  // Before the first trip to Maps a driver on Android is told how to keep this
-  // app in front: in the background his position may stop being shared.
-  // Remembered per device.
-  // A tablet that asks for desktop sites calls itself Linux, with a touch screen.
-  const isAndroid =
-    /Android/i.test(navigator.userAgent) || (/Linux/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  // Before the first trip to Maps a driver (only the Android app lets one offer rides) is told how to keep this
+  // app in front: in the background his position may stop being shared. Remembered per device.
 
   /** The match, standing or frozen after its end, has its own look. */
   $: matchScreen = record?.status === 'matched' || record?.status === 'ended';
@@ -57,7 +53,7 @@
 
   function openMaps(event: MouseEvent, url: string) {
     // Only while the match stands is there a position to keep shared.
-    if (!isAndroid || record?.status !== 'matched' || isSet('mapsGuideSeen')) return;
+    if (record?.status !== 'matched' || isSet('mapsGuideSeen')) return;
     event.preventDefault();
     guideFor = url;
   }

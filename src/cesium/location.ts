@@ -20,16 +20,10 @@ export function isGeolocationSupported(): boolean {
 
 /**
  * Turn a raw GeolocationPositionError into a message a user can act on.
- * Ported from a battle-tested implementation — in particular the
- * iOS-specific PERMISSION_DENIED wording, since "enable it in Settings"
- * means something different there than "check your browser settings".
  */
 export function describeGeolocationError(error: GeolocationPositionError): string {
   if (error.code === error.PERMISSION_DENIED) {
-    const isIOS = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/.test(navigator.userAgent);
-    return isIOS
-      ? 'Location access was denied. Please enable it in Settings → Privacy & Security → Location Services → Safari.'
-      : 'Location access was denied. Please allow location access in your browser settings.';
+    return 'Location access was denied. Please allow location access in your browser or device settings.';
   }
   if (error.code === error.POSITION_UNAVAILABLE) {
     return 'Your position could not be determined.';

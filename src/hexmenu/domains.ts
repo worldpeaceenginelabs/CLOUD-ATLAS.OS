@@ -39,6 +39,8 @@
 // that's fachliche Laufzeit-Logik of the Location domain, not
 // configuration, so it deliberately stays out of this file.
 
+import type { Platform } from '../shared/shell';
+
 // ─── Shared field-shape types (unchanged from formSchema.ts) ───
 // interactionMode: true | undefined
 // title:        { label, placeholder } | undefined
@@ -735,11 +737,18 @@ export const DOMAINS: DomainConfig[] = [
 
 // What a hex of any kind (mode, action or placeholder hex) can carry. HexMenu only asks for these flags, it never
 // knows which hex is which.
+export interface AppRequirement {
+  // Where the hex works. The "Get the full app" window offers the apps among these.
+  openOn: Platform[];
+  // What that window says.
+  text: string;
+}
+
 export interface HexFlags {
-  // The first click ever, in an app, opens OperatorAgreement instead (today: LIVE, OFFER, mission 2).
+  // The first click ever opens OperatorAgreement instead (today: LIVE, OFFER, mission 2).
   requiresOperatorAgreement?: true;
-  // In a browser a click opens the "Get the full app" window with this text instead (today: LIVE, OFFER, missions).
-  requiresApp?: string;
+  // Anywhere else a click opens the "Get the full app" window instead (today: LIVE, I OFFER A RIDE, OFFER, missions).
+  requiresApp?: AppRequirement;
   // Shown with a lock. 'closed': greyed out and does nothing (today: BBQ, mission 4). 'teaser': stays clickable and
   // opens a teaser instead (today: mission 3). Mission 2 is locked until mission 1 is done, see `lockOf`.
   locked?: 'closed' | 'teaser';
@@ -759,7 +768,10 @@ export interface ModeConfig extends HexFlags {
   placeholderNodes?: (HexFlags & { id: string; label: string })[];
 }
 
-const MISSIONS_NEED_APP = 'Missions can only be created in the Cloud Atlas OS app. This helps keep spam out.';
+const MISSIONS_NEED_APP: AppRequirement = {
+  openOn: ['android', 'windows'],
+  text: 'Missions can only be created in the Cloud Atlas OS app. This helps keep spam out.',
+};
 
 // Row 0 (header). 'listings' is the one mode that drives the generic
 // ACTION → DOMAIN → MODEL flow below (see `genericFlow`); every other
@@ -768,7 +780,11 @@ const MISSIONS_NEED_APP = 'Missions can only be created in the Cloud Atlas OS ap
 export const MODES: ModeConfig[] = [
   {
     id: 'live', label: 'LIVE', requiresOperatorAgreement: true,
-    requiresApp: 'LIVE is available only in the Cloud Atlas OS app, with alerts and location updates even when your screen is off.',
+    // On an iPhone or iPad a ride can be asked for in the browser (there is no app); offering one cannot, see below.
+    requiresApp: {
+      openOn: ['android', 'ios'],
+      text: 'LIVE is available only in the Cloud Atlas OS app for Android, with alerts and location updates even when your screen is off.',
+    },
   },
   { id: 'listings', label: 'LISTINGS', genericFlow: true },
   {
@@ -787,7 +803,7 @@ export const MODES: ModeConfig[] = [
   { id: 'bbq', label: 'BBQ', locked: 'closed' },
 ];
 
-export interface ShortcutActionConfig {
+export interface ShortcutActionConfig extends HexFlags {
   id: string;                  // hex id for this button
   label: string;
   action: 'offer' | 'search';  // must match one of ACTIONS[].id below
@@ -813,7 +829,13 @@ export const SHORTCUT_MODES: ShortcutModeConfig[] = [
     model: 'ridehailing',
     actions: [
       { id: 'need_ride', label: 'I NEED\nA RIDE', action: 'search' },
-      { id: 'offer_ride', label: 'I OFFER\nA RIDE', action: 'offer' },
+      {
+        id: 'offer_ride', label: 'I OFFER\nA RIDE', action: 'offer',
+        requiresApp: {
+          openOn: ['android'],
+          text: 'Rides can only be offered in the Cloud Atlas OS app for Android, with alerts and location updates even when your screen is off.',
+        },
+      },
     ],
   },
 ];
@@ -833,26 +855,29 @@ export const ACTIONS: ActionConfig[] = [
   {
     id: 'offer', label: 'OFFER', submitNodeId: 'submit', submitLabel: 'SUBMIT',
     requiresOperatorAgreement: true,
-    requiresApp: 'Offers can only be created in the Cloud Atlas OS app. This helps keep spam off the map.',
+    requiresApp: {
+      openOn: ['android', 'windows'],
+      text: 'Offers can only be created in the Cloud Atlas OS app. This helps keep spam off the map.',
+    },
   },
   { id: 'search', label: 'SEARCH', submitNodeId: 'gosearch', submitLabel: 'SEARCH' },
 ];
 
 // Every hex of any kind, looked up by id.
 export const HEXES: (HexFlags & { id: string; label: string })[] = [
-  ...MODES, ...ACTIONS, ...MODES.flatMap(m => m.placeholderNodes ?? []),
+  ...MODES, ...ACTIONS, ...MODES.flatMap(m => m.placeholderNodes ?? []), ...SHORTCUT_MODES.flatMap(s => s.actions),
 ];
 
 // What a hex is right now, one answer for the look and for the click:
-//   'app'    — in a browser, the click opens the "Get the full app" window (greyed out, with a lock)
+//   'app'    — not on this platform: the click opens the "Get the full app" window (greyed out, with a lock)
 //   'closed' — greyed out, with a lock, does nothing
 //   'teaser' — with a lock, but not greyed out, opens its teaser
 //   null     — a normal hex
 // Pure on purpose: the caller passes the state in, so a Svelte `$:` block notices when it changes.
-export function lockOf(id: string, inBrowser: boolean, missionsUnlocked: boolean): 'app' | 'closed' | 'teaser' | null {
+export function lockOf(id: string, platform: Platform, missionsUnlocked: boolean): 'app' | 'closed' | 'teaser' | null {
   const hex = HEXES.find(h => h.id === id);
   if (!hex) return null;
-  if (inBrowser && hex.requiresApp) return 'app';
+  if (hex.requiresApp && !hex.requiresApp.openOn.includes(platform)) return 'app';
   if (id === 'm2' && !missionsUnlocked) return 'closed'; // mission 2 opens once mission 1 is done
   return hex.locked ?? null;
 }

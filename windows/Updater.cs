@@ -277,7 +277,7 @@ namespace CloudAtlasOS
         }
 
         /// <summary>What "Diagnose" shows: the computer and the app, then the list, newest line first.</summary>
-        public static string Report(bool live)
+        public static string Report()
         {
             string web;
             try
@@ -296,7 +296,6 @@ namespace CloudAtlasOS
             text.AppendLine("Program: " + Assembly.GetExecutingAssembly().Location);
             text.AppendLine("Web app folder: " + (Current() ?? "(none)") + " - " + CanRead(Current()));
             text.AppendLine("WebView2 data folder: " + Path.Combine(Data, "webview") + " - " + CanWrite(Path.Combine(Data, "webview")));
-            text.AppendLine("LIVE ride running: " + (live ? "yes" : "no"));
             text.AppendLine();
             text.AppendLine("Events, newest first:");
             lock (DiagnosisLock)
