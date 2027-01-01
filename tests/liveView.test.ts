@@ -5,14 +5,15 @@ import { liveMap, liveView } from '../src/live/liveView';
 import { airDistance, distanceLabel } from '../src/hexmenu/Location';
 import type { LiveRecord, ListingRecord } from '../src/orchestrator/appStore';
 import { matchesSearch, searchFilter, segmentKey, type ListingSearch } from '../src/orchestrator/listingView';
-import { offerSearchValues } from '../src/orchestrator/SharedValidationRules';
+import { LABEL, offerSearchValues } from '../src/orchestrator/SharedValidationRules';
 import { linkMatches, parseDeepLinkPath } from '../src/shared/windowLock';
 import { encode } from '../src/orchestrator/geohash';
 import { validatePositionPlaintext, validateEvent, missingFields, POSITION_KIND, LIVE_KIND } from '../src/orchestrator/SharedValidationRules';
 import { PICKUP_MAX_SHIFT_M, pickupAllowed } from '../src/live/liveRoutePick';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
-import { addLogLine, joinLog, logText, blacklistText, deviceText, outboxText, relayStateText, LOG_MAX_LINES, type DiagData } from '../src/live/liveDiag';
-import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, vehicleIdsOf, type ModelConfig } from '../src/hexmenu/domains';
+import { addLogLine, joinLog, logText, blacklistText, deviceText, outboxText, relayStateText, swarmDots, LOG_MAX_LINES, type DiagData } from '../src/live/liveDiag';
+import { mapRecords } from '../src/orchestrator/appStore';
+import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, vehicleIdsOf, changeMode, NO_SELECTION, type ModelConfig } from '../src/hexmenu/domains';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
 
@@ -194,7 +195,7 @@ test('claim rules: category and AnyPay tags are required and match the content; 
   const claim = (content: object, tags: string[][], life: number) => ({
     id: 'x'.repeat(64), pubkey: 'b'.repeat(64), sig: 'c'.repeat(128), kind: LIVE_KIND, created_at: created,
     content: JSON.stringify(content),
-    tags: [['d', 'r'], ['t', 'need-ridehailing'], ['g', 'w3gv'], ...tags, ['expiration', String(created + life)]],
+    tags: [['d', 'r'], ['t', `need-ridehailing-${LABEL}`], ['g', 'w3gv'], ...tags, ['expiration', String(created + life)]],
   }) as any;
   const judge = (e: any) => validateEvent(e, { nowSecs: created }).ok;
   const content = { status: 'searching', categoryId: 'person', anypay: ['money', 'swap'], vehicleIds: ['car'] };
@@ -518,4 +519,82 @@ test('device, outbox and relays as text', () => {
   assert.match(outboxText(data, 'me'), /Ride message “cancel” to peer/);
   assert.match(relayStateText(data, 101), /wss:\/\/x \| errors: 1 .* paused/);
   assert.equal(outboxText('not readable', 'me'), 'not readable');
+});
+
+test('log: a "Connected" line is counted wherever it stands and moves to the end', () => {
+  let lines = addLogLine([], 1, 'Connected: a');
+  lines = addLogLine(lines, 2, 'Lost: a');
+  lines = addLogLine(lines, 3, 'Connected: a');
+  assert.deepEqual(lines, [{ seq: 2, time: 2, text: 'Lost: a', count: 1 }, { seq: 3, time: 3, text: 'Connected: a', count: 2 }]);
+
+  const joined = joinLog(lines, addLogLine([], 4, 'Connected: a'));
+  assert.deepEqual(joined.map((l) => [l.text, l.count]), [['Lost: a', 1], ['Connected: a', 3]]);
+});
+
+test('blacklist: entries of the same second stand in the reverse of the order in which they are dropped', () => {
+  const entry = (pubkey: string) => ({ pubkey: pubkey.repeat(64), at: 10, expiresAt: 20, reason: 'bad rule' });
+  const text = blacklistText({ ...device, blacklist: [entry('c'), entry('d')] });
+  assert.ok(text.indexOf('d'.repeat(64)) < text.indexOf('c'.repeat(64)));
+});
+
+test('swarm map: every geohash once, the own one apart, an area at its middle, expired records left out', () => {
+  const cell = (lat: number, lon: number) => encode(lat, lon, 4);
+  const data: DiagData = {
+    ...device,
+    listings: [
+      { expiresAt: 200, location: { latitude: 10.31, longitude: 123.88 } },
+      { expiresAt: 50, location: { latitude: -30, longitude: 20 } },
+      { expiresAt: 200, location: null },
+    ] as any,
+    missions: [{ expiresAt: 200, location: { kind: 'area', west: 179, east: -179, south: 0, north: 2 } }] as any,
+  };
+  const beacon = (geohash: string) => ({ geohash, createdAt: 1 });
+  const swarm = {
+    live: [cell(21, 105)],
+    beacons: { a: beacon(cell(10.31, 123.88)), b: beacon(cell(52.52, 13.4)) },
+    scanning: false,
+    note: '',
+  };
+
+  const dots = swarmDots(data, swarm, { lat: 52.52, lon: 13.4 }, 100);
+  assert.equal(cell(dots.own!.lat, dots.own!.lon), cell(52.52, 13.4));
+  assert.deepEqual(dots.others.map((d) => cell(d.lat, d.lon)).sort(), [cell(10.31, 123.88), cell(21, 105), cell(1, 180)].sort());
+  assert.equal(swarmDots('not readable', swarm, null, 100).own, null);
+});
+
+// ─── The map and the menu ───
+
+test('map: what is visible follows the menu and a running ride; what is open stays', () => {
+  const record = (kind: string, id: string, author: string) => ({ kind, id, author });
+  const ids = (over: Record<string, unknown>, menu: Record<string, boolean> = {}) =>
+    mapRecords({
+      ownPubkey: 'me',
+      selectedId: null,
+      live: null,
+      liveStart: null,
+      menuOnMap: { live: false, listings: false, route: null, pin: null, ...menu },
+      listings: { a: record('listing', 'a', 'me'), b: record('listing', 'b', 'you') },
+      missions: { c: record('mission', 'c', 'me'), d: record('mission', 'd', 'you') },
+      ...over,
+    } as any).map((r) => r.id);
+
+  assert.deepEqual(ids({}), ['a', 'c', 'd'], 'nothing chosen or NEXT');
+  assert.deepEqual(ids({}, { listings: true }), ['a', 'b'], 'LISTINGS');
+  assert.deepEqual(ids({}, { live: true }), ['a'], 'LIVE chosen');
+  assert.deepEqual(ids({ live: {} }, { listings: true }), ['a'], 'a ride running');
+  assert.deepEqual(ids({ liveStart: {} }), ['a'], 'a ride on its way');
+  assert.deepEqual(ids({ selectedId: 'd' }, { listings: true }), ['a', 'b', 'd'], 'an open mission stays');
+  assert.deepEqual(ids({ selectedId: 'b' }), ['a', 'b', 'c', 'd'], 'an open listing stays');
+});
+
+test('menu: what was chosen under LISTINGS comes back with it, other modes start empty', () => {
+  const chosen = { ...NO_SELECTION, action: 'offer', domain: 'food', model: 'meal_sharing' };
+
+  const live = changeMode('listings', 'live', chosen, NO_SELECTION);
+  assert.deepEqual(live.selection, NO_SELECTION);
+
+  const closed = changeMode('live', null, { ...NO_SELECTION, action: 'search', domain: 'move' }, live.kept);
+  assert.deepEqual(closed.selection, NO_SELECTION);
+
+  assert.deepEqual(changeMode(null, 'listings', closed.selection, closed.kept).selection, chosen);
 });

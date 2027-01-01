@@ -26,6 +26,8 @@ const PRIVATE_KEY_FILE = 'update-private.pem';
 const RELAYS_FILE = 'update/relays.json';
 const DIST = 'dist';
 const OUT = 'release';
+/** Marks the events of the app; nostr.ts writes it the same way. */
+const LABEL = JSON.parse(readFileSync('package.json', 'utf8')).label;
 const UPDATE_KIND = 30083;
 const RELAY_KIND = 30082;
 /** How long one relay has to connect and answer. */
@@ -177,7 +179,7 @@ function talk(url, message, done) {
 async function allRelays(now) {
   const start = JSON.parse(readFileSync(RELAYS_FILE, 'utf8')).map(([url]) => url);
   const relays = new Set(start);
-  await Promise.allSettled(start.map((url) => talk(url, ['REQ', 'relays', { kinds: [RELAY_KIND] }], ([type, , event]) => {
+  await Promise.allSettled(start.map((url) => talk(url, ['REQ', 'relays', { kinds: [RELAY_KIND], '#t': [LABEL] }], ([type, , event]) => {
     if (type === 'EVENT' && verifyEvent(event)) {
       const tag = (name) => event.tags.find((t) => t[0] === name)?.[1];
       if (Number(tag('expiration')) > now && /^wss:\/\/\S+$/.test(tag('d'))) relays.add(tag('d'));
@@ -229,7 +231,7 @@ async function update() {
   const now = Math.floor(Date.now() / 1000);
   const relays = await allRelays(now);
   const event = finalizeEvent(
-    { kind: UPDATE_KIND, created_at: now, tags: [['d', 'UPDATE']], content: JSON.stringify(manifest) },
+    { kind: UPDATE_KIND, created_at: now, tags: [['d', 'UPDATE'], ['t', LABEL]], content: JSON.stringify(manifest) },
     nostrSecret(privateKey),
   );
   let accepted = 0;

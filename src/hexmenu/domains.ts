@@ -868,3 +868,26 @@ export const FORM_STEP_LABELS = {
   details: 'DETAILS',
   anypay: 'ANYPAY',
 } as const;
+
+// ─── The selection below the mode ─────────────────────────────────────
+
+export interface Selection {
+  action: string | null;
+  domain: string | null;
+  model: string | null;
+  anypay: string[];
+  details: Record<string, unknown>;
+  location: LocationValue | null;
+}
+
+export const NO_SELECTION: Selection = { action: null, domain: null, model: null, anypay: [], details: {}, location: null };
+
+/**
+ * A change of the mode. What was chosen under a mode with the generic flow (LISTINGS) is kept and comes back with it;
+ * every other mode starts empty.
+ */
+export function changeMode(from: string | null, to: string | null, current: Selection, kept: Selection): { selection: Selection; kept: Selection } {
+  const generic = (id: string | null) => !!MODES.find((m) => m.id === id)?.genericFlow;
+  const keep = generic(from) ? current : kept;
+  return { selection: generic(to) ? keep : NO_SELECTION, kept: keep };
+}

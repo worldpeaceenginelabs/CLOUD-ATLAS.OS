@@ -1,12 +1,34 @@
 // DIAG: the diagnosis of the app as it runs on real devices: relay connections, what is on the device, the
-// blacklist, the outbox and a log that stays across restarts. The window (LiveDiag.svelte) opens with a code and
-// its "Save" writes all of it to a text file. Lines marked DIAG elsewhere report into it.
+// blacklist, the outbox and a log that stays across restarts, a test of what the relays do with our events, and a
+// world map of where the app is used. The window (LiveDiag.svelte) opens with a code and its "Save" writes all of
+// it to a text file. Lines marked DIAG elsewhere report into it.
 //
 // Connections are counted from the app start on, for everything that goes through the client.
 import { writable, get } from 'svelte/store';
 import type { Readable } from 'svelte/store';
 import { version as WEB_VERSION } from '../../package.json';
-import { PUBLISH_CONFIRM_TIMEOUT_MS, type NostrClient, type RelayLink } from '../nostr';
+import {
+  generateKeypair,
+  MAX_OPEN_RELAYS,
+  NostrClient,
+  PUBLISH_CONFIRM_TIMEOUT_MS,
+  type NostrEvent,
+  type NostrFilter,
+  type RelayLine,
+  type RelayLink,
+} from '../nostr';
+import {
+  BEACON_D_TAG,
+  BEACON_GEOHASH_PRECISION,
+  BEACON_KIND,
+  LISTING_KIND,
+  LIVE_KIND,
+  MAX_CONTENT_CHARS,
+  MISSION_KIND,
+  POSITION_KIND,
+  RELAY_KIND,
+} from '../orchestrator/SharedValidationRules';
+import { decode, encode } from '../orchestrator/geohash';
 import {
   getDb,
   BLOCKED_BY_USER,
@@ -57,6 +79,25 @@ export interface DiagState {
   lines: LogRecord[];
   /** The drivers or riders seen in the current or last ride search; null before the first one. */
   seen: Seen | null;
+  /** The event test of all relays: how far it is, and what each relay did. Null before the first one. */
+  eventTest: { total: number; results: RelayTest[] } | null;
+  /** What the swarm map knows beyond the device's database. */
+  swarm: Swarm;
+}
+
+export interface Swarm {
+  /** Geohashes of the LIVE claims received since the app was started. */
+  live: string[];
+  /** Beacons by author: the newest one. */
+  beacons: Record<string, Beacon>;
+  scanning: boolean;
+  /** What became of the last "Swarm-Scan". */
+  note: string;
+}
+
+export interface Beacon {
+  geohash: string;
+  createdAt: number;
 }
 
 export interface Seen {
@@ -89,7 +130,10 @@ export function diagClose(): void {
   diagShown.set(false);
 }
 
-export const liveDiag = writable<DiagState>({ relays: {}, peak: 0, failed: 0, lost: 0, unanswered: 0, testing: false, lines: [], seen: null });
+export const liveDiag = writable<DiagState>({
+  relays: {}, peak: 0, failed: 0, lost: 0, unanswered: 0, testing: false, lines: [], seen: null,
+  eventTest: null, swarm: { live: [], beacons: {}, scanning: false, note: '' },
+});
 
 /** The validated time in unix seconds, or null: the device clock is not read here. */
 let readTime: () => number | null = () => null;
@@ -111,8 +155,21 @@ function count(change: (s: DiagState) => void): void {
 
 const relay = (s: DiagState, url: string): RelayDiag => (s.relays[short(url)] ??= blank());
 
+/** What the window needs from the app. */
+export interface DiagApp {
+  /** Every relay of the list. */
+  relays(): string[];
+  /** Asks the relays of one section for the beacons; each arrives through diagBeacon. False if none answered. */
+  scanBeacons(): Promise<boolean>;
+  /** The own position, or null. */
+  position(): { lat: number; lon: number } | null;
+}
+
+let appSide: DiagApp | null = null;
+
 /** Before the client connects: from here on everything it does is counted. */
-export function diagAttach(client: NostrClient, time: () => number | null): void {
+export function diagAttach(client: NostrClient, time: () => number | null, app: DiagApp): void {
+  appSide = app;
   readTime = time;
   ownKey = () => client.pubkey;
   client.onLink = diagLink;
@@ -130,17 +187,31 @@ export function diagLine(text: string): void {
   });
 }
 
-/** The same thing as the last line (every heartbeat, every relay) is counted, not repeated. */
-export function addLogLine(lines: LogRecord[], time: number | null, text: string): LogRecord[] {
+/** A relay comes back again and again: this line is counted wherever it stands, not only when it was the last one. */
+const CONNECTED = 'Connected: ';
+
+/**
+ * Takes a line in. The same thing as the last line (every heartbeat, every relay) is counted, not repeated; so is a
+ * "Connected" line that is already there, which moves to the end with its new time.
+ */
+function appendLine(lines: LogRecord[], line: Omit<LogRecord, 'seq'>): LogRecord[] {
   const last = lines[lines.length - 1];
-  if (last && last.text === text) return [...lines.slice(0, -1), { ...last, time, count: last.count + 1 }];
-  return [...lines, { seq: (last?.seq ?? 0) + 1, time, text, count: 1 }].slice(-LOG_MAX_LINES);
+  const same = line.text.startsWith(CONNECTED) ? lines.find((l) => l.text === line.text) : last?.text === line.text ? last : undefined;
+  const count = (same?.count ?? 0) + line.count;
+
+  if (same && same === last) return [...lines.slice(0, -1), { ...same, time: line.time, count }];
+
+  const rest = same ? lines.filter((l) => l !== same) : lines;
+  return [...rest, { seq: (last?.seq ?? 0) + 1, time: line.time, text: line.text, count }].slice(-LOG_MAX_LINES);
+}
+
+export function addLogLine(lines: LogRecord[], time: number | null, text: string): LogRecord[] {
+  return appendLine(lines, { time, text, count: 1 });
 }
 
 /** The lines written before the stored ones were read go after them. */
 export function joinLog(stored: LogRecord[], fresh: LogRecord[]): LogRecord[] {
-  const from = stored[stored.length - 1]?.seq ?? 0;
-  return [...stored, ...fresh.map((line, i) => ({ ...line, seq: from + i + 1 }))].slice(-LOG_MAX_LINES);
+  return fresh.reduce(appendLine, stored).slice(-LOG_MAX_LINES);
 }
 
 let logWrites: Promise<void> = Promise.resolve();
@@ -171,7 +242,13 @@ function saveLog(): void {
         const store = tx.objectStore(STORE_LOG);
         // The last saved line is written again: it may have been counted up since.
         for (const line of lines) if (line.seq >= savedSeq) store.put(line);
-        store.delete(IDBKeyRange.upperBound(last.seq - LOG_MAX_LINES));
+
+        // What is no longer among the lines goes: the oldest ones, and a line that has moved to the end.
+        const kept = new Set(lines.map((line) => line.seq));
+        const keys = store.getAllKeys();
+        keys.onsuccess = () => {
+          for (const key of keys.result) if (!kept.has(key as number)) store.delete(key);
+        };
       });
       savedSeq = last.seq;
     })
@@ -475,7 +552,8 @@ export function blacklistText(data: DiagData | string): string {
   if (typeof data === 'string') return data;
 
   const byApp = data.blacklist.filter((b) => b.reason !== BLOCKED_BY_USER);
-  const newest = [...data.blacklist].sort((a, b) => b.at - a.at).slice(0, EVIDENCE_MAX_ENTRIES);
+  // The order in which old entries are dropped, the other way round: by time, then by key.
+  const newest = [...data.blacklist].sort((a, b) => b.at - a.at || (a.pubkey < b.pubkey ? 1 : -1)).slice(0, EVIDENCE_MAX_ENTRIES);
   const proofs = new Map(data.evidence.map((e) => [e.pubkey, e]));
 
   const entry = (b: BlacklistRecord): string => {
@@ -549,6 +627,7 @@ export function diagReport(view: DiagView, s: DiagState): string {
     DIAG_COLUMNS.join(' | '),
     ...diagRows(s).map((row) => row.join(' | ')),
     relayStateText(data, head.time),
+    ...(s.eventTest ? ['', '== Event test ==', eventTestText(s.eventTest)] : []),
     'Log:',
     logText(s.lines),
     '',
@@ -756,4 +835,293 @@ export async function runConnectionTest(): Promise<void> {
   }
 
   count((s) => (s.testing = false));
+}
+
+// ─── Event test ────────────────────────────────────────────────────────
+//
+// What every relay does with events like ours. A throwaway key and a label of its own: nobody's app asks for these.
+
+const TEST_LABEL = 'caos-event-test';
+/** The app itself never receives it (it is read by update.js, by the author's key alone). */
+const UPDATE_KIND = 30083;
+/** Test events are gone after this time. */
+const TEST_EVENT_TTL_SECS = 120;
+/** The event that has to expire lives this long, and is asked for after twice as long. */
+const TEST_EXPIRY_SECS = 3;
+const TEST_INSTANT_LIMIT_MS = 5_000;
+const NIP11_LIMIT_MS = 10_000;
+
+export const EVENT_TEST_CHECKS = [
+  'Accepted', 'Found', 'Label filter', 'Deletion', 'Expiry', '10 filters', 'Largest event', 'Instant delivery', 'Quick succession',
+] as const;
+type Check = (typeof EVENT_TEST_CHECKS)[number];
+
+export interface RelayTest {
+  url: string;
+  /** What is missing here was not run. */
+  checks: Partial<Record<Check, boolean>>;
+  problem: string;
+  /** The relay's information document (NIP-11), or why there is none. */
+  info: Record<string, any> | string;
+}
+
+export const EVENT_TEST_COLUMNS = ['Relay', ...EVENT_TEST_CHECKS, 'Info (NIP-11)', 'Problem'];
+
+/** What the relay says about itself, as one line. */
+export function infoText(info: RelayTest['info']): string {
+  if (typeof info === 'string') return info;
+  const software = [info.software, info.version].filter(Boolean).join(' ');
+  const limits = Object.entries(info.limitation ?? {}).map(([name, value]) => `${name}=${value}`);
+  return [software, ...limits].filter(Boolean).join(', ') || '-';
+}
+
+/** One row per tested relay, in the order of EVENT_TEST_COLUMNS. */
+export function eventTestRows(results: RelayTest[]): string[][] {
+  return [...results]
+    .sort((a, b) => a.url.localeCompare(b.url))
+    .map((r) => [
+      short(r.url),
+      ...EVENT_TEST_CHECKS.map((check) => (r.checks[check] === undefined ? '-' : r.checks[check] ? 'yes' : 'NO')),
+      infoText(r.info),
+      r.problem,
+    ]);
+}
+
+export function eventTestText(test: NonNullable<DiagState['eventTest']>): string {
+  return [
+    `Relays tested: ${test.results.length} of ${test.total}`,
+    EVENT_TEST_COLUMNS.join(' | '),
+    ...eventTestRows(test.results).map((row) => row.join(' | ')),
+    '',
+    'Relay information (NIP-11):',
+    ...test.results.map((r) => `${r.url}: ${typeof r.info === 'string' ? r.info : JSON.stringify(r.info)}`),
+  ].join('\n');
+}
+
+async function relayInfo(url: string): Promise<RelayTest['info']> {
+  try {
+    const answer = await fetch(url.replace(/^ws/, 'http'), {
+      headers: { Accept: 'application/nostr+json' },
+      signal: AbortSignal.timeout(NIP11_LIMIT_MS),
+    });
+    if (!answer.ok) return `no info (HTTP ${answer.status})`;
+    const body = await answer.json();
+    return body && typeof body === 'object' ? body : 'no info (not a JSON object)';
+  } catch (err) {
+    return `no info (${err instanceof Error ? err.message : String(err)})`;
+  }
+}
+
+/** The checks on one connected relay, in order; each writes its result. */
+async function testLine(client: NostrClient, secretKey: Uint8Array, line: RelayLine, checks: RelayTest['checks']): Promise<void> {
+  const now = () => readTime()!;
+  const me = client.pubkey;
+  const authors = [me];
+  const sign = (kind: number, dTag: string, tags: string[][] = [], content = '{}', createdAt = now(), ttl = TEST_EVENT_TTL_SECS) =>
+    client.signReplaceable({ kind, dTag, tags: [...tags, ['expiration', String(createdAt + ttl)]], content, createdAt });
+  /** The ids a complete answer holds; an incomplete one holds nothing. */
+  const ask = async (filter: NostrFilter | NostrFilter[]) => {
+    const answer = await line.request(filter);
+    const ids = new Set(answer.complete ? answer.events.map((e) => (e as NostrEvent | null)?.id) : []);
+    return { complete: answer.complete, has: (event: NostrEvent) => ids.has(event.id) };
+  };
+
+  const listingTags = [['domain', 'food'], ['model', 'meal_sharing'], ['t', 'listing-meal_sharing'], ['m', 'x'], ['g', 's0000'], ['g', 's000']];
+  const listing = sign(LISTING_KIND, 'listing-0', listingTags);
+  const events = [
+    listing,
+    sign(LIVE_KIND, 'event-test', [['t', 'need-ridehailing'], ['g', 's000'], ['m', 'person:money:car']]),
+    sign(MISSION_KIND, 'mission-0', [['t', 'mission'], ['g', 's00000']]),
+    client.signEncrypted(me, '{}', now(), [['d', 'pos-event-test'], ['expiration', String(now() + TEST_EVENT_TTL_SECS)]], POSITION_KIND),
+    sign(RELAY_KIND, line.url, [], ''),
+    sign(UPDATE_KIND, 'UPDATE'),
+    sign(BEACON_KIND, BEACON_D_TAG, [['g', 's000']], ''),
+  ];
+
+  let accepted = true;
+  for (const event of events) accepted = (await line.send(event)) && accepted;
+  checks['Accepted'] = accepted;
+
+  const found = await ask({ kinds: events.map((e) => e.kind), authors });
+  checks['Found'] = events.every(found.has);
+
+  // One listing under another label must stay out of the answer.
+  const other = new NostrClient(secretKey, { label: `${TEST_LABEL}-other` });
+  const foreign = other.signReplaceable({
+    kind: LISTING_KIND, dTag: 'listing-1', content: '{}', createdAt: now(),
+    tags: [...listingTags, ['expiration', String(now() + TEST_EVENT_TTL_SECS)]],
+  });
+  const sent = await line.send(foreign);
+  const byLabel = await ask({ kinds: [LISTING_KIND], authors });
+  const byType = await ask({ kinds: [LISTING_KIND], authors, '#t': ['listing-meal_sharing'] });
+  checks['Label filter'] = sent && byLabel.has(listing) && !byLabel.has(foreign) && byType.has(listing) && !byType.has(foreign);
+
+  // A deletion is a newer event in the same place: the relay must keep only that one.
+  const gone = sign(LISTING_KIND, 'listing-0', [['t', 'DELETE']], '', listing.created_at + 1);
+  const deleted = await line.send(gone);
+  const slot = await ask({ kinds: [LISTING_KIND], authors, '#d': ['listing-0'] });
+  checks['Deletion'] = deleted && slot.has(gone) && !slot.has(listing);
+
+  const brief = sign(LISTING_KIND, 'listing-2', [], '{}', now(), TEST_EXPIRY_SECS);
+  const briefTaken = await line.send(brief);
+  await new Promise((resolve) => setTimeout(resolve, TEST_EXPIRY_SECS * 2000));
+  const later = await ask({ ids: [brief.id] });
+  checks['Expiry'] = briefTaken && later.complete && !later.has(brief);
+
+  const burst = Array.from({ length: 10 }, (_, i) => sign(LIVE_KIND, `burst-${i}`));
+  const burstTaken = await Promise.all(burst.map((e) => line.send(e)));
+  checks['Quick succession'] = burstTaken.every(Boolean);
+
+  // Ten questions in one request: what the relay took has to come back.
+  const ten = await ask(burst.map((_, i) => ({ kinds: [LIVE_KIND], authors, '#d': [`burst-${i}`] })));
+  checks['10 filters'] = ten.complete && burst.every((e, i) => !burstTaken[i] || ten.has(e));
+
+  const large = sign(MISSION_KIND, 'mission-1', [], 'x'.repeat(MAX_CONTENT_CHARS));
+  const largeTaken = await line.send(large);
+  checks['Largest event'] = largeTaken && (await ask({ ids: [large.id] })).has(large);
+
+  const instant = sign(LIVE_KIND, 'instant');
+  let arrived: () => void = () => {};
+  const arrival = new Promise<boolean>((resolve) => (arrived = () => resolve(true)));
+  const sub = client.subscribe('instant', [line.url], { kinds: [LIVE_KIND], authors, '#d': ['instant'] }, (event) => {
+    if ((event as NostrEvent | null)?.id === instant.id) arrived();
+  });
+  const published = await line.send(instant);
+  let limit: ReturnType<typeof setTimeout> | undefined;
+  checks['Instant delivery'] =
+    published && (await Promise.race([arrival, new Promise<boolean>((resolve) => (limit = setTimeout(() => resolve(false), TEST_INSTANT_LIMIT_MS)))]));
+  clearTimeout(limit);
+  sub.close();
+}
+
+async function testRelay(url: string): Promise<RelayTest> {
+  const { secretKey } = generateKeypair();
+  const client = new NostrClient(secretKey, { label: TEST_LABEL });
+  const result: RelayTest = { url, checks: {}, problem: '', info: '' };
+  const info = relayInfo(url);
+
+  try {
+    const use = await client.use(url, (line) => testLine(client, secretKey, line, result.checks));
+    if (use.state !== 'used') result.problem = 'not connected';
+    else if (use.lost) result.problem = 'connection lost';
+  } catch (err) {
+    result.problem = describe(err);
+  } finally {
+    client.disconnect();
+  }
+
+  result.info = await info;
+  return result;
+}
+
+/** Tests every relay of the list, as many at a time as the app itself connects. */
+export async function runEventTest(): Promise<void> {
+  if (get(liveDiag).testing || !appSide) return;
+  if (readTime() === null) {
+    diagLine('Event test not started: no validated time');
+    return;
+  }
+
+  const queue = appSide.relays();
+  count((s) => {
+    s.testing = true;
+    s.eventTest = { total: queue.length, results: [] };
+  });
+
+  const next = async () => {
+    for (let url = queue.shift(); url; url = queue.shift()) {
+      const result = await testRelay(url);
+      count((s) => s.eventTest!.results.push(result));
+    }
+  };
+
+  await Promise.all(Array.from({ length: MAX_OPEN_RELAYS }, next));
+  count((s) => (s.testing = false));
+}
+
+// ─── Swarm map ─────────────────────────────────────────────────────────
+//
+// Where the app is used: one dot per geohash of 4 characters, about 20 km.
+
+export function diagLiveSeen(geohash: string): void {
+  const cell = geohash.slice(0, BEACON_GEOHASH_PRECISION);
+  count((s) => {
+    if (!s.swarm.live.includes(cell)) s.swarm.live.push(cell);
+  });
+}
+
+export function diagBeacon(pubkey: string, beacon: Beacon): void {
+  count((s) => {
+    const held = s.swarm.beacons[pubkey];
+    if (!held || held.createdAt < beacon.createdAt) s.swarm.beacons[pubkey] = beacon;
+  });
+}
+
+/** Asks for the beacons anew; what comes back replaces the beacon dots. */
+export async function runSwarmScan(): Promise<void> {
+  if (get(liveDiag).swarm.scanning || !appSide) return;
+  const before = get(liveDiag).swarm.beacons;
+  count((s) => {
+    s.swarm.scanning = true;
+    s.swarm.beacons = {};
+    s.swarm.note = 'Scanning…';
+  });
+
+  let reached = false;
+  try {
+    reached = await appSide.scanBeacons();
+  } catch (err) {
+    diagLine(`Swarm-Scan: ${describe(err)}`);
+  }
+
+  count((s) => {
+    s.swarm.scanning = false;
+    if (!reached) s.swarm.beacons = before;
+    s.swarm.note = reached ? `Beacons found: ${Object.keys(s.swarm.beacons).length}` : 'No relay could be asked; the dots are as they were.';
+  });
+}
+
+export interface Dot {
+  lat: number;
+  lon: number;
+}
+
+/** The middle of a mission area; one that crosses the date line has its west east of its east. */
+function middle(area: { west: number; south: number; east: number; north: number }): Dot {
+  const lon = (area.west + area.east + (area.east < area.west ? 360 : 0)) / 2;
+  return { lat: (area.south + area.north) / 2, lon: lon > 180 ? lon - 360 : lon };
+}
+
+/**
+ * The dots of the map: every geohash once, from the valid listings and missions of the device, the LIVE claims and
+ * the beacons; `own` is where this device is.
+ */
+export function swarmDots(data: DiagData | string, swarm: Swarm, position: { lat: number; lon: number } | null, now: number | null): { own: Dot | null; others: Dot[] } {
+  const cellOf = (dot: Dot) => encode(dot.lat, dot.lon, BEACON_GEOHASH_PRECISION);
+  const dotOf = (cell: string): Dot => {
+    const { lat, lon } = decode(cell);
+    return { lat, lon };
+  };
+
+  const cells = new Set<string>([...swarm.live, ...Object.values(swarm.beacons).map((b) => b.geohash)]);
+
+  if (typeof data !== 'string') {
+    const valid = (r: { expiresAt: number }) => now === null || r.expiresAt > now;
+    for (const l of data.listings.filter(valid)) {
+      if (l.location) cells.add(cellOf({ lat: l.location.latitude, lon: l.location.longitude }));
+    }
+    for (const m of data.missions.filter(valid)) {
+      cells.add(cellOf(m.location.kind === 'point' ? { lat: m.location.latitude, lon: m.location.longitude } : middle(m.location)));
+    }
+  }
+
+  const own = position ? cellOf(position) : null;
+  if (own) cells.delete(own);
+
+  return { own: own ? dotOf(own) : null, others: [...cells].map(dotOf) };
+}
+
+/** The dots as the window shows them right now. */
+export function diagDots(data: DiagData | string, swarm: Swarm) {
+  return swarmDots(data, swarm, appSide?.position() ?? null, readTime());
 }

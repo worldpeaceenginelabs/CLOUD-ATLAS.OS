@@ -13,11 +13,11 @@
   import { appStore } from '../orchestrator/appStore';
   import { liveMap } from '../live/liveView';
 
-  $: onMap = liveMap($appStore.live, $appStore.liveMenu.route, $appStore.liveNow);
+  $: onMap = liveMap($appStore.live, $appStore.menuOnMap.route, $appStore.liveNow);
   $: route = onMap.route;
   $: partner = onMap.partner;
   /** North stays up, no turning or tilting. */
-  $: northUp = $appStore.liveMenu.active || !!$appStore.live;
+  $: northUp = $appStore.menuOnMap.live || !!$appStore.live;
 
   /** The other side's rings, told apart from one's own at a glance. */
   const PARTNER_COLOR = '#22C55E';

@@ -82,7 +82,7 @@ export const RELAY_BLOCK_SECS = 24 * 3600;
 /** The blacklist never holds more entries than this; the oldest go first. */
 export const BLACKLIST_MAX_ENTRIES = 50_000;
 /** How many of the newest blocks by the app keep the event that caused them. */
-export const EVIDENCE_MAX_ENTRIES = 100;
+export const EVIDENCE_MAX_ENTRIES = 1000;
 /** The reason of a block the person made. */
 export const BLOCKED_BY_USER = 'blocked by the user';
 

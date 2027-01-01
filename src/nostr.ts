@@ -220,6 +220,11 @@ import {
     replaceableKind?: number;
     /** Default kind used by signEncrypted() when not overridden per-call. */
     encryptedKind?: number;
+    /**
+     * Marks the events of one application: every signed event gets ["t", label], its other `t` values get `-label`
+     * appended, and every request asks for the events marked that way.
+     */
+    label?: string;
     /** Optional hook for structured logging; defaults to a no-op. */
     onLog?: (level: 'info' | 'warn', message: string) => void;
   }
@@ -263,6 +268,7 @@ import {
     private readonly pk: string;
     private readonly replaceableKind: number;
     private readonly encryptedKind: number;
+    private readonly label: string | undefined;
     private readonly log: (level: 'info' | 'warn', message: string) => void;
 
     private connections = new Map<string, Connection>();
@@ -292,6 +298,7 @@ import {
       this.pk = getPublicKey(secretKey);
       this.replaceableKind = options.replaceableKind ?? DEFAULT_REPLACEABLE_KIND;
       this.encryptedKind = options.encryptedKind ?? DEFAULT_ENCRYPTED_KIND;
+      this.label = options.label;
       this.log = options.onLog ?? (() => {});
     }
 
@@ -609,8 +616,25 @@ import {
 
     /** The one place where something is sent to a relay. */
     private send(url: string, ws: WebSocket, message: unknown[]): void {
-      ws.send(JSON.stringify(message));
-      this.onSend?.(url, message); // DIAG
+      const out =
+        message[0] === 'REQ'
+          ? [...message.slice(0, 2), ...message.slice(2).map((filter) => this.labelledFilter(filter as NostrFilter))]
+          : message;
+      ws.send(JSON.stringify(out));
+      this.onSend?.(url, out); // DIAG
+    }
+
+    // ─── Label ─────────────────────────────────────────────────────────
+
+    private labelledFilter(filter: NostrFilter): NostrFilter {
+      if (!this.label) return filter;
+      const values = filter['#t'] as string[] | undefined;
+      return { ...filter, '#t': values ? values.map((v) => `${v}-${this.label}`) : [this.label] };
+    }
+
+    private labelledTags(tags: string[][]): string[][] {
+      if (!this.label) return tags;
+      return [...tags.map((t) => (t[0] === 't' ? ['t', `${t[1]}-${this.label}`] : t)), ['t', this.label]];
     }
 
     private handleMessage(raw: string, relayUrl: string): void {
@@ -773,7 +797,7 @@ import {
       const template: EventTemplate = {
         kind: input.kind ?? this.replaceableKind,
         created_at: input.createdAt,
-        tags: [['d', input.dTag], ...(input.tags ?? [])],
+        tags: this.labelledTags([['d', input.dTag], ...(input.tags ?? [])]),
         content: input.content,
       };
       return finalizeEvent(template, this.sk);
@@ -787,7 +811,7 @@ import {
       const template: EventTemplate = {
         kind: kind ?? this.encryptedKind,
         created_at: createdAt,
-        tags: [['p', toPubkey], ...tags],
+        tags: this.labelledTags([['p', toPubkey], ...tags]),
         content: this.encrypt(toPubkey, plaintext),
       };
       return finalizeEvent(template, this.sk);

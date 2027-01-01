@@ -52,6 +52,7 @@
     type RelayLine,
   } from './nostr';
   import { encode } from './orchestrator/geohash';
+  import { location as deviceLocation } from './cesium/api';
   import { reportRelays } from './shared/shell';
   import {
     LIVE_G6_PRECISION,
@@ -59,7 +60,12 @@
   import {
     getModelPolicy,
     ABSOLUTE_MAX_VALIDITY_DAYS,
+    BEACON_D_TAG,
+    BEACON_GEOHASH_PRECISION,
+    BEACON_KIND,
+    BEACON_TTL_SECS,
     DELETION_TAG_VALUE,
+    LABEL,
     LIMITS,
     LISTING_KIND,
     MISSION_KIND,
@@ -147,7 +153,7 @@
   import { isInteractionMode, type InteractionMode, type LocationValue } from './hexmenu/domains';
   import { createLiveRuntime, type IngestHooks } from './live/liveRuntime';
   import { LIVE_OFFLINE_NOTICE_SECS } from './live/liveTimings';
-  import { diagAttach, diagDiscarded, diagFollow, diagLine } from './live/liveDiag'; // DIAG
+  import { diagAttach, diagBeacon, diagDiscarded, diagFollow, diagLine, diagLiveSeen } from './live/liveDiag'; // DIAG
   // ─── Tuning constants (orchestrator's own policy, not infrastructure) ──
 
   const LISTING_SEARCH_PRECISION_INITIAL = 5;
@@ -202,6 +208,9 @@
         break;
       case 'closeList':
         closeListingList();
+        break;
+      case 'endSearch':
+        endListingSearch();
         break;
       case 'abort':
         abortActiveWorkflow();
@@ -438,8 +447,8 @@
   }
 
   /** Runs the events through the pipeline and applies every result, in order. */
-  async function ingestRaw(items: IngestItem[], hooks: IngestHooks = {}): Promise<IngestResult[]> {
-    const results = await pipeline.ingestMany(items);
+  async function ingestRaw(items: IngestItem[], hooks: IngestHooks = {}, seen?: Set<string>): Promise<IngestResult[]> {
+    const results = await pipeline.ingestMany(items, seen);
 
     results.forEach((result, i) => {
       // DIAG: what a ride receives is written by liveRuntime.ts.
@@ -479,7 +488,13 @@
         return;
 
       case 'live':
+        diagLiveSeen(result.event.tags.find((t) => t[0] === 'g')![1]); // DIAG
         hooks.live?.(result);
+        return;
+
+      case 'beacon':
+        // The own dot on the map comes from the own position.
+        if (result.pubkey !== client?.pubkey) diagBeacon(result.pubkey, { geohash: result.geohash, createdAt: result.createdAt }); // DIAG
         return;
 
       case 'position':
@@ -586,6 +601,51 @@
       },
       { ...options, timeoutMs },
     );
+  }
+
+  /**
+   * Tells the relays that the app is used here: the geohash of 4 characters and nothing else. It waits for the
+   * position; without one nothing is sent, and nothing depends on it.
+   */
+  async function sendBeacon() {
+    try {
+      const { lat, lon } = await deviceLocation.position.waitForFix();
+      const now = await getNow();
+      if (now === null || !client || !relays || destroyed) return;
+
+      await relays.publish(
+        client.signReplaceable({
+          kind: BEACON_KIND,
+          dTag: BEACON_D_TAG,
+          tags: [['g', encode(lat, lon, BEACON_GEOHASH_PRECISION)], ['expiration', String(now + BEACON_TTL_SECS)]],
+          content: '',
+          createdAt: now,
+        }),
+      );
+    } catch (err) {
+      console.warn('[Orchestrator] No beacon sent:', err);
+    }
+  }
+
+  /** The beacons the relays of one section hold, page by page, through the pipeline. False if no relay answered. */
+  async function scanBeacons(): Promise<boolean> {
+    const now = await getNow();
+    if (now === null || !relays) return false;
+
+    const asked = await relays.ask(
+      async (line) => {
+        let answered = true;
+        const run = await runRelayPages(
+          relayPage(line, LISTING_QUERY_TIMEOUT_MS, () => (answered = false)),
+          buildFilter({ kinds: [BEACON_KIND] }),
+          { since: now - BEACON_TTL_SECS, limit: LISTING_PAGE_LIMIT, maxPages: Infinity, shouldStop: () => destroyed },
+        );
+        return { answered: answered && run.complete, value: null };
+      },
+      { timeoutMs: LISTING_QUERY_TIMEOUT_MS },
+    );
+
+    return asked.reached;
   }
 
   /** The validated time, but newer than everything held for the slot: an entry or a tombstone must be strictly newer than what it replaces. */
@@ -918,7 +978,6 @@
     getRelays: () => relays!,
     ingestRaw,
     block: (pubkey) => pipeline.block(pubkey),
-    forgetSeen: (ids) => pipeline.forget(ids),
     timeUnavailable: TIME_UNAVAILABLE,
     noRelay: NO_RELAY,
     onBusyChange: (busy) => (busy ? pauseMissionBackground() : void startMissionBackground()),
@@ -1496,7 +1555,7 @@
     endWorkflow();
   }
 
-  /** Ends the search session: the list closes. Markers of a map search stay until the next search; a temporary marker goes with it. */
+  /** Ends the search session: the list closes. Markers of a map search stay (until the next search or another category or model); a temporary marker goes with it. */
   function closeListingSession() {
     listingStop?.abort();
     listingSession = null;
@@ -1518,6 +1577,12 @@
     }
 
     closeListingSession();
+  }
+
+  /** Another category or model: the search is over, and what it found leaves the map. */
+  function endListingSearch() {
+    closeListingList();
+    setListings(Object.fromEntries(Object.entries(get(appStore).listings).filter(([, l]) => l.author === ownPubkey())));
   }
 
   /** A row of the list was clicked: show the listing — and fly to it if it has a place. A listing that is not on the map gets a marker that lives as long as its panel. */
@@ -1859,6 +1924,7 @@
     const { sk } = await getKeypair();
 
     client = new NostrClient(sk, {
+      label: LABEL,
       onLog: (level, message) =>
         (level === 'warn'
           ? console.warn
@@ -1872,7 +1938,12 @@
       ownPubkey: client!.pubkey,
     }));
 
-    diagAttach(client, cachedNow); // DIAG: counts from the first connection on
+    // DIAG: counts from the first connection on
+    diagAttach(client, cachedNow, {
+      relays: () => get(appStore).relays.map((r) => r.url),
+      scanBeacons,
+      position: () => deviceLocation.position.latest(),
+    });
     diagFollow(appStore); // DIAG
     client.onRelayCountChange(setConnectedRelays);
 
@@ -1989,6 +2060,7 @@
         missionWorkReady = true;
         startMissionBackground();
         void fetchOwnEntries();
+        void sendBeacon();
         void relays!.syncRelayEvents().catch((err) => console.warn('[Orchestrator] The relay events could not be synced:', err));
 
 

@@ -56,14 +56,15 @@
 
     {#if $view.search}
       {@const search = $view.search}
-      <div class="search-wrapper">
+      <form class="search-wrapper" on:submit|preventDefault={() => location.submitSearch()}>
         <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
         </svg>
         <input
           bind:this={searchInput}
           class="search-input"
-          type="text"
+          type="search"
+          enterkeyhint="search"
           placeholder="Search an address or place..."
           value={search.query}
           on:input={(e) => location.setQuery(e.currentTarget.value)}
@@ -81,6 +82,7 @@
             {#each search.suggestions as suggestion, i}
               <li>
                 <button
+                  type="button"
                   class="suggestion-item"
                   class:highlighted={i === search.selected}
                   on:mousedown|preventDefault={() => location.chooseSuggestion(i)}
@@ -96,7 +98,7 @@
         {:else if search.noResults}
           <div class="no-results suggestions-down">No results found</div>
         {/if}
-      </div>
+      </form>
     {/if}
 
     {#if $view.cards.length}
@@ -177,6 +179,8 @@
   }
 
   .search-input {
+    appearance: none;
+    -webkit-appearance: none;
     width: 100%;
     min-height: 48px;
     padding: 8px 36px 8px 36px;

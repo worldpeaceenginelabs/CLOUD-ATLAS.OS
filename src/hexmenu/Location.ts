@@ -10,7 +10,7 @@
 import { readable, writable, type Readable } from 'svelte/store';
 import { globe, location as deviceLocation } from '../cesium/api';
 import type { MissionLocation } from '../orchestrator/appStore';
-import { autocomplete, reverse, formatShortAddress, type NominatimResult } from '../services/nominatimService';
+import { search as searchAddress, reverse, formatShortAddress, type NominatimResult } from '../services/nominatimService';
 
 type Point = { latitude: number; longitude: number };
 export type LocalCoords = { longitude: number; latitude: number };
@@ -225,12 +225,13 @@ export function createLocation(options: LocationOptions) {
   let searchLoading = false;
   let showDropdown = false;
   let selectedIndex = -1;
-  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
   // A route starts where the person is: held while this dialog is open. The position is already there when the menu
   // opened it (the shared watch runs).
   let releasePosition: (() => void) | null = null;
   let stopped = false;
+  /** Confirmed: the picker's marker stays for the asker. */
+  let confirmed = false;
 
   // ── the description of what is on screen ──
 
@@ -261,7 +262,7 @@ export function createLocation(options: LocationOptions) {
             suggestions: suggestions.map(formatShortAddress),
             loading: searchLoading,
             open,
-            noResults: !open && showDropdown && query.trim().length >= 2 && !searchLoading,
+            noResults: !open && showDropdown && !searchLoading,
             selected: selectedIndex
           }
         : null;
@@ -519,6 +520,7 @@ export function createLocation(options: LocationOptions) {
       // the Location hex is now green, HexMenu (or whichever parent
       // mounted this) owns clearing it when the workflow is reset.
       globe.pick.area.disable();
+      confirmed = true;
       options.onConfirm({ geometry: 'area', area: { ...areaBox } });
       return;
     }
@@ -526,9 +528,9 @@ export function createLocation(options: LocationOptions) {
     if (geometry === 'point') {
       if (!fromCoords) return;
 
-      // Keep the picker preview. The Location hex is now green,
-      // and HexMenu owns clearing it when the workflow is reset.
+      // The picker's marker stays; whoever asked clears it.
       globe.pick.disable();
+      confirmed = true;
       options.onConfirm({ geometry: 'point', point: { latitude: fromCoords.latitude, longitude: fromCoords.longitude } });
       return;
     }
@@ -540,6 +542,7 @@ export function createLocation(options: LocationOptions) {
     if (!checkPickup(fromCoords)) return;
 
     globe.pick.disable();
+    confirmed = true;
     options.onConfirm({
       geometry: 'route',
       from: { latitude: fromCoords.latitude, longitude: fromCoords.longitude },
@@ -549,9 +552,6 @@ export function createLocation(options: LocationOptions) {
 
   function cancel(): void {
     clearArea();
-    // A chosen point stays on the map as it was; whatever else was tapped goes.
-    if (geometry === 'point' && options.initialFrom) globe.pick.select(options.initialFrom);
-    else globe.pick.clear();
     globe.pick.disable();
     // No-op for point/route, same reasoning as clearPreview()'s
     // globe.pick.area.clear() above.
@@ -599,32 +599,35 @@ export function createLocation(options: LocationOptions) {
 
   // ── address search (picking phase only; 'area' has no address concept) ──
 
+  /** Typing only changes the text: what an earlier search found goes. */
   function setQuery(value: string): void {
     query = value;
+    suggestions = [];
+    searchLoading = false;
+    showDropdown = false;
     selectedIndex = -1;
-    if (debounceTimer) clearTimeout(debounceTimer);
+    commit();
+  }
 
-    if (query.trim().length < 2) {
-      suggestions = [];
-      showDropdown = false;
-      commit();
-      return;
-    }
+  /** The search form was submitted (Enter, or the keyboard's search key): takes the marked suggestion, or searches. */
+  async function submitSearch(): Promise<void> {
+    if (showDropdown && selectedIndex >= 0) return chooseSuggestion(selectedIndex);
 
+    const asked = query;
+    if (!asked.trim()) return;
+
+    suggestions = [];
     searchLoading = true;
     showDropdown = true;
     commit();
 
-    debounceTimer = setTimeout(async () => {
-      try {
-        suggestions = await autocomplete(query);
-      } catch {
-        suggestions = [];
-      } finally {
-        searchLoading = false;
-        commit();
-      }
-    }, 400);
+    const found = await searchAddress(asked);
+    // The text has changed meanwhile: these are not its results.
+    if (asked !== query) return;
+
+    suggestions = found;
+    searchLoading = false;
+    commit();
   }
 
   function chooseSuggestion(index: number): void {
@@ -672,10 +675,6 @@ export function createLocation(options: LocationOptions) {
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       selectedIndex = Math.max(selectedIndex - 1, 0);
-    } else if (e.key === 'Enter' && selectedIndex >= 0) {
-      e.preventDefault();
-      chooseSuggestion(selectedIndex);
-      return;
     } else if (e.key === 'Escape') {
       showDropdown = false;
       selectedIndex = -1;
@@ -738,16 +737,14 @@ export function createLocation(options: LocationOptions) {
   function stop(): void {
     stopped = true;
     releasePosition?.();
-    // Do not clear the picker here. After a successful confirm,
-    // HexMenu owns the confirmed location and clears the preview
-    // when that workflow state is reset.
+    // The dialog went without a confirm: nothing of it stays on the map.
+    if (!confirmed) globe.pick.clear();
     clearArea();
     globe.pick.disable();
     globe.pick.area.disable();
     if (noticeTimer) clearTimeout(noticeTimer);
-    if (debounceTimer) clearTimeout(debounceTimer);
   }
 
   const readable: Readable<LocationView> = { subscribe: view.subscribe };
-  return { view: readable, start, stop, press, setQuery, searchKey, searchFocus, searchBlur, chooseSuggestion };
+  return { view: readable, start, stop, press, setQuery, submitSearch, searchKey, searchFocus, searchBlur, chooseSuggestion };
 }

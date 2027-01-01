@@ -54,6 +54,7 @@ import {
 import {
   LIVE_KIND,
   POSITION_KIND,
+  tValues,
   type LivePositionMessage,
 } from '../orchestrator/SharedValidationRules';
 import { get } from 'svelte/store';
@@ -93,9 +94,7 @@ export interface LiveHost {
   /** The relay list; there whenever the client is. */
   getRelays(): RelaysApi;
   /** Runs relay events through ReceiveVerifyApply. */
-  ingestRaw(items: IngestItem[], hooks: IngestHooks): Promise<unknown>;
-  /** The pipeline forgets the ids of a session that is over. */
-  forgetSeen(ids: Iterable<string>): void;
+  ingestRaw(items: IngestItem[], hooks: IngestHooks, seen?: Set<string>): Promise<unknown>;
   /** Blocks a pubkey like a violation would; false without a validated time. */
   block(pubkey: string): Promise<boolean>;
   timeUnavailable: string;
@@ -641,8 +640,8 @@ export function createLiveRuntime(host: LiveHost) {
     }
   }
 
-  /** Ids of the events the session's subscriptions brought in: forgotten with it. */
-  const liveSeenIds = new Set<string>();
+  /** The events the running ride has taken already, so that a second copy is not taken again. Gone with the ride. */
+  let liveSeen = new Set<string>();
 
   /**
    * The session is over: everything it collected goes. What stays is the
@@ -652,8 +651,8 @@ export function createLiveRuntime(host: LiveHost) {
     stopLiveRuntime();
     liveLastCreatedAt.delete(dTag);
     livePositionCreatedAt.delete(dTag);
-    host.forgetSeen(liveSeenIds);
-    liveSeenIds.clear();
+    // A new list, not an emptied one: what is still being checked for this ride notes itself in the old one.
+    liveSeen = new Set();
   }
 
   /** Opens, changes and closes the subscriptions so that they fit the state. */
@@ -721,13 +720,10 @@ export function createLiveRuntime(host: LiveHost) {
   async function ingestLive(dTag: string, raw: IngestItem[]) {
     const counter = liveState?.dTag === dTag ? counterTagOf(liveState) : null;
     if (!counter) return;
-    const seen = (id: string) => liveSeenIds.add(id);
-
     const results = await ingestRaw(raw, { // DIAG: keeps the results
       live: ({ event, claim, accept }) => {
-        seen(event.id);
         // Only a claim of the kind a counterpart publishes.
-        if (!event.tags.some((t) => t[0] === 't' && t[1] === counter)) return;
+        if (!tValues(event).includes(counter)) return;
         diagCounterpart(liveState!.role, event.pubkey); // DIAG
         dispatch(dTag, {
           type: 'counterpartClaim',
@@ -740,15 +736,14 @@ export function createLiveRuntime(host: LiveHost) {
         });
       },
       position: ({ event, matchId, position }) => {
-        seen(event.id);
         if (position.end) dispatch(dTag, { type: 'partnerEnd', sender: event.pubkey, matchId, end: position.end });
         else dispatch(dTag, { type: 'position', sender: event.pubkey, matchId, createdAt: event.created_at, message: position });
       },
-    });
+    }, liveSeen);
     // DIAG: what came in and what the check said.
     (results as any[]).forEach((res, k) => {
       const e = raw[k]?.raw as { kind?: number; pubkey?: string; tags?: string[][] } | undefined;
-      const what = e?.kind === LIVE_KIND ? (e.tags?.find((t) => t[0] === 't')?.[1] ?? 'Claim') : 'Position';
+      const what = e?.kind === LIVE_KIND ? ((Array.isArray(e.tags) ? tValues(e as NostrEvent)[0] : undefined) ?? 'Claim') : 'Position';
       diagLine(`Received ${what} from ${e?.pubkey}: ${res.status}${res.reason ? ' – ' + res.reason : ''}${res.blacklisted ? ' (SENDER BLOCKED)' : ''}`);
     });
   }

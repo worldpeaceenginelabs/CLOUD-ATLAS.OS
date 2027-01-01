@@ -5,9 +5,10 @@
   import {
     liveDiag, diagShown, diagView, diagSaved, diagKey, diagTyped, diagClose, diagRefresh, diagSave, runConnectionTest,
     headText, diagOverview, diagRows, relayStateText, logText, deviceText, blacklistText, outboxText, DIAG_COLUMNS,
+    runEventTest, eventTestRows, EVENT_TEST_COLUMNS, runSwarmScan, diagDots,
   } from './liveDiag';
 
-  const TABS = ['Relays', 'Device', 'Blacklist', 'Outbox'] as const;
+  const TABS = ['Relays', 'Swarm', 'Device', 'Blacklist', 'Outbox'] as const;
   let tab: (typeof TABS)[number] = 'Relays';
 
   const isField = (t: EventTarget | null): t is HTMLInputElement | HTMLTextAreaElement =>
@@ -28,6 +29,11 @@
   }
 
   $: if ($diagShown) void diagRefresh();
+
+  /** The picture the globe shows from far away: the whole world, longitude and latitude straight. */
+  const WORLD = `${import.meta.env.BASE_URL}textures/blue-marble-1024.jpg`;
+
+  $: dots = tab === 'Swarm' && $diagView ? diagDots($diagView.data, $liveDiag.swarm) : null;
 </script>
 
 <svelte:window on:keydown|capture={onKey} on:input|capture={onInput} />
@@ -54,6 +60,10 @@
               <div>{label}: <strong>{value}</strong></div>
             {/each}
             <button type="button" disabled={$liveDiag.testing} on:click={runConnectionTest}>Connection test</button>
+            <button type="button" disabled={$liveDiag.testing} on:click={runEventTest}>Event test</button>
+            {#if $liveDiag.eventTest}
+              <div>Relays tested: <strong>{$liveDiag.eventTest.results.length} of {$liveDiag.eventTest.total}</strong></div>
+            {/if}
           </div>
 
           <div class="table">
@@ -75,6 +85,27 @@
                 {/each}
               </tbody>
             </table>
+
+            {#if $liveDiag.eventTest}
+              <table>
+                <thead>
+                  <tr>
+                    {#each EVENT_TEST_COLUMNS as column}
+                      <th>{column}</th>
+                    {/each}
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each eventTestRows($liveDiag.eventTest.results) as row}
+                    <tr>
+                      {#each row as cell}
+                        <td>{cell}</td>
+                      {/each}
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
           </div>
 
           <div class="log">
@@ -83,6 +114,24 @@
 Log:
 {logText($liveDiag.lines)}</pre>
           </div>
+        {:else if tab === 'Swarm'}
+          <div class="overview">
+            <button type="button" disabled={$liveDiag.swarm.scanning} on:click={runSwarmScan}>Swarm-Scan</button>
+            <div>{$liveDiag.swarm.note}</div>
+          </div>
+
+          <!-- Degrees are the drawing's own units: x is the longitude, y the latitude turned over. -->
+          <svg class="world" viewBox="-180 -90 360 180" role="img" aria-label="World map">
+            <image href={WORLD} x="-180" y="-90" width="360" height="180" preserveAspectRatio="none" />
+            {#if dots}
+              {#each dots.others as dot}
+                <circle cx={dot.lon} cy={-dot.lat} r="1.5" fill="#22c55e" />
+              {/each}
+              {#if dots.own}
+                <circle cx={dots.own.lon} cy={-dots.own.lat} r="1.5" fill="#ef4444" />
+              {/if}
+            {/if}
+          </svg>
         {:else}
           <div class="log">
             <pre>{tab === 'Device'
@@ -117,6 +166,12 @@ Log:
     padding: 10px 14px 14px;
     user-select: text;
     -webkit-user-select: text;
+  }
+
+  .world {
+    width: 100%;
+    min-height: 0;
+    border-radius: 16px;
   }
 
   .overview {

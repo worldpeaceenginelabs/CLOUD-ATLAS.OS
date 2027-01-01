@@ -17,6 +17,11 @@
  *   7. The required fields of a listing and of a mission, used by the forms
  *      and by the receiver, and the combined search tag of a listing.
  *
+ * THE LABEL
+ * Every event of this app carries ["t", LABEL] (`label` in package.json), and its other `t` values carry the
+ * label as a suffix; nostr.ts writes both when it signs. `tValues` gives the values without it, and is the only
+ * way `t` is read.
+ *
  * VERDICTS
  * A failed check says whether the event's author is to be blacklisted.
  * That is only ever set by validateEvent, which runs on events whose
@@ -50,6 +55,7 @@ import {
   LIVE_POSITION_TTL_SECS,
   LIVE_TTL_SECS,
 } from '../live/liveTimings';
+import { label } from '../../package.json';
 import { encode } from './geohash';
 import { categoryIdsOf } from './listingView';
 import { MATCH_RELAYS, relayUrlOf } from './relayList';
@@ -72,6 +78,10 @@ import type { NostrEvent } from '../nostr';
 // 1. Kinds, lifetimes, limits
 // ═══════════════════════════════════════════════════════════════════════
 
+/** What marks an event as one of this app's. */
+export const LABEL: string = label;
+const LABEL_SUFFIX = `-${LABEL}`;
+
 /** Distinct replaceable-event kinds so LIVE claims, LISTINGs and Missions never share a NIP-33 identity space. */
 export const LIVE_KIND = 30079;
 export const LISTING_KIND = 30078;
@@ -86,6 +96,11 @@ export const POSITION_KIND = 30081;
 export const RELAY_KIND = 30082;
 /** A relay event lasts exactly this long. */
 export const RELAY_EVENT_TTL_SECS = 24 * 3600;
+/** A beacon: "somebody uses the app here", with nothing but the geohash. Every app start replaces the last one. */
+export const BEACON_KIND = 30084;
+export const BEACON_D_TAG = 'BEACON';
+export const BEACON_TTL_SECS = 24 * 3600;
+export const BEACON_GEOHASH_PRECISION = 4;
 
 /** The quick replies, by id (the texts belong to the view). Each side has its own set. */
 export const LIVE_PILLS = {
@@ -315,6 +330,16 @@ function tagValues(event: NostrEvent, name: string): string[] {
   return event.tags.filter((t) => t[0] === name).map((t) => t[1] ?? '');
 }
 
+/** True if the event carries the app's label. */
+export function hasLabel(event: NostrEvent): boolean {
+  return event.tags.some((t) => t[0] === 't' && t[1] === LABEL);
+}
+
+/** The `t` values of the event without the label: what our publisher meant to say. */
+export function tValues(event: NostrEvent): string[] {
+  return event.tags.filter((t) => t[0] === 't' && typeof t[1] === 'string' && t[1].endsWith(LABEL_SUFFIX)).map((t) => t[1].slice(0, -LABEL_SUFFIX.length));
+}
+
 /** The only value of tag `name`, or undefined if it is absent, repeated or empty. */
 function singleTag(event: NostrEvent, name: string): string | undefined {
   const values = tagValues(event, name);
@@ -384,7 +409,7 @@ export function expirationOf(event: NostrEvent): number | null {
 
 /** True if the event is a tombstone (carries ['t', 'DELETE']). */
 export function isTombstone(event: NostrEvent): boolean {
-  return event.tags.some((t) => t[0] === 't' && t[1] === DELETION_TAG_VALUE);
+  return tValues(event).includes(DELETION_TAG_VALUE);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -657,7 +682,13 @@ export type Validated =
   | ValidatedTombstone
   | ValidatedLive
   | ValidatedPosition
-  | ValidatedRelay;
+  | ValidatedRelay
+  | ValidatedBeacon;
+
+export interface ValidatedBeacon {
+  type: 'beacon';
+  geohash: string;
+}
 
 export interface ValidatedRelay {
   type: 'relay';
@@ -666,7 +697,7 @@ export interface ValidatedRelay {
 
 /** True for the kinds the pipeline handles. */
 export function isKnownKind(kind: number): boolean {
-  return kind === LISTING_KIND || kind === MISSION_KIND || kind === LIVE_KIND || kind === POSITION_KIND || kind === RELAY_KIND;
+  return kind === LISTING_KIND || kind === MISSION_KIND || kind === LIVE_KIND || kind === POSITION_KIND || kind === RELAY_KIND || kind === BEACON_KIND;
 }
 
 /**
@@ -674,7 +705,8 @@ export function isKnownKind(kind: number): boolean {
  * means the author produced something our publisher never does.
  */
 export function validateEvent(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
-  if (event.created_at > ctx.nowSecs + EVENT_MAX_FUTURE_SECS) {
+  // A faulty beacon never blocks its author.
+  if (event.kind !== BEACON_KIND && event.created_at > ctx.nowSecs + EVENT_MAX_FUTURE_SECS) {
     return violation('created_at is too far in the future');
   }
 
@@ -689,6 +721,8 @@ export function validateEvent(event: NostrEvent, ctx: RuleContext): Verdict<Vali
       return validatePosition(event, ctx);
     case RELAY_KIND:
       return validateRelayEvent(event, ctx);
+    case BEACON_KIND:
+      return validateBeacon(event, ctx);
     default:
       return drop('unknown kind');
   }
@@ -701,7 +735,7 @@ function validateTombstone(event: NostrEvent): Verdict<Validated> {
   if (!dTag) return violation('tombstone has no single d tag');
   if (!isSlot(event.kind === MISSION_KIND ? 'mission' : 'listing', dTag)) return violation('tombstone d tag is not a slot');
 
-  const marks = tagValues(event, 't');
+  const marks = tValues(event);
   if (marks.length !== 1 || marks[0] !== DELETION_TAG_VALUE) return violation('tombstone t tag is not exactly DELETE');
 
   if (event.content !== '') return violation('tombstone content is not empty');
@@ -747,7 +781,7 @@ function validateListing(event: NostrEvent): Verdict<Validated> {
   const expectedT: string[] = [];
   if (onSite) expectedT.push(`listing-${model}`);
   if (online) expectedT.push(`listing-online-${model}`);
-  if (!sameList(tagValues(event, 't'), expectedT)) return violation('listing t tags do not match its interactionMode');
+  if (!sameList(tValues(event), expectedT)) return violation('listing t tags do not match its interactionMode');
 
   const expectedG: string[] = [];
 
@@ -775,7 +809,7 @@ function validateMission(event: NostrEvent): Verdict<Validated> {
   if (!dTag) return violation('mission has no single d tag');
   if (!isSlot('mission', dTag)) return violation('mission d tag is not a slot');
 
-  const marks = tagValues(event, 't');
+  const marks = tValues(event);
   if (marks.length !== 1 || marks[0] !== 'mission') return violation('mission t tag is not exactly "mission"');
 
   const content = parseJsonObject(event.content);
@@ -844,7 +878,8 @@ function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   const dTag = singleTag(event, 'd');
   if (!dTag) return violation('LIVE claim has no single d tag');
 
-  const counter = singleTag(event, 't');
+  const marks = tValues(event);
+  const counter = marks.length === 1 ? marks[0] : undefined;
   const match = counter ? LIVE_T_TAG.exec(counter) : null;
   if (!match) return violation('LIVE claim t tag is not need-<model> or offer-<model>');
 
@@ -895,7 +930,7 @@ function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
 }
 
 function validatePosition(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
-  if (!onlyTagNames(event, ['p', 'd', 'expiration'])) return violation('position carries a tag it never has');
+  if (!onlyTagNames(event, ['p', 'd', 't', 'expiration'])) return violation('position carries a tag it never has');
 
   const recipient = singleTag(event, 'p');
   if (!recipient || !HEX_64.test(recipient)) return violation('position has no single p tag with a pubkey');
@@ -917,7 +952,7 @@ function validatePosition(event: NostrEvent, ctx: RuleContext): Verdict<Validate
 
 /** Exactly one public wss:// address, which is also the `d` tag, and the fixed lifetime. Nothing else. */
 function validateRelayEvent(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
-  if (!onlyTagNames(event, ['d', 'expiration'])) return violation('relay event carries a tag it never has');
+  if (!onlyTagNames(event, ['d', 't', 'expiration'])) return violation('relay event carries a tag it never has');
 
   const url = singleTag(event, 'd');
   if (!url || relayUrlOf(url) !== url) return violation('relay event d tag is not one public wss address');
@@ -930,6 +965,25 @@ function validateRelayEvent(event: NostrEvent, ctx: RuleContext): Verdict<Valida
   if (expiration.value < ctx.nowSecs) return drop('relay event is already expired');
 
   return pass({ type: 'relay', url });
+}
+
+/** A place, 4 characters, for 24 hours. A faulty one is only dropped. */
+function validateBeacon(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
+  if (event.created_at > ctx.nowSecs + EVENT_MAX_FUTURE_SECS) return drop('created_at is too far in the future');
+  if (!onlyTagNames(event, ['d', 'g', 't', 'expiration'])) return drop('beacon carries a tag it never has');
+  if (singleTag(event, 'd') !== BEACON_D_TAG) return drop('beacon d tag is not BEACON');
+  if (tValues(event).length !== 0) return drop('beacon carries a t value');
+
+  const geohash = singleTag(event, 'g');
+  if (!geohash || geohash.length !== BEACON_GEOHASH_PRECISION || !GEOHASH.test(geohash)) return drop('beacon g tag is not a geohash of 4 characters');
+
+  if (event.content !== '') return drop('beacon content is not empty');
+
+  const expiresAt = event.created_at + BEACON_TTL_SECS;
+  if (expirationOf(event) !== expiresAt) return drop('beacon expiration is not 24 hours');
+  if (expiresAt < ctx.nowSecs) return drop('beacon is already expired');
+
+  return pass({ type: 'beacon', geohash });
 }
 
 /** What a position event says once decrypted. */

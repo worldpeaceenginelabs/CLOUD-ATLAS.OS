@@ -240,6 +240,8 @@ export type OrchestratorRequest =
   | { type: 'listGap'; lo: number; hi: number }
   | { type: 'listScope'; scope: 'nearby' | 'wider' }
   | { type: 'closeList' }
+  /** Another category or model under LISTINGS: the search is over. */
+  | { type: 'endSearch' }
   /** The "Abort" of the status pill. */
   | { type: 'abort' }
   /** A relay entered by hand in the profile. */
@@ -314,10 +316,13 @@ export interface LocationAnswer {
   result: LocationResult;
 }
 
-/** What the menu says about LIVE for the map: whether LIVE is chosen, and the route that is chosen or still being picked. */
-export interface LiveMenu {
-  active: boolean;
+/** What the menu says to the map: which mode is chosen, and the location that is chosen or still being picked. */
+export interface MenuOnMap {
+  live: boolean;
+  listings: boolean;
   route: MenuRoute | null;
+  /** The chosen location where it is one point. */
+  pin: { latitude: number; longitude: number } | null;
 }
 
 export interface AppState {
@@ -434,7 +439,7 @@ export interface AppState {
   profileOpen: boolean;
 
   // ── What the menu tells the map ──
-  liveMenu: LiveMenu;
+  menuOnMap: MenuOnMap;
 }
 
 const initialState: AppState = {
@@ -489,7 +494,7 @@ const initialState: AppState = {
   selectedId: null,
   temporaryRecord: null,
   profileOpen: false,
-  liveMenu: { active: false, route: null },
+  menuOnMap: { live: false, listings: false, route: null, pin: null },
 };
 
 export const appStore: Store<AppState> = createStore(initialState);
@@ -562,6 +567,11 @@ export function requestListScope(scope: 'nearby' | 'wider') {
 /** The ✕ of the result list. */
 export function requestCloseList() {
   ask({ type: 'closeList' });
+}
+
+/** Another category or model is chosen: the search ends, its listings leave the map. */
+export function requestEndSearch() {
+  ask({ type: 'endSearch' });
 }
 
 /** The "Abort" of the status pill. */
@@ -1013,6 +1023,21 @@ export const selectedRecord = derived(appStore, (s): ListingRecord | MissionReco
   s.selectedId ? (s.listings[s.selectedId] ?? s.missions[s.selectedId] ?? null) : s.temporaryRecord
 );
 
+/**
+ * The listings and missions the map shows. LISTINGS: the own listings and the ones found, no missions. LIVE chosen or
+ * a ride running: the own listings, no missions. Otherwise: the own listings and all missions. What is open stays.
+ */
+export function mapRecords(s: AppState): Array<ListingRecord | MissionRecord> {
+  const riding = s.menuOnMap.live || !!s.live || !!s.liveStart;
+  const found = s.menuOnMap.listings && !riding;
+  const open = (r: ListingRecord | MissionRecord) => r.id === s.selectedId;
+
+  return [
+    ...Object.values(s.listings).filter((l) => found || l.author === s.ownPubkey || open(l)),
+    ...Object.values(s.missions).filter((m) => (!found && !riding) || open(m)),
+  ];
+}
+
 /** The caller's own records, newest first (for the profile panel). */
 export const ownListings = derived(appStore, (s) =>
   Object.values(s.listings)
@@ -1028,9 +1053,9 @@ export const ownMissions = derived(appStore, (s) =>
 
 // ─── What the menu tells the map and the menu ────────────────────
 
-/** LIVE is chosen in the menu, and the route that is chosen or still being picked: LiveLayer draws it. */
-export function setLiveMenu(menu: LiveMenu) {
-  appStore.update((s) => ({ ...s, liveMenu: menu }));
+/** The mode chosen in the menu, and the location that is chosen or still being picked: the map draws it. */
+export function setMenuOnMap(menu: MenuOnMap) {
+  appStore.update((s) => ({ ...s, menuOnMap: menu }));
 }
 
 /** The menu has opened the route dialog again after a "Search Again". */

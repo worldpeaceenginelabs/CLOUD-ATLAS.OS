@@ -5,7 +5,7 @@
   import HexGrid from './hexmenu/HexGrid.svelte';
   import {
     DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, detailsFor, locationFor, isLocationRequired,
-    MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS, HEXES, lockOf,
+    MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS, HEXES, lockOf, changeMode, NO_SELECTION,
     type LocationValue,
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
@@ -20,7 +20,7 @@
   import { pick, location as deviceLocation } from './cesium/api';
   import { shell } from './shared/shell';
   import {
-    appStore, askForApp, clearError, finishRepick, requestSubmit, setLiveMenu, showTooltip,
+    appStore, askForApp, clearError, finishRepick, requestSubmit, requestEndSearch, setMenuOnMap, showTooltip,
     openMenuWindow, toggleMenuWindow, dismissMenuWindow, closeMenuWindow, takeOperatorReplay, takeLocationAnswer,
   } from './orchestrator/appStore';
 
@@ -214,6 +214,8 @@
   let selAnypay = [];      // array of ANYPAY_OPTIONS[].id — multi-select
   let detailsValues: Record<string, unknown> = {};  // { interactionMode, title, categoryId|categoryIds, date, description, contact }
   let selLocation: LocationValue | null = null;
+  // What was chosen under LISTINGS, while another mode (or none) is up (`changeMode` in domains.ts).
+  let kept = NO_SELECTION;
 
   // The first-run tour opens rows just to point at them: no click, so no agreement and no events.
   // It is applied once per tour step: `tourMenu` is a new object only when the tour moves on.
@@ -390,7 +392,14 @@
 
     if (MODES.some(m => m.id === id)) {
       const next = toggle(selMode, id);
-      if (next !== selMode) { selAction = null; selDomain = null; selModel = null; selAnypay = []; detailsValues = {}; selLocation = null; }
+      const changed = changeMode(
+        selMode,
+        next,
+        { action: selAction, domain: selDomain, model: selModel, anypay: selAnypay, details: detailsValues, location: selLocation },
+        kept,
+      );
+      kept = changed.kept;
+      ({ action: selAction, domain: selDomain, model: selModel, anypay: selAnypay, details: detailsValues, location: selLocation } = changed.selection);
       selMode = next;
       return;
     }
@@ -419,9 +428,12 @@
       return;
     }
     if (DOMAIN_IDS.has(id)) {
-      const next = toggle(selDomain, id);
-      if (next !== selDomain) { selModel = null; selAnypay = []; detailsValues = {}; selLocation = null; }
-      selDomain = next;
+      selDomain = toggle(selDomain, id);
+      selModel = null;
+      selAnypay = [];
+      detailsValues = {};
+      selLocation = null;
+      requestEndSearch();
       return;
     }
     if (listableModels.some(m => m.id === id)) {
@@ -429,6 +441,7 @@
       selAnypay = [];
       detailsValues = {};
       selLocation = null;
+      requestEndSearch();
       return;
     }
     if (id === 'anypay') { openMenuWindow({ name: 'anypay' }); return; }
@@ -501,7 +514,11 @@
   // What the dialog confirmed (a cancel hands over nothing): what was last confirmed stays.
   $: if ($appStore.locationAnswer?.asker === 'hexmenu') {
     const answer = takeLocationAnswer('hexmenu');
-    if (answer) selLocation = answer;
+    if (answer) {
+      selLocation = answer;
+      // From here on the pin and the route are drawn from what is chosen, not by the picker.
+      pick.clear();
+    }
   }
 
   // ─── DERIVED NODE ROWS ───
@@ -736,30 +753,21 @@
     : [];
   $: detailsDone = missing.every((field) => field === 'location' || field === 'anypay');
   // An online-only choice needs no location at all: the step disappears and
-  // counts as done; any location chosen before is dropped, including its
-  // marker on the globe (the block below only reacts to a step turning
-  // incomplete, which this switch is not).
+  // counts as done; any location chosen before is dropped.
   $: locationRequired = isLocationRequired(detailsSchema, detailsValues);
   $: locationDone = !locationRequired || ((!positionNeeded || positionOk) && !missing.includes('location'));
-  let previousLocationDone = false;
 
-  $: if (!locationRequired && selLocation) {
-    selLocation = null;
-    pick.clear();
-    pick.area.clear();
-  }
+  $: if (!locationRequired && selLocation) selLocation = null;
 
-  $: {
-    if (previousLocationDone && !locationDone) {
-      pick.clear();
-      pick.area.clear();
-    }
-    previousLocationDone = locationDone;
-  }
-
-  // For the map: whether LIVE is chosen, and the route: the draft while the dialog is open, else the one chosen.
-  $: setLiveMenu({
-    active: !!activeShortcut,
+  // For the map: the chosen mode; the route (the draft while the dialog is open, else the one chosen); and the chosen
+  // point (while the dialog is open the picker shows it; the device's own position has its rings).
+  $: setMenuOnMap({
+    live: !!activeShortcut,
+    listings: isGenericFlow,
+    pin:
+      $appStore.menuWindow !== 'location' && locationSchema?.source !== 'device' && selLocation?.geometry === 'point'
+        ? selLocation.point
+        : null,
     route:
       locationSchema?.geometry !== 'route'
         ? null

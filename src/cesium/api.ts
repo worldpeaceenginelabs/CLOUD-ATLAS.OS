@@ -12,8 +12,8 @@ import { previewRoute, routeView } from './route';
 import type { RouteHandle, RouteOptions } from './route';
 import { createLocationRings } from './locationRings';
 import type { LocationRingsHandle, LocationRingsState, LocationRingsStyle } from './locationRings';
-import { addEntity, removeEntity } from './entity';
-import type { EntityOptions } from './entity';
+import { addPin, removeEntity } from './entity';
+import type { PinLook, PinPlace } from './entity';
 
 /**
  * cesium/api.ts
@@ -257,20 +257,15 @@ export const locationRings = {
 };
 
 /* -------------------------------------------------------------------------- */
-/* Entity (generic add/remove)                                                */
+/* Entity (pins)                                                              */
 /* -------------------------------------------------------------------------- */
 
-export type { EntityOptions };
+export type { PinLook, PinPlace };
 
 export const entity = {
-  /**
-   * Add an arbitrary Cesium entity under `id`. Has no opinion on
-   * appearance — pass whatever Cesium entity options (point, billboard,
-   * polyline, polygon, label, ...) the component needs. `id` must be
-   * unique; reusing an id that's still on the globe throws.
-   */
-  add(id: string, options: EntityOptions): void {
-    addEntity(requireViewer(), id, options);
+  /** Add a pin under `id`; `look` says what it stands for. Reusing an id that's still on the globe throws. */
+  add(id: string, look: PinLook, place: PinPlace): void {
+    addPin(requireViewer(), id, look, place);
   },
 
   /** Remove the entity previously added under `id`. No-op if it's already gone or was never added. */

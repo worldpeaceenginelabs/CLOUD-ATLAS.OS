@@ -1,7 +1,8 @@
 /**
  * Nominatim Geocoding Service
- * Wraps OpenStreetMap's Nominatim API for forward geocoding, reverse geocoding,
- * and autocomplete suggestions. Respects the 1 req/sec usage policy.
+ * Wraps OpenStreetMap's Nominatim API for forward and reverse geocoding.
+ * Respects the usage policy: at most 1 request per second, and no search while
+ * the person is still typing.
  */
 
 const BASE_URL = 'https://nominatim.openstreetmap.org';
@@ -25,13 +26,6 @@ export interface NominatimResult {
   boundingbox: [string, string, string, string];
   type: string;
   importance: number;
-}
-
-export interface BoundingBox {
-  west: number;
-  north: number;
-  east: number;
-  south: number;
 }
 
 // Rate limiter: max 1 request per second per Nominatim usage policy
@@ -125,44 +119,6 @@ export async function reverse(lat: number, lon: number): Promise<NominatimResult
     return null;
   } catch {
     return null;
-  }
-}
-
-/**
- * Autocomplete: partial query -> suggestions, optionally biased to a viewbox.
- * Caller should debounce this at ~300-500ms.
- */
-export async function autocomplete(
-  query: string,
-  viewbox?: BoundingBox,
-  limit = 5,
-): Promise<NominatimResult[]> {
-  const trimmed = query.trim();
-  if (trimmed.length < 2) return [];
-
-  const vbKey = viewbox ? `${viewbox.west},${viewbox.north},${viewbox.east},${viewbox.south}` : '';
-  const cacheKey = `auto:${trimmed}:${limit}:${vbKey}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
-
-  try {
-    const params = new URLSearchParams({
-      q: trimmed,
-      format: 'json',
-      addressdetails: '1',
-      limit: String(limit),
-    });
-    if (viewbox) {
-      params.set('viewbox', `${viewbox.west},${viewbox.north},${viewbox.east},${viewbox.south}`);
-      params.set('bounded', '0');
-    }
-    const response = await throttledFetch(`${BASE_URL}/search?${params}`);
-    if (!response.ok) return [];
-    const results: NominatimResult[] = await response.json();
-    setCache(cacheKey, results);
-    return results;
-  } catch {
-    return [];
   }
 }
 

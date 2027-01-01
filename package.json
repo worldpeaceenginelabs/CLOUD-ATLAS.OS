@@ -3,6 +3,7 @@
   "private": true,
   "version": "1.1.0",
   "type": "module",
+  "label": "6c03b1203fa4f4abae818d31a73465550fbe7238361fefedf1fc95a19fd740f0",
   "engines": {
     "node": ">=22"
   },

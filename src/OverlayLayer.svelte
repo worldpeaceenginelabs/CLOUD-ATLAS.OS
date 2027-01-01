@@ -44,7 +44,7 @@
 <EntityLayer />
 <CornerButtons />
 
-{#if $appStore.listingView}<ListingResultList />{/if}
+{#if $appStore.listingView && $appStore.menuOnMap.listings}<ListingResultList />{/if}
 {#if $appStore.profileOpen}<ProfilePanel />{/if}
 {#if $selectedRecord}<EntityDetails />{/if}
 {#if $appStore.live || $appStore.liveStart}<LiveOverlay />{/if}

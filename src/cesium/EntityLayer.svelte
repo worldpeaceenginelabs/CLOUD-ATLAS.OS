@@ -30,6 +30,9 @@
   // row, a link, something just published) is acted on once: select it, or
   // show it with a marker of its own, and fly to it.
   //
+  // Which records are on the map is `mapRecords` (appStore.ts). The location
+  // chosen in the menu has its pin here too.
+  //
   // While the details of a listing with a route are open, its destination and
   // a dashed line to it are drawn, and the camera shows the whole route.
   //
@@ -41,21 +44,20 @@
   //   <EntityLayer />
   // -----------------------------------------------------------------------
 
-  import * as Cesium from 'cesium';
   import { onMount, onDestroy } from 'svelte';
   import { camera, entity, pick, location, locationRings, route } from './api';
-  import type { EntityOptions, LocationRings, RoutePreview } from './api';
+  import type { LocationRings, PinLook, PinPlace, RoutePreview } from './api';
   import { routeOf } from '../orchestrator/SharedValidationRules';
   import {
-    appStore, selectedRecord, selectRecord, selectKnownRecord, showTemporary, clearTemporary, openProfile,
-    type AppState, type ListingRecord, type MissionRecord,
+    appStore, mapRecords, selectedRecord, selectRecord, selectKnownRecord, showTemporary, clearTemporary, openProfile,
+    type AppState, type ListingRecord, type MissionRecord, type MenuOnMap,
   } from '../orchestrator/appStore';
   import { waitForGlobeLoaded } from './viewer';
 
   /** What is drawn as a pin here. A LIVE ride is drawn by LiveLayer.svelte. */
   type EntityRecord = ListingRecord | MissionRecord;
 
-  const activeMarkers = new Map<string, string>(); // record id -> the location its Cesium entity was drawn from
+  const activeMarkers = new Map<string, string>(); // record id -> the look and location its Cesium entity was drawn from
 
   /** The record of the marker that lives as long as its panel (`$appStore.temporaryRecord`), and the id of that marker. */
   let temporaryMarker: { record: EntityRecord | null; id: string | null } = { record: null, id: null };
@@ -131,7 +133,7 @@
     const id = `temp:${record.id}`;
 
     try {
-      entity.add(id, entityOptionsFor(record));
+      entity.add(id, lookOf(record, $appStore.ownPubkey), placeOf(record));
       temporaryMarker = { record, id };
     } catch {
       temporaryMarker = { record, id: null };
@@ -191,12 +193,10 @@
     if (request.fly) flyToRecord(request.record);
   }
 
-  function colorFor(record: EntityRecord): string {
-    if (record.kind === 'mission') {
-      return '#7e57c2';
-    }
-
-    return '#335bf4';
+  function lookOf(record: EntityRecord, ownPubkey: string | null): PinLook {
+    const own = record.author === ownPubkey;
+    if (record.kind === 'mission') return own ? 'ownMission' : 'foreignMission';
+    return own ? 'ownListing' : 'foreignListing';
   }
 
   /** A representative lat/lon for entities whose location is always a single point — every kind except an Area mission. */
@@ -210,37 +210,9 @@
     return record.location;
   }
 
-  function entityOptionsFor(record: EntityRecord): EntityOptions {
-    const color = Cesium.Color.fromCssColorString(colorFor(record));
-
-    if (record.kind === 'mission' && record.location.kind === 'area') {
-      const { west, south, east, north } = record.location;
-
-      return {
-        rectangle: {
-          coordinates: Cesium.Rectangle.fromDegrees(west, south, east, north),
-          material: color.withAlpha(0.25),
-          outline: true,
-          outlineColor: color,
-        },
-      };
-    }
-
-    const point = toLatLon(record)!;
-
-    return {
-      position: Cesium.Cartesian3.fromDegrees(
-        point.longitude,
-        point.latitude
-      ),
-      point: {
-        pixelSize: record.kind === 'mission' ? 12 : 10,
-        color,
-        outlineColor: Cesium.Color.WHITE,
-        outlineWidth: 1,
-        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-      },
-    };
+  /** Where the pin of a record that has a location goes. */
+  function placeOf(record: EntityRecord): PinPlace {
+    return record.kind === 'mission' && record.location.kind === 'area' ? record.location : toLatLon(record)!;
   }
 
   /** Missions always have a location, a listing may have none (e.g. an online one). */
@@ -253,22 +225,13 @@
   }
 
   function syncMarkers(state: AppState) {
-    const wanted = new Map<string, EntityRecord>();
+    const wanted = new Map(mapRecords(state).filter(hasRenderableLocation).map((record) => [record.id, record]));
+    const drawingOf = (record: EntityRecord) => JSON.stringify([lookOf(record, state.ownPubkey), record.location]);
 
-    for (const listing of Object.values(state.listings)) {
-      if (listing.location) {
-        wanted.set(listing.id, listing);
-      }
-    }
-
-    for (const mission of Object.values(state.missions)) {
-      wanted.set(mission.id, mission);
-    }
-
-    // Gone, or moved by an edit: the pin comes off (and a moved one is drawn again below).
-    for (const [id, drawnAt] of activeMarkers) {
+    // Gone, hidden, or moved by an edit: the pin comes off (and a moved one is drawn again below).
+    for (const [id, drawing] of activeMarkers) {
       const record = wanted.get(id);
-      if (record && JSON.stringify(record.location) === drawnAt) continue;
+      if (record && drawingOf(record) === drawing) continue;
 
       entity.remove(id);
       activeMarkers.delete(id);
@@ -280,8 +243,8 @@
       }
 
       try {
-        entity.add(id, entityOptionsFor(record));
-        activeMarkers.set(id, JSON.stringify(record.location));
+        entity.add(id, lookOf(record, state.ownPubkey), placeOf(record));
+        activeMarkers.set(id, drawingOf(record));
       } catch {
         // Cesium viewer not mounted yet — retried on the next store change.
       }
@@ -289,6 +252,25 @@
   }
 
   $: if (globeReady) syncMarkers($appStore);
+
+  // ── The location chosen in the menu ───────────────────────────────
+  const CHOSEN_ID = 'chosen-location';
+  let chosenAt: string | null = null;
+
+  function syncChosen(pin: MenuOnMap['pin']) {
+    const at = pin ? JSON.stringify(pin) : null;
+    if (at === chosenAt) return;
+
+    try {
+      entity.remove(CHOSEN_ID);
+      if (pin) entity.add(CHOSEN_ID, 'chosen', pin);
+      chosenAt = at;
+    } catch {
+      // Cesium viewer not mounted yet — retried on the next store change.
+    }
+  }
+
+  $: if (globeReady) syncChosen($appStore.menuOnMap.pin);
 
   // ── The device's own location ─────────────────────────────────────
   const devicePosition = location.position;
@@ -362,6 +344,7 @@
     }
 
     activeMarkers.clear();
+    if (chosenAt) entity.remove(CHOSEN_ID);
 
     removeTemporaryMarker();
     removeRoute();

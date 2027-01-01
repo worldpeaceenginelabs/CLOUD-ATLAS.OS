@@ -12,11 +12,14 @@ async function relay(behaviour: Behaviour = 'ok') {
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   /** The subscription ids asked for, one list per connection. */
   const asked: string[][] = [];
+  /** The filters of every request, as they arrived. */
+  const filters: any[] = [];
   wss.on('connection', (ws) => {
     const no = asked.push([]) - 1;
     ws.on('message', (data) => {
       const msg = JSON.parse(String(data));
       if (msg[0] === 'REQ') asked[no].push(msg[1]);
+      if (msg[0] === 'REQ') filters.push(...msg.slice(2));
       if (behaviour === 'mute') return;
       if (msg[0] === 'REQ') ws.send(JSON.stringify(['EOSE', msg[1]]));
       if (msg[0] !== 'EVENT') return;
@@ -31,6 +34,7 @@ async function relay(behaviour: Behaviour = 'ok') {
   return {
     url: `ws://127.0.0.1:${p}`,
     asked,
+    filters,
     drop: () => wss.clients.forEach((ws) => ws.terminate()),
     close: () => {
       for (const ws of wss.clients) ws.terminate();
@@ -168,6 +172,18 @@ test('giving up ends the job and lets the relay go', async () => {
   stop.abort();
   assert.equal((await job).state, 'aborted');
   assert.deepEqual(c.getConnectedRelayUrls(), []);
+  c.disconnect();
+  r.close();
+});
+
+test('label: signed events carry it, their t values end with it, and every filter of a request asks for it', async () => {
+  const r = await relay();
+  const c = new NostrClient(generateKeypair().secretKey, { label: 'x1' });
+  const signed = c.signReplaceable({ dTag: 'd', kind: 30079, content: '{}', createdAt: 1, tags: [['t', 'need'], ['g', 'w3']] });
+  assert.deepEqual(signed.tags, [['d', 'd'], ['t', 'need-x1'], ['g', 'w3'], ['t', 'x1']]);
+
+  await c.use(r.url, (line) => line.request([{ kinds: [30079], '#t': ['need'] }, { kinds: [30081] }]));
+  assert.deepEqual(r.filters, [{ kinds: [30079], '#t': ['need-x1'] }, { kinds: [30081], '#t': ['x1'] }]);
   c.disconnect();
   r.close();
 });

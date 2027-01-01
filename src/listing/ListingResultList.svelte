@@ -5,7 +5,7 @@
   // for the on-site (map) search and the online search. Reads the
   // Orchestrator's own projection (`$appStore.listingView`) and knows no
   // Nostr and no workflow itself: same contract as live/LiveOverlay.svelte.
-  // OverlayLayer.svelte shows it while there is a view.
+  // OverlayLayer.svelte shows it while there is a view and LISTINGS is chosen.
   //
   // What the person taps goes to the Orchestrator as a request:
   //   requestOpenFromList(id)   — a listing row was clicked

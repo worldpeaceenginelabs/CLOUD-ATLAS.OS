@@ -9,13 +9,16 @@ import { join } from 'node:path';
 import { createTimeSync, validateOffsets, parseDateHeader, TIME_SYNC_CACHE_MS, type TimeSource } from '../src/orchestrator/TimeSync';
 import {
   validateEvent, liveExpiration, missionExpiration, missingFields, missingMissionFields, listingModelOf, offerSearchValues,
-  slotIds, freeSlot, LISTING_KIND, MISSION_KIND, MISSION_GEOHASH_PRECISION,
+  slotIds, freeSlot, LABEL, LISTING_KIND, MISSION_KIND, MISSION_GEOHASH_PRECISION, LIVE_KIND, BEACON_KIND, BEACON_TTL_SECS,
 } from '../src/orchestrator/SharedValidationRules';
 import { detailsFor } from '../src/hexmenu/domains';
 import { slotQueries } from '../src/orchestrator/tombstoneCheck';
 import { getDb, STORE_BLACKLIST, STORE_EVIDENCE, type BlacklistRecord, type EvidenceRecord } from '../src/orchestrator/appDb';
 
 const MIN = 60_000;
+
+/** The `t` tags a signed event carries for `value`: the value with the label, and the label itself. */
+const typed = (value: string) => [['t', `${value}-${LABEL}`], ['t', LABEL]];
 
 /** A fake world: the real server time, the device clock (maybe wrong), a stopwatch and our website's Date header. */
 function world(opts: { serverMs: number; deviceOffsetMs?: number; reachable?: boolean[]; serverErrorMs?: number[]; siteOffsetMs?: number }) {
@@ -143,7 +146,7 @@ function liveEvent(createdAt: number, expiresAt: number) {
     sig: 'c'.repeat(128),
     kind: 30079,
     created_at: createdAt,
-    tags: [['d', 'req1'], ['t', 'need-ridehailing'], ['g', 'w3gv'], ['m', 'person:money:car'], ['expiration', String(expiresAt)]],
+    tags: [['d', 'req1'], ...typed('need-ridehailing'), ['g', 'w3gv'], ['m', 'person:money:car'], ['expiration', String(expiresAt)]],
     content: JSON.stringify({ status: 'searching', categoryId: 'person', anypay: ['money'], vehicleIds: ['car'] }),
   } as any;
 }
@@ -169,7 +172,7 @@ function mission(sk: Uint8Array, dTag: string, createdAt: number) {
     {
       kind: MISSION_KIND,
       created_at: createdAt,
-      tags: [['d', dTag], ['t', 'mission'], ['expiration', String(missionExpiration(createdAt))], ['g', encode(10, 106, MISSION_GEOHASH_PRECISION)]],
+      tags: [['d', dTag], ...typed('mission'), ['expiration', String(missionExpiration(createdAt))], ['g', encode(10, 106, MISSION_GEOHASH_PRECISION)]],
       content: JSON.stringify({ title: 't', description: 'd', lanes: { brainstorming: 'https://example.org' }, location: { kind: 'point', latitude: 10, longitude: 106 }, uid: crypto.randomUUID() }),
     },
     sk,
@@ -177,7 +180,68 @@ function mission(sk: Uint8Array, dTag: string, createdAt: number) {
   return JSON.stringify(event);
 }
 
+test('label: an event without it is discarded unverified, and only labelled t values count', async () => {
+  const T = 1_800_000_000;
+  const sk = generateSecretKey();
+  let verified = 0;
+  const pipeline = createPipeline({ getNow: async () => T, cachedNow: () => T, warn: () => {}, verifySignature: () => (verified++, true) });
+  const tags = (t: string[][]) => [['d', 'mission-0'], ...t, ['expiration', String(missionExpiration(T))]];
+  const sign = (t: string[][]) => finalizeEvent({ kind: MISSION_KIND, created_at: T, tags: tags(t), content: '{}' }, sk);
+
+  for (const foreign of [[], [['t', 'mission']], [['t', `mission-${LABEL}`]]]) {
+    const result = await pipeline.ingest(sign(foreign));
+    assert.deepEqual([result.status, (result as any).stage, (result as any).reason], ['rejected', 'receive', 'no label']);
+  }
+  assert.equal(verified, 0);
+
+  // A value without the suffix says nothing: this is a mission without its mark.
+  const bare = validateEvent(sign([['t', 'mission'], ['t', LABEL]]), { nowSecs: T });
+  assert.equal((bare as any).reason, 'mission t tag is not exactly "mission"');
+});
+
+test('LIVE: the list of a ride keeps a second copy out, and the next ride sees the event again', async () => {
+  const T = 1_800_000_000;
+  const event = finalizeEvent(
+    {
+      kind: LIVE_KIND,
+      created_at: T,
+      tags: [['d', 'req1'], ...typed('need-ridehailing'), ['g', 'w3gv'], ['m', 'person:money:car'], ['expiration', String(liveExpiration(T))]],
+      content: JSON.stringify({ status: 'searching', categoryId: 'person', anypay: ['money'], vehicleIds: ['car'] }),
+    },
+    generateSecretKey(),
+  );
+  const pipeline = receiver(T);
+  const ride = new Set<string>();
+  const status = async (seen: Set<string>) => (await pipeline.ingestMany([{ raw: event }], seen))[0].status;
+
+  assert.equal(await status(ride), 'live');
+  assert.equal(await status(ride), 'known');
+  assert.equal(await status(new Set()), 'live');
+});
+
 /** A receiver whose validated time is `now`, with no relays to ask back. */
+test('a beacon only says where: passed on; a faulty one is dropped unverified and nobody is blocked for it', async () => {
+  const T = 1_800_000_000;
+  const sk = generateSecretKey();
+  let verified = 0;
+  const pipeline = createPipeline({ getNow: async () => T, cachedNow: () => T, warn: () => {}, verifySignature: () => (verified++, true) });
+  const beacon = (cell: string, more: string[][] = [], content = '') =>
+    finalizeEvent(
+      { kind: BEACON_KIND, created_at: T, tags: [['d', 'BEACON'], ['g', cell], ['t', LABEL], ['expiration', String(T + BEACON_TTL_SECS)], ...more], content },
+      sk,
+    );
+
+  assert.deepEqual(await pipeline.ingest(beacon('s000')), { status: 'beacon', pubkey: getPublicKey(sk), geohash: 's000', createdAt: T });
+
+  verified = 0;
+  for (const faulty of [beacon('s0000'), beacon('s000', [['x', 'y']]), beacon('s000', [['t', `x-${LABEL}`]]), beacon('s000', [], 'hello')]) {
+    const result = await pipeline.ingest(faulty);
+    assert.deepEqual([result.status, (result as any).stage], ['rejected', 'receive']);
+  }
+  assert.equal(verified, 0);
+  assert.equal((await pipeline.ingest(beacon('s001'))).status, 'beacon', 'the author is not blocked');
+});
+
 const receiver = (now: number) => createPipeline({ getNow: async () => now, cachedNow: () => now, warn: () => {} });
 
 test('a pubkey the person blocks is dropped with everything held of it; without a time nothing happens', async () => {
@@ -203,7 +267,7 @@ test('a block by the app keeps the reason and the complete event; a block by the
   const pipeline = receiver(T);
   // A mission without its required fields breaks a rule.
   const event = finalizeEvent(
-    { kind: MISSION_KIND, created_at: T, tags: [['d', 'mission-0'], ['t', 'mission'], ['expiration', String(missionExpiration(T))]], content: '{}' },
+    { kind: MISSION_KIND, created_at: T, tags: [['d', 'mission-0'], ...typed('mission'), ['expiration', String(missionExpiration(T))]], content: '{}' },
     sk,
   );
   const result = await pipeline.ingest(JSON.stringify(event));
@@ -246,7 +310,7 @@ function listing(sk: Uint8Array, over: { dTag?: string; content?: Record<string,
     created_at: createdAt,
     tags: [
       ['d', over.dTag ?? 'listing-0'], ['domain', 'food'], ['model', 'meal_sharing'], ['expiration', String(expiresAt)],
-      ...offerSearchValues(content).map((v) => ['m', v]), ['t', 'listing-meal_sharing'], ['g', g5], ['g', g5.slice(0, 4)],
+      ...offerSearchValues(content).map((v) => ['m', v]), ...typed('listing-meal_sharing'), ['g', g5], ['g', g5.slice(0, 4)],
     ],
     content: JSON.stringify(content),
   }, sk);

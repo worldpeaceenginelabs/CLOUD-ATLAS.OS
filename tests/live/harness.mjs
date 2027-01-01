@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startRelay } from './relay.mjs';
@@ -127,6 +127,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure
 import * as nip44 from 'nostr-tools/nip44';
 
 export const LIVE_TTL = 30;
+export const LABEL = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).label;
 
 /** A stranger with a fresh key that publishes straight to the relay, like any other client could. */
 export function stranger(port) {
@@ -148,7 +149,7 @@ export function stranger(port) {
     claim: ({ d, t, g, body, accept }) => {
       const created_at = now();
       const full = { categoryId: 'person', anypay: ['money'], vehicleIds: ['motorbike'], ...body };
-      const tags = [['d', d], ['t', t], ['g', g], ['m', 'person:money:motorbike'], ['expiration', String(created_at + LIVE_TTL)]];
+      const tags = [['d', d], ['t', `${t}-${LABEL}`], ['t', LABEL], ['g', g], ['m', 'person:money:motorbike'], ['expiration', String(created_at + LIVE_TTL)]];
       if (accept) {
         const { to, requestId } = accept;
         full.accept = nip44.encrypt(JSON.stringify({ requestId, since: created_at, relays: ['wss://relay.example.com'] }), nip44.getConversationKey(sk, to));

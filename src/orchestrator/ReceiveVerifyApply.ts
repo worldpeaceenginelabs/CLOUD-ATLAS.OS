@@ -9,7 +9,7 @@
  *
  *   RECEIVE  parse the JSON, check the structure, drop blacklisted pubkeys,
  *            drop unknown kinds.
- *   DEDUP    drop what we already have (database, or the session for LIVE),
+ *   DEDUP    drop what we already have (database; for LIVE the list the ride hands in),
  *            drop what is outdated, let only one copy of an event id be
  *            verified at a time.
  *   VERIFY   recompute the id, check the signature (and, for a message,
@@ -65,9 +65,11 @@ import {
 } from './appDb';
 import type { ListingRecord, MissionLocation, MissionRecord } from './appStore';
 import {
+  BEACON_KIND,
   LISTING_KIND,
   LIVE_KIND,
   MISSION_KIND,
+  hasLabel,
   isKnownKind,
   parseEventShape,
   startCoordinateOf,
@@ -95,9 +97,6 @@ export type { NostrEvent };
 // ═══════════════════════════════════════════════════════════════════════
 // Settings
 // ═══════════════════════════════════════════════════════════════════════
-
-/** LIVE event ids remembered for the session, oldest forgotten first. */
-export const SESSION_SEEN_MAX = 5000;
 
 // ═══════════════════════════════════════════════════════════════════════
 // Types
@@ -131,6 +130,8 @@ export type IngestResult =
   | { status: 'position'; event: NostrEvent; matchId: string; position: LivePositionMessage }
   /** A relay event that passed: the address it names. Not persisted. */
   | { status: 'relay'; url: string }
+  /** A beacon that passed: who, where, since when. Not persisted. */
+  | { status: 'beacon'; pubkey: string; geohash: string; createdAt: number }
   /** Already held. For a listing or mission: the record that is stored. */
   | { status: 'known'; entity?: ListingRecord | MissionRecord }
   /** An older version than the one held, or retired by a tombstone. */
@@ -393,7 +394,6 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   const relayBlocks = new Map<string, number>();
   /** Writes of relay blocks to the database that are under way. */
   const relayBlockWrites = new Set<Promise<void>>();
-  const sessionSeen = new Set<string>();
 
   /**
    * For the block and blacklist lookups only. 0 while no validated time is at
@@ -608,6 +608,13 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
     if (isBlacklisted(event.pubkey)) return { result: rejected('receive', 'pubkey is blacklisted') };
     if (!isKnownKind(event.kind)) return { result: rejected('receive', 'unknown kind') };
+    if (!hasLabel(event)) return { result: rejected('receive', 'no label') };
+
+    // A beacon is judged by its rules here already: a faulty one is dropped unverified, and nobody is blocked for it.
+    if (event.kind === BEACON_KIND) {
+      const verdict = validateEvent(event, { nowSecs: now });
+      if (verdict.ok === false) return { result: rejected('receive', verdict.reason) };
+    }
 
     return { event };
   }
@@ -628,8 +635,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
    * `relay` is set counts against that relay: the same event twice in one
    * call is a fault, and so is anything else this file calls one. Once a
    * relay is blocked, its remaining items in the call are dropped.
+   * `seen`: the LIVE events a ride has taken already; those that pass are added. It belongs to the ride.
    */
-  async function ingestMany(items: IngestItem[]): Promise<IngestResult[]> {
+  async function ingestMany(items: IngestItem[], seen?: Set<string>): Promise<IngestResult[]> {
     try {
       await init();
     } catch (err) {
@@ -707,8 +715,10 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       }
 
       try {
-        const outcome = await dedupAndProcess(event, snapshot);
+        const outcome = await dedupAndProcess(event, snapshot, seen);
         results[index] = outcome.result;
+
+        if (outcome.result.status === 'live' || outcome.result.status === 'position') seen?.add(event.id);
 
         if (outcome.relayFault && relay) faultRelay(relay, outcome.relayFault, now);
 
@@ -728,7 +738,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
   // ─── DEDUP ───────────────────────────────────────────────────────────
 
-  async function dedupAndProcess(event: NostrEvent, snapshot: Snapshot): Promise<Outcome> {
+  async function dedupAndProcess(event: NostrEvent, snapshot: Snapshot, seen?: Set<string>): Promise<Outcome> {
     if (isPersistentKind(event.kind)) {
       const known = snapshot.known.get(event.id);
 
@@ -742,7 +752,7 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       if (dTag && isOutdated(event, snapshot.states.get(tombstoneId(event.kind, event.pubkey, dTag)))) {
         return { result: { status: 'stale' }, closes: true };
       }
-    } else if (sessionSeen.has(event.id)) {
+    } else if (seen?.has(event.id)) {
       return { result: { status: 'known' }, closes: true };
     }
 
@@ -824,7 +834,6 @@ export function createPipeline(overrides: PipelineDeps = {}) {
         return { result: rejected('apply', 'position lifetime does not fit its content'), closes: true };
       }
 
-      rememberSeen(event.id);
       return { result: { status: 'position', event, matchId: validated.matchId, position: parsed.value }, closes: true };
     }
 
@@ -863,15 +872,16 @@ export function createPipeline(overrides: PipelineDeps = {}) {
   ): Promise<Outcome> {
     switch (validated.type) {
       case 'live':
-        rememberSeen(event.id);
         return { result: { status: 'live', event, claim: validated, accept }, closes: true };
 
       case 'tombstone':
         return persistTombstone(event, validated, now);
 
-      // Not remembered as seen: every answer that holds it names the relay again.
       case 'relay':
         return { result: { status: 'relay', url: validated.url }, closes: true };
+
+      case 'beacon':
+        return { result: { status: 'beacon', pubkey: event.pubkey, geohash: validated.geohash, createdAt: event.created_at }, closes: true };
 
       // Handled before persisting (see verifyApplyPersist).
       case 'position':
@@ -981,22 +991,6 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     return { result: outcome, closes: true };
   }
 
-  // ─── session memory for LIVE ─────────────────────────────────────────
-
-  function rememberSeen(id: string): void {
-    sessionSeen.add(id);
-
-    if (sessionSeen.size > SESSION_SEEN_MAX) {
-      const oldest = sessionSeen.values().next().value;
-      if (oldest !== undefined) sessionSeen.delete(oldest);
-    }
-  }
-
-  /** A LIVE session is over: what it saw is not remembered any longer. */
-  function forget(ids: Iterable<string>): void {
-    for (const id of ids) sessionSeen.delete(id);
-  }
-
   // ─── stamps ──────────────────────────────────────────────────────────
 
   /** The newest `created_at` held for a slot, of the entry or of its tombstone; undefined: none. */
@@ -1012,7 +1006,6 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     ingestMany,
     init,
     isBlacklisted,
-    forget,
     latestStamp,
     block,
     isRelayBlocked,

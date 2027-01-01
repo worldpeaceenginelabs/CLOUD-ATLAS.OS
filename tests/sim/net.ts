@@ -171,7 +171,7 @@ export class SimPeer {
   orders: (LiveOrder & { notBefore: number })[] = [];
   /** created_at of the newest claim of this session. */
   private lastCreated = 0;
-  /** Claims already handed to the machine (the pipeline's sessionSeen). */
+  /** Claims already handed to the machine (the ride's list of seen events). */
   private seenClaims = new Set<string>();
   /** The device is offline: nothing it sends gets out. */
   offline = false;

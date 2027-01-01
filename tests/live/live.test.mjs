@@ -1027,7 +1027,7 @@ test('an accept that cannot go out is given up after the wait; the rider is offe
 
 const state = (p) => p.states.at(-1);
 const missionsOnRelay = (relay) => [...relay.events.values()].filter((e) => e.kind === 30080);
-const isDeleted = (e) => e.tags.some((t) => t[0] === 't' && t[1] === 'DELETE');
+const isDeleted = (e) => e.tags.some((t) => t[0] === 't' && t[1].startsWith('DELETE-'));
 /** The missions the relay holds that are not deletions, and the slot of an event. */
 const liveMissions = (relay) => missionsOnRelay(relay).filter((e) => !isDeleted(e));
 const slotOf = (e) => e.tags.find((t) => t[0] === 'd')[1];
@@ -1064,15 +1064,28 @@ test('publishing cannot be aborted', async () => {
     relay.faults.handle = () => 'silent';
     me.publishMission('Beach cleanup');
     await me.waitFor((p) => state(p)?.inFlight, 'publishing');
-    const screen = await me.screen();
+    // The active missions are checked first; the publishing itself waits for the silent relays.
+    let screen = await me.screen();
+    for (let i = 0; i < 40 && !/Synchronizing/.test(screen.pill); i++) {
+      await sleep(50);
+      screen = await me.screen();
+    }
     assert.match(screen.pill, /Synchronizing/);
     assert.doesNotMatch(screen.pill, /Abort/);
   } finally { close(); }
 });
 
+/** The device has its position from the start, and the beacon of the start has arrived: it takes no places at the relays any more. */
+async function beaconSent(peer, relay) {
+  peer.position(10.3158, 123.8855);
+  await sleepUntil(() => [...relay.events.values()].some((e) => e.kind === 30084 && e.tags.some((tag) => tag[0] === 'g' && tag[1].length === 4)), 'the beacon');
+  await sleep(500);
+}
+
 test('a listing is published once every section confirmed it; without that the person is told', async () => {
   const { relay, peers: [me], close } = await setup(['me']);
   try {
+    await beaconSent(me, relay);
     relay.faults.handle = () => 'silent';
     offerListing(me);
     await me.waitFor((p) => state(p)?.lastError === 'Failed to publish — not enough relays confirmed it.', 'the failure', 12000);
@@ -1081,8 +1094,9 @@ test('a listing is published once every section confirmed it; without that the p
 
   const second = await setup(['me']);
   try {
-    second.relay.faults.handle = (url) => (HALF.get(url) === 0 ? 'ok' : 'silent');
     const [me] = second.peers;
+    await beaconSent(me, second.relay);
+    second.relay.faults.handle = (url) => (HALF.get(url) === 0 ? 'ok' : 'silent');
     offerListing(me);
     await me.waitFor((p) => state(p)?.listingIds.length === 1 && !state(p).inFlight, 'published', 12000);
 
