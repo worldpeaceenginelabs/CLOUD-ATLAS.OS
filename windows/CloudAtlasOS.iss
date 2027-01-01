@@ -2,7 +2,7 @@
 ; Installs for the current user only, so no administrator rights are needed.
 
 ; The installer file is named <AppVersion>L<run number of the Actions run>.
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 
 [Setup]
 AppId={{EBFFDA08-92B3-43F5-8B9F-F6259AB11E75}

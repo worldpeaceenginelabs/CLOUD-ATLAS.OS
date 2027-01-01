@@ -9,7 +9,7 @@
     <!-- WebView2Loader.dll then lies next to the exe. Windows on ARM runs it as x64. -->
     <PlatformTarget>x64</PlatformTarget>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <DebugType>none</DebugType>
   </PropertyGroup>
 
