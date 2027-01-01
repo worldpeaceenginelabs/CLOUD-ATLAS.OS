@@ -211,6 +211,7 @@
   // measure them all before anything is painted, then take turns. The card is
   // placed around all of them, so it does not move when the view changes.
   async function show(shown: OnboardingStep, instant = false) {
+    if (!rootEl) return; // the tour is closed
     const mine = ++run;
     clearInterval(viewTimer);
     const views = viewsOf(shown);
@@ -439,6 +440,7 @@
 
     await tick();
     await show(list[index], true);
+    if (!rootEl) return; // closed while the first step was measured
     ready = true;
     focusPrimary();
 
