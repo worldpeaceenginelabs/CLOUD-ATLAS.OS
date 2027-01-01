@@ -3,11 +3,11 @@
   // -----------------------------------------------------------------------
   // Everything the app says to the person that is no window of its own: the
   // tooltip of the chosen model, the toast, the status pill of the
-  // Orchestrator and the three questions ("Open link", "Close window", "Get the full app").
+  // Orchestrator and the four questions ("Open link", "Close window", "Block", "Get the full app").
   // Dumb: it reads the Store, and what the person taps goes back through
   // the named functions of appStore.ts. OverlayLayer.svelte shows it.
   // -----------------------------------------------------------------------
-  import { appStore, closeToast, closeNeedApp, declineLink, acceptOfferedLink, confirmMenuSwitch, declineMenuSwitch, requestAbort, showTooltip } from './orchestrator/appStore';
+  import { appStore, closeToast, closeNeedApp, declineLink, acceptOfferedLink, confirmMenuSwitch, declineMenuSwitch, requestAbort, showTooltip, requestBlock, closeBlockQuestion } from './orchestrator/appStore';
   import { shortLink } from './shared/windowLock';
   import { platform } from './shared/shell';
   import ModalHeader from './shared/ModalHeader.svelte';
@@ -75,6 +75,20 @@
   </div>
 {/if}
 
+<!-- "Block" was tapped on someone else's listing or mission. -->
+{#if $appStore.blockQuestion}
+  <div class="link-backdrop">
+    <div class="link-dialog glass-window" role="dialog" aria-modal="true" aria-label="Block">
+      <p>Block for 90 days?</p>
+      <div class="link-actions block-actions">
+        <button class="block" on:click={() => requestBlock(false)}>This {$appStore.blockQuestion.kind}</button>
+        <button class="block" on:click={() => requestBlock(true)}>Everything from this author</button>
+        <button on:click={closeBlockQuestion}>Back</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if $appStore.needApp}
   <div class="link-backdrop">
     <div class="link-dialog app-dialog glass-window" role="dialog" aria-modal="true" aria-label="Get the full app">
@@ -103,7 +117,7 @@
 
 <style>
   /* Tooltip: always at the same place, in portrait and landscape alike — bottom right, right-aligned, just above the
-     My location button (which is 40px high). It slides in from the
+     buttons there (40px high each). It slides in from the
      right edge. A tap on it closes it. z-index 21: above the profile (19), below the details' panel (22). */
   .model-tooltip {
     position: fixed;
@@ -262,6 +276,16 @@
     text-decoration: none;
   }
 
+  /* One below the other: the two things to block, then back. */
+  .block-actions {
+    flex-direction: column;
+  }
+
+  .link-actions button.block {
+    border-color: #ff6b6b;
+    color: #ff6b6b;
+  }
+
   /* The header bar sits flush with the edge of the window. */
   .app-dialog {
     padding: 0;
@@ -299,5 +323,15 @@
     color: #fff;
     font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     cursor: pointer;
+  }
+
+  /* The apps' Paste button sits above My location (CornerButtons.svelte): the tooltip moves above it, and the toast
+     above its open field. */
+  :global(body:has(.paste-btn)) .model-tooltip {
+    bottom: 98px;
+  }
+
+  :global(body:has(.paste-field)) .toast {
+    bottom: 100px;
   }
 </style>

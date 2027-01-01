@@ -231,6 +231,8 @@ export type OrchestratorRequest =
   | { type: 'submit'; payload: HexMenuPayload; action: 'offer' | 'search' }
   /** Owner-initiated deletion; `kind` picks which of the two (otherwise identical) tombstone flows applies. */
   | { type: 'delete'; id: string; kind: 'listing' | 'mission' }
+  /** Someone else's entry, or everything of its author, is not to be seen any more. */
+  | { type: 'block'; target: BlockTarget; everything: boolean }
   | { type: 'mission'; mission: MissionSubmission; nonce: number }
   /** A key pasted into the profile panel. */
   | { type: 'importKey'; input: string }
@@ -272,6 +274,9 @@ export interface MarketingRequest {
   url?: string;
   tag?: string;
 }
+
+/** The one entry "Block" was tapped on. */
+export type BlockTarget = Pick<ListingRecord | MissionRecord, 'kind' | 'author' | 'dTag' | 'uid'>;
 
 /** Who asked for the location dialog; the answer goes back to that one. */
 export type LocationAsker = 'entity' | 'mission' | 'hexmenu';
@@ -391,6 +396,8 @@ export interface AppState {
   needApp: AppRequirement | null;
   /** The text of the toast; null while there is none. */
   toast: string | null;
+  /** The entry "Block" was tapped on, while the person is asked what to block. */
+  blockQuestion: BlockTarget | null;
 
   // ── Links (App.svelte reads the address; windowLock.ts takes the ones other windows leave) ──
   /** A link that waits until the app is open and it is known whether a ride runs. */
@@ -473,6 +480,7 @@ const initialState: AppState = {
   tooltip: null,
   needApp: null,
   toast: null,
+  blockQuestion: null,
   pendingLink: null,
   offeredLink: null,
   deepLink: null,
@@ -525,6 +533,21 @@ export function requestSubmit(payload: HexMenuPayload, action: 'offer' | 'search
 /** The owner's Delete of a listing or a mission. */
 export function requestDelete(id: string, kind: 'listing' | 'mission') {
   ask({ type: 'delete', id, kind });
+}
+
+/** "Block" on someone else's entry: the person is asked what to block. */
+export function askBlock({ kind, author, dTag, uid }: ListingRecord | MissionRecord) {
+  appStore.update((s) => ({ ...s, blockQuestion: { kind, author, dTag, uid } }));
+}
+
+export function closeBlockQuestion() {
+  appStore.update((s) => (s.blockQuestion ? { ...s, blockQuestion: null } : s));
+}
+
+/** The answer: everything of the author, or this one entry. */
+export function requestBlock(everything: boolean) {
+  const target = appStore.get().blockQuestion;
+  if (target) ask({ type: 'block', target, everything }, { blockQuestion: null });
 }
 
 let missionNonce = 0;
@@ -791,15 +814,19 @@ export function receiveLink(link: DeepLink) {
   appStore.update((s) => ({ ...s, pendingLink: link }));
 }
 
-/** A link pasted into About: the whole https link or just the path; only the path counts. */
-export function receivePastedLink(text: string) {
+/**
+ * A pasted link: the whole https link or just the path; only the path counts. False if it is not one of ours, which
+ * the person is told.
+ */
+export function receivePastedLink(text: string): boolean {
   const link = parseDeepLinkPath(text.trim().replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0]);
   if (!link) {
     showToast(NOT_A_LINK);
-    return;
+    return false;
   }
   closeAbout();
   receiveLink(link);
+  return true;
 }
 
 /** A link a second window has left: asked about with Yes or No, but not while a ride runs. */

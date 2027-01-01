@@ -21,6 +21,7 @@
   import { createEventDispatcher } from 'svelte';
   import LocationSelected from '../hexmenu/LocationSelected.svelte';
   import { selectedCard } from '../hexmenu/Location';
+  import { fieldProblem } from '../orchestrator/SharedValidationRules';
   import type { MissionLocation } from '../orchestrator/appStore';
 
   export let title: string;
@@ -44,6 +45,10 @@
   }>();
 
   $: card = location ? selectedCard(location) : null;
+
+  /** Why a typed field is not accepted, shown below it. */
+  $: titleProblem = fieldProblem('title', title);
+  $: descriptionProblem = fieldProblem('description', description);
 </script>
 
 <form class="mf" on:submit|preventDefault={() => dispatch('submit')}>
@@ -58,6 +63,7 @@
             bind:value={title}
             placeholder="Mission title"
           />
+          {#if titleProblem}<p class="glass-error">{titleProblem}</p>{/if}
 
           <textarea
             id="mf-description"
@@ -67,6 +73,7 @@
             bind:value={description}
             placeholder="What is this mission about?"
           />
+          {#if descriptionProblem}<p class="glass-error">{descriptionProblem}</p>{/if}
 
           <div class="mf-group" data-onboarding="m2-lanes">
             {#each LANES as lane}
@@ -79,6 +86,7 @@
                   placeholder={lane.placeholder}
                 />
               </label>
+              {#if fieldProblem('link', links[lane.id])}<p class="glass-error">{fieldProblem('link', links[lane.id])}</p>{/if}
             {/each}
           </div>
 
@@ -186,8 +194,19 @@
     padding: 0 14px;
   }
 
-  .mf-row + .mf-row {
+  .mf-row ~ .mf-row {
     border-top: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  /* The reason below a field: close to it, in line with its text. */
+  .mf-lock > .glass-error {
+    margin: -4px 0 0;
+    padding: 0 14px;
+  }
+
+  .mf-group .glass-error {
+    margin: 0;
+    padding: 0 14px 8px;
   }
 
   .mf-row span {

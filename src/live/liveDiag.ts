@@ -712,7 +712,8 @@ export function blacklistText(data: DiagData | string): string {
   if (typeof data === 'string') return data;
 
   const notes = new Map(data.blockNotes.map((n) => [n.pubkey, n]));
-  const reasonOf = (b: BlacklistRecord) => notes.get(b.pubkey)?.reason ?? '-';
+  // A key with colons is one blocked entry: only the person makes those.
+  const reasonOf = (b: BlacklistRecord) => (b.pubkey.includes(':') ? BLOCKED_BY_USER : (notes.get(b.pubkey)?.reason ?? '-'));
   const byApp = data.blacklist.filter((b) => reasonOf(b) !== BLOCKED_BY_USER);
   // The order in which old entries are dropped, the other way round: by time, then by key.
   const newest = [...data.blacklist].sort((a, b) => b.at - a.at || (a.pubkey < b.pubkey ? 1 : -1)).slice(0, BLOCK_NOTES_MAX);
@@ -728,7 +729,7 @@ export function blacklistText(data: DiagData | string): string {
   };
 
   return [
-    `Blocked keys: ${data.blacklist.length}`,
+    `Blocked keys and entries: ${data.blacklist.length}`,
     `Blocked by the app: ${byApp.length}`,
     ...tally(byApp.map(reasonOf)).map(([reason, n]) => `  ${n} x ${reason}`),
     `Blocked by you: ${data.blacklist.length - byApp.length}`,

@@ -1038,7 +1038,7 @@ const offerListing = (peer) =>
     payload: {
       domain: 'goods',
       model: 'goods_sharing',
-      content: { title: 'Ladder', description: 'Three metres', contact: '@me', anypay: ['share'], categoryId: 'tools-equipment', interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } },
+      content: { title: 'Ladder', description: 'Three metres', contact: 'https://t.me/me', anypay: ['share'], categoryId: 'tools-equipment', interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } },
     },
   });
 

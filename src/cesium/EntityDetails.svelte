@@ -20,6 +20,8 @@
   // of appStore.ts's named functions.
   //
   //
+  // Everyone else can block the entry or its author (askBlock); Notices.svelte asks which of the two.
+  //
   // Owner-only actions (Edit, Delete): still no direct Nostr
   // communication here. Edit toggles this same panel into an editable
   // form (Mission only, for now — Listing never had an edit
@@ -66,6 +68,7 @@
   import {
     appStore, selectedRecord, closeSelection, showAppOnly, requestDelete, requestMission, openTime, closeTime,
     openMarketing, closeMarketing, openTour, closeTour, pickLocation, cancelLocationPick, takeLocationAnswer,
+    askBlock, closeBlockQuestion,
     type ListingRecord, type MissionRecord, type MissionLocation,
   } from '../orchestrator/appStore';
   import { pick } from './api';
@@ -76,7 +79,7 @@
   import { formatExpiry } from '../shared/formatExpiry';
   import { shell } from '../shared/shell';
   import { getNow } from '../orchestrator/TimeSync';
-  import { describeLocalTime, missingMissionFields, routeOf } from '../orchestrator/SharedValidationRules';
+  import { describeLocalTime, LINK_IN_TEXT, missingMissionFields, routeOf } from '../orchestrator/SharedValidationRules';
   import { ANYPAY_OPTIONS, INTERACTION_MODE_LABELS, type InteractionMode } from '../hexmenu/domains';
   import { ENTITY_OWNER_STEPS, ENTITY_VISITOR_STEPS } from '../onboarding/entitySteps';
   import { isSet } from '../orchestrator/deviceStore';
@@ -155,6 +158,7 @@
   onDestroy(() => {
     closeTime();
     closeMarketing();
+    closeBlockQuestion();
     cancelLocationPick('entity');
     closeTour(ENTITY_OWNER_STEPS);
     closeTour(ENTITY_VISITOR_STEPS);
@@ -400,7 +404,8 @@
         {/if}
 
         {#if fieldOf(record, 'description')}
-          <p class="description">{fieldOf(record, 'description')}</p>
+          <!-- Every second part is a link. On one line: a line break here would become a space in the text. -->
+          <p class="description">{#each (fieldOf(record, 'description') ?? '').split(LINK_IN_TEXT) as part, i}{#if i % 2}<a href={part} target="_blank" rel="noopener noreferrer">{part}</a>{:else}{part}{/if}{/each}</p>
         {/if}
 
         {#if record.kind === 'listing'}
@@ -426,7 +431,7 @@
             {#if fieldOf(record, 'contact')}
               <div class="field">
                 <span class="label">Contact</span>
-                <span class="value">{fieldOf(record, 'contact')}</span>
+                <a class="value" href={fieldOf(record, 'contact')} target="_blank" rel="noopener noreferrer">{fieldOf(record, 'contact')}</a>
               </div>
             {/if}
 
@@ -485,9 +490,12 @@
             <button class="owner-btn delete" disabled={locked || deleting} on:click={deleteRecord}>{deleting ? 'Deleting…' : 'Delete'}</button>
           </div>
         {:else}
-          <!-- Non-owner: same Marketing panel, just labelled "Share". -->
+          <!-- Non-owner: same Marketing panel, just labelled "Share", and Block. -->
           <div class="owner-actions">
             <button class="owner-btn marketing" data-onboarding="entity-share" on:click={showMarketing}>{marketingLabel}</button>
+            {#if ownPubkey}
+              <button class="owner-btn delete" on:click={() => record && askBlock(record)}>Block</button>
+            {/if}
           </div>
         {/if}
       </div>
@@ -574,6 +582,12 @@
     padding: 12px 14px;
     font-size: 15px;
     line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .description a,
+  a.value {
+    color: #2ae9c9;
   }
 
   .field {

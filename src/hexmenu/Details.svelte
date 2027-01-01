@@ -2,7 +2,7 @@
   import { createEventDispatcher, onDestroy } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
   import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS, VEHICLE_DETAIL_MAX, type CategoryOption, type DetailsConfig } from './domains';
-  import { supportedTimeZones, deviceTimeZone, zonedFromLocalDateTime } from '../orchestrator/SharedValidationRules';
+  import { supportedTimeZones, deviceTimeZone, zonedFromLocalDateTime, fieldProblem } from '../orchestrator/SharedValidationRules';
   import { openTime, closeTime } from '../orchestrator/appStore';
 
   // The entered time as a moment (local time with offset), for the three-way view (shown by the OverlayLayer); nothing opens if no valid time is entered.
@@ -42,6 +42,11 @@
 
   $: interactionOptions =
     action === 'search' ? SEARCH_INTERACTION_OPTIONS : OFFER_INTERACTION_OPTIONS;
+
+  /** Why a typed field is not accepted, shown below it. */
+  $: titleProblem = fieldProblem('title', values.title);
+  $: descriptionProblem = fieldProblem('description', values.description);
+  $: contactProblem = fieldProblem('link', values.contact);
 
   function set(key: string, value: unknown) {
     dispatch('update', { key, value });
@@ -106,6 +111,7 @@
             value={values.title || ''}
             on:input={(e) => set('title', e.currentTarget.value)}
           />
+          {#if titleProblem}<p class="glass-error">{titleProblem}</p>{/if}
         {/if}
 
         {#if schema.category}
@@ -205,6 +211,7 @@
             value={values.description || ''}
             on:input={(e) => set('description', e.currentTarget.value)}
           ></textarea>
+          {#if descriptionProblem}<p class="glass-error">{descriptionProblem}</p>{/if}
         {/if}
 
         {#if schema.contact}
@@ -216,6 +223,7 @@
             value={values.contact || ''}
             on:input={(e) => set('contact', e.currentTarget.value)}
           />
+          {#if contactProblem}<p class="glass-error">{contactProblem}</p>{/if}
           <p class="subtle">{schema.contact.hint}</p>
         {/if}
       {/if}

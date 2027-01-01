@@ -44,8 +44,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -59,6 +61,8 @@ import javax.crypto.spec.GCMParameterSpec;
 final class Page {
     /** The page is served from the device under this name. It never resolves, so no request ever leaves for it. */
     private static final String HOST = "app.cloudatlasos.invalid";
+    /** Made at every start and written into our own page only: without it nobody gets the functions of Shell. */
+    private static final String WORD = word();
 
     private static WebView view;
     /** The screen is not showing the app. The page itself cannot tell, see AwakeWebView. */
@@ -108,7 +112,30 @@ final class Page {
         }
     }
 
-    /** What the page can call as "window.CaosShell". */
+    private static String word() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.encodeToString(bytes, Base64.NO_WRAP | Base64.URL_SAFE | Base64.NO_PADDING);
+    }
+
+    /**
+     * What every document in the WebView sees as "window.CaosGate", frames of other sites included (the video in
+     * About). It hands out the functions only for the word, which only our own page has (see page).
+     */
+    public static final class Gate {
+        private final Shell shell;
+
+        Gate(Context app) {
+            shell = new Shell(app);
+        }
+
+        @JavascriptInterface
+        public Shell open(String word) {
+            return WORD.equals(word) ? shell : null;
+        }
+    }
+
+    /** What our page can call as "window.CaosShell". */
     public static final class Shell {
         private final Context app;
 
@@ -316,7 +343,7 @@ final class Page {
         settings.setSupportMultipleWindows(true);
         String pubkey = app.getSharedPreferences("caos", Context.MODE_PRIVATE).getString("pubkey", null);
         if (pubkey != null) settings.setUserAgentString(agent(app, pubkey));
-        view.addJavascriptInterface(new Shell(app), "CaosShell");
+        view.addJavascriptInterface(new Gate(app), "CaosGate");
         view.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
@@ -419,6 +446,8 @@ final class Page {
                 Updater.note(app, "404 " + path);
                 return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", headers, new ByteArrayInputStream(new byte[0]));
             }
+            // Only the page the WebView itself shows gets the word, no frame.
+            if (request.isForMainFrame() && "/".equals(path)) return page(file, headers);
             long length = file.length();
             long from = 0;
             long to = length - 1;
@@ -465,6 +494,15 @@ final class Page {
         }
     }
 
+    /** The web app's first page with the word. Its script comes first, so the functions are there before the web app starts. */
+    private static WebResourceResponse page(File file, Map<String, String> headers) throws IOException {
+        String html = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        byte[] body = html.replaceFirst("<head>", "<head><script>window.CaosShell=window.CaosGate.open('" + WORD + "')</script>")
+            .getBytes(StandardCharsets.UTF_8);
+        headers.put("Content-Length", Integer.toString(body.length));
+        return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers, new ByteArrayInputStream(body));
+    }
+
     /** There is no web server to say what a file is, so the page gets it from here. */
     static String mime(String name) {
         String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
@@ -504,9 +542,12 @@ final class Page {
         failed = false;
     }
 
+    /** Only web addresses leave the app: another scheme could start other apps with what a stranger wrote. */
     private static void openOutside(Context context, Uri url) {
+        Uri web = url.normalizeScheme();
+        if (!"https".equals(web.getScheme()) && !"http".equals(web.getScheme())) return;
         try {
-            context.startActivity(new Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            context.startActivity(new Intent(Intent.ACTION_VIEW, web).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (ActivityNotFoundException ignored) {
             // No app on this device opens such a link, so the tap does nothing.
         }

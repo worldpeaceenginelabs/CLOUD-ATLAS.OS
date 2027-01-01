@@ -967,6 +967,11 @@ export function submitContent(
   const schema = detailsFor(model, action);
   const content = { ...values };
 
+  // What was typed travels without spaces at its ends, as the rule judges it.
+  for (const key of ['title', 'description', 'contact']) {
+    if (typeof content[key] === 'string') content[key] = (content[key] as string).trim();
+  }
+
   // Only the category field the current schema asks for: a value left over from the other action must not travel along.
   if (schema.category) delete content[schema.category.multi ? 'categoryId' : 'categoryIds'];
   // The vehicle travels as the list of vehicles it stands for ("both" is both of them).

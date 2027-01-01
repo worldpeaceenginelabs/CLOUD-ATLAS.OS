@@ -7,23 +7,13 @@
   // -----------------------------------------------------------------------
 
   import ModalHeader from './ModalHeader.svelte';
-  import { shell } from './shell';
-  import { closeAbout, receivePastedLink } from '../orchestrator/appStore';
-
-  /** The apps have no address bar: a link is pasted here. */
-  let pasted = '';
-
-  function openLink() {
-    if (!pasted.trim()) return;
-    receivePastedLink(pasted);
-    pasted = '';
-  }
+  import { closeAbout } from '../orchestrator/appStore';
 </script>
 
 <div class="modal-panel half">
   <ModalHeader title="About" onClose={closeAbout} />
 
-  <!-- Only this area scrolls; the link bar below stays put. -->
+  <!-- Only this area scrolls; the icon bar below stays put. -->
   <div class="glass-scroll scroll">
     <div class="textbox">
       <p class="headline">What if the world was run by You and Me?</p>
@@ -48,9 +38,8 @@
           to make the world better.
         </p>
         <p>
-          "I used to complain about things in my city but never knew where to start. Cloud Atlas OS gave me a platform to turn frustration into collaboration. I
-          launched a local mission, got support from people I never met before, and now we're organizing monthly events. My friends saw the impact and
-          created their own missions too—this platform made me believe change is possible again." — Daniel R., Community Starter, Cloud Atlas OS
+          Tired of complaining about things in your city without knowing where to start? Turn that frustration into a mission. Team up online with people you have
+          never met and act right away, through spontaneous cooperation, for a day or for as long as it takes. Then watch your friends start missions of their own.
         </p>
         <p class="accent">Turning ideas into action just got easier.</p>
         <p class="accent">Small changes that change everything. One at a time.</p>
@@ -192,13 +181,6 @@
     </div>
   </div>
 
-  {#if shell()}
-    <form class="open-link" on:submit|preventDefault={openLink}>
-      <input class="open-input" type="text" placeholder="Paste a link" bind:value={pasted} />
-      <button class="open-btn" type="submit">Open</button>
-    </form>
-  {/if}
-
   <div class="utility-links">
     <a href="https://worldpeaceenginelabs.org/" target="_blank" rel="noopener noreferrer">
       <img class="bottomicon" style="background-color: white;" src="./icons/tree-icon.gif" alt="" title="World Peace Engine Labs" height="30" width="30">
@@ -232,7 +214,7 @@
   }
 
 
-  /* Scroll area: takes the space above the link bar */
+  /* Scroll area: takes the space above the icon bar */
   .scroll {
     padding: 1.25rem 1.5rem 1rem;
     --scrollbar-color: rgba(255, 215, 0, 0.35);
@@ -301,39 +283,6 @@
     padding-top: 16px;
     border-top: 1px solid rgba(255, 215, 0, 0.15);
     line-height: 1.5;
-  }
-
-  /* Apps only: where a pasted link is opened */
-  .open-link {
-    flex: 0 0 auto;
-    display: flex;
-    gap: 8px;
-    padding: 12px 1.5rem 0;
-  }
-
-  .open-input {
-    flex: 1;
-    min-width: 0;
-    box-sizing: border-box;
-    min-height: 44px;
-    background: rgba(255, 255, 255, 0.1);
-    border: none;
-    border-radius: 16px;
-    padding: 10px 14px;
-    color: #fff;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-
-  .open-btn {
-    flex-shrink: 0;
-    background: linear-gradient(90deg, #335bf4, #2ae9c9);
-    border: none;
-    color: #06080c;
-    font-weight: 600;
-    padding: 0 18px;
-    border-radius: 16px;
-    cursor: pointer;
-    font-size: 16px;
   }
 
   /* Fixed icon bar at the bottom of the card – does not scroll along */

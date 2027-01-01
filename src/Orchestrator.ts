@@ -108,6 +108,7 @@
     type MissionSubmission,
     type HexMenuPayload,
     type OrchestratorRequest,
+    type BlockTarget,
     type DeepLink,
   } from './orchestrator/appStore';
   import { runRelayPages, type PagedEvent, type RelayPageQuery } from './orchestrator/pagedQuery';
@@ -182,6 +183,9 @@ export function startOrchestrator(): () => void {
         break;
       case 'mission':
         void publishMission(request.mission, request.nonce);
+        break;
+      case 'block':
+        void block(request.target, request.everything);
         break;
       case 'importKey':
         void importKey(request.input);
@@ -470,6 +474,20 @@ export function startOrchestrator(): () => void {
     for (const id of info.missions) dropRecord(id);
   }
 
+  /** The person blocks an entry, or everything of its author. What is deleted for it leaves the screen. */
+  async function block({ kind, author, dTag, uid }: BlockTarget, everything: boolean) {
+    try {
+      const done = everything ? await pipeline.block(author) : await pipeline.blockEntry(kind, author, dTag, uid);
+
+      if (!done) showError(TIME_UNAVAILABLE);
+      // Everything of an author leaves through `dropBlacklisted`.
+      else if (!everything) (kind === 'listing' ? forgetListing : dropRecord)(`${author}:${dTag}`);
+    } catch (err) {
+      console.warn('[Orchestrator] Blocking failed:', err);
+      showError('Nothing was blocked: the database of this device did not take it.');
+    }
+  }
+
   /** The mission whose details are open is gone (deleted, or its slot holds another one now): they close, and the person is told. */
   function tellIfOpenMissionGone(id: string, uid?: string) {
     const { selectedId, missions } = get(appStore);
@@ -648,6 +666,13 @@ export function startOrchestrator(): () => void {
       return;
     }
 
+    const what = kind === MISSION_KIND ? 'mission' : 'listing';
+
+    if (await pipeline.isBlocked(link.author, link.dTag, link.uid)) {
+      showError(`This ${what} is blocked.`);
+      return;
+    }
+
     const held = () => {
       const record = kind === MISSION_KIND ? get(appStore).missions[id] : cachedListings.get(id);
       return record && record.expiresAt > now && linkMatches(link, record) ? record : undefined;
@@ -680,7 +705,7 @@ export function startOrchestrator(): () => void {
     if (!held()) {
       showError(
         asked.complete
-          ? `This ${kind === MISSION_KIND ? 'mission' : 'listing'} is no longer available.`
+          ? `This ${what} is no longer available.`
           : NO_RELAY,
       );
     }

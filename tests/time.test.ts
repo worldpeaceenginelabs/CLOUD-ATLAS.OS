@@ -8,7 +8,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createTimeSync, validateOffsets, parseDateHeader, TIME_SYNC_CACHE_MS, type TimeSource } from '../src/orchestrator/TimeSync';
 import {
-  validateEvent, liveExpiration, missionExpiration, missingFields, missingMissionFields, listingModelOf, offerSearchValues,
+  validateEvent, liveExpiration, missionExpiration, missingFields, missingMissionFields, listingModelOf, offerSearchValues, fieldProblem, LINK_IN_TEXT,
   slotIds, freeSlot, LABEL, LISTING_KIND, MISSION_KIND, MISSION_GEOHASH_PRECISION, LIVE_KIND, BEACON_KIND, BEACON_TTL_SECS,
 } from '../src/orchestrator/SharedValidationRules';
 import { detailsFor } from '../src/hexmenu/domains';
@@ -302,7 +302,7 @@ const categoryOf = (domain: string, model: string) => detailsFor(modelOf(domain,
 function listing(sk: Uint8Array, over: { dTag?: string; content?: Record<string, unknown>; createdAt?: number; expiresAt?: number } = {}) {
   const createdAt = over.createdAt ?? T0;
   const content: Record<string, unknown> = {
-    title: 'Dinner', description: 'Soup', contact: '@me', categoryId: categoryOf('food', 'meal_sharing'), anypay: ['share', 'swap'],
+    title: 'Dinner', description: 'Soup', contact: 'https://t.me/me', categoryId: categoryOf('food', 'meal_sharing'), anypay: ['share', 'swap'],
     date: '2027-01-11T18:00:00+07:00', timeZone: 'Asia/Ho_Chi_Minh', interactionMode: 'in_person', location: PLACE, uid: UID_A, ...over.content,
   };
   const g5 = encode(PLACE.point.latitude, PLACE.point.longitude, 5);
@@ -345,7 +345,7 @@ test('every field of the form is required: a listing that lacks one is a violati
     const verdict = judged(listing(sk, { content: { [field]: field === 'anypay' ? [] : '' }, expiresAt: T0 + 3 * 86400 }));
     assert.equal(verdict.ok, false, field);
     assert.equal((verdict as any).blacklist, true, field);
-    assert.match((verdict as any).reason, /required field/, field);
+    assert.match((verdict as any).reason, /field missing or not accepted/, field);
   }
 });
 
@@ -359,7 +359,7 @@ test('Meal Sharing runs out at its date, three days ahead at most', () => {
 
 test('a search can leave the date open, an offer cannot', () => {
   const model = modelOf('food', 'meal_sharing');
-  const values = { categoryId: categoryOf('food', 'meal_sharing'), title: 't', description: 'd', contact: 'c' };
+  const values = { categoryId: categoryOf('food', 'meal_sharing'), title: 't', description: 'd', contact: 'https://t.me/me' };
   assert.ok(!missingFields(model, 'search', values, PLACE, ['share']).includes('date'));
   assert.ok(missingFields(model, 'offer', values, PLACE, ['share']).includes('date'));
 });
@@ -405,4 +405,20 @@ test('guard: the device clock is read only in TimeSync.ts', () => {
   };
   walk(join(import.meta.dirname, "..", "src"));
   assert.deepEqual(offenders, []);
+});
+
+test('a typed title, description or link is accepted only within its rule', () => {
+  assert.equal(fieldProblem('title', 'Dinner 👨‍👩‍👧 at 7'), null);
+  assert.equal(fieldProblem('description', 'Soup\nand bread\tfor all'), null);
+  assert.equal(fieldProblem('link', ' https://t.me/me '), null);
+  assert.equal(fieldProblem('title', 'x'.repeat(101)), 'Too long (max. 100 characters)');
+  assert.equal(fieldProblem('title', 'two\nlines'), 'Contains invisible characters');
+  assert.equal(fieldProblem('description', 'abc \u202e cba'), 'Contains invisible characters');
+  for (const link of ['@me', 'http://example.org', 'javascript:alert(1)', 'https://', 'https://a b']) {
+    assert.equal(fieldProblem('link', link), 'Enter a full link starting with https://', link);
+  }
+  assert.deepEqual(missingMissionFields({ title: 't', description: 'd', lanes: { brainstorming: 'https://example.org', petition: 'soon' }, location: {} }), ['lane']);
+  const links = (text: string) => text.split(LINK_IN_TEXT).filter((_, i) => i % 2);
+  assert.deepEqual(links('Join https://t.me/x, or https://wa.me/1. Not https:// alone.'), ['https://t.me/x', 'https://wa.me/1']);
+  assert.deepEqual(links('(see https://en.wikipedia.org/wiki/Mercury_(planet))'), ['https://en.wikipedia.org/wiki/Mercury_(planet)']);
 });

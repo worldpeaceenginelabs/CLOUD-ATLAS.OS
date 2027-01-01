@@ -1,13 +1,35 @@
 <script lang="ts">
   // CornerButtons.svelte
   // -----------------------------------------------------------------------
-  // The three round glass buttons in the corners: MissionTV (top right),
-  // About (bottom left) and My location (bottom right). Dumb: a tap goes to
-  // the Store (openMissionTV, openAbout) or to the map (location.locateMe).
-  // OverlayLayer.svelte shows it.
+  // The round glass buttons in the corners: MissionTV (top right), About
+  // (bottom left), My location (bottom right) and, in the apps, Paste a link
+  // above it: the apps have no address bar. Dumb: a tap goes to the Store
+  // (openMissionTV, openAbout, receivePastedLink) or to the map
+  // (location.locateMe). OverlayLayer.svelte shows it.
   // -----------------------------------------------------------------------
-  import { appStore, openMissionTV, openAbout } from './orchestrator/appStore';
+  import { slide } from 'svelte/transition';
+  import { appStore, openMissionTV, openAbout, receivePastedLink } from './orchestrator/appStore';
   import { location } from './cesium/api';
+  import { shell } from './shared/shell';
+
+  const inApp = !!shell();
+
+  /** The field that slides out of the Paste button, and what is in it. */
+  let pasting = false;
+  let pasted = '';
+
+  function togglePaste() {
+    pasting = !pasting;
+    pasted = '';
+  }
+
+  /** A link that is none leaves the field open with what was typed. */
+  function openLink() {
+    if (pasted.trim() && receivePastedLink(pasted)) togglePaste();
+  }
+
+  /** The cursor is in the field as soon as it comes out. */
+  const takeCursor = (node: HTMLInputElement) => node.focus({ preventScroll: true });
 </script>
 
 <!-- Hidden while a window is open on a phone or in portrait — see the rule in <style>. -->
@@ -37,6 +59,22 @@
       <line x1="20" y1="12" x2="22" y2="12"/>
     </svg>
   </button>
+
+  {#if inApp}
+    <button class="corner-btn paste-btn" on:click={togglePaste} title="Paste a link" aria-label="Paste a link" aria-expanded={pasting}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+      </svg>
+    </button>
+
+    {#if pasting}
+      <form class="paste-field" on:submit|preventDefault={openLink} transition:slide={{ axis: 'x', duration: 180 }}>
+        <input type="text" placeholder="Paste a link" aria-label="Paste a link" bind:value={pasted} use:takeCursor />
+        <button type="submit">Open</button>
+      </form>
+    {/if}
+  {/if}
 {/if}
 
 <style>
@@ -92,5 +130,50 @@
   .locate-btn {
     bottom: 0;
     right: 0;
+  }
+
+  /* Paste a link (above My location) */
+  .paste-btn {
+    bottom: 48px;
+    right: 0;
+  }
+
+  /* Its field, to the left of the button. */
+  .paste-field {
+    position: absolute;
+    z-index: 1000;
+    right: 48px;
+    bottom: 48px;
+    box-sizing: border-box;
+    display: flex;
+    width: min(22em, calc(100% - 48px));
+    height: 40px;
+    overflow: hidden;
+    border: var(--glass-border);
+    border-radius: 10px;
+    background: var(--glass-bg);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+  }
+
+  .paste-field input {
+    flex: 1;
+    min-width: 0;
+    padding: 0 12px;
+    border: none;
+    outline: none;
+    background: none;
+    color: #fff;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .paste-field button {
+    flex-shrink: 0;
+    padding: 0 14px;
+    border: none;
+    background: linear-gradient(90deg, #335bf4, #2ae9c9);
+    color: #06080c;
+    font-weight: 600;
+    cursor: pointer;
   }
 </style>

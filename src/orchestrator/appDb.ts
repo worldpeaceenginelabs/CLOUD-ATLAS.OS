@@ -18,7 +18,7 @@
  *   listings    ListingRecord, key `id` (`${author}:${dTag}`)
  *   missions    MissionRecord, key `id` (`${author}:${dTag}`)
  *   tombstones  TombstoneRecord, key `id` (`${kind}:${author}:${dTag}`)
- *   blacklist   BlacklistRecord, key `pubkey`
+ *   blacklist   BlacklistRecord, key `pubkey`: a blocked pubkey, or one blocked entry
  *   coverage    CoverageRecord, key `segment`
  *   relay-blocks RelayBlockRecord, key `url` (added in version 2)
  *   live-session LiveSessionRecord, key `id` (added in version 3): the one running LIVE session
@@ -92,8 +92,9 @@ export interface TombstoneRecord {
 }
 
 export interface BlacklistRecord {
+  /** What is blocked: a pubkey, or one entry as `entryKey` names it. */
   pubkey: string;
-  /** Unix seconds. When the pubkey was blacklisted. */
+  /** Unix seconds. When it was blacklisted. */
   at: number;
   /** Unix seconds. `at` + BLACKLIST_TTL_SECS. */
   expiresAt: number;
@@ -136,6 +137,11 @@ export interface RelayRecord {
   errorAt: number;
   /** Unix seconds at which a relay event for it is due, or null. */
   sendAt: number | null;
+}
+
+/** The key under which one entry is blocked: its slot and its random number, so an edit of it stays blocked. */
+export function entryKey(author: string, dTag: string, uid: string): string {
+  return `${author}:${dTag}:${uid}`;
 }
 
 /** The key under which a tombstone is stored: one per kind and entity. */

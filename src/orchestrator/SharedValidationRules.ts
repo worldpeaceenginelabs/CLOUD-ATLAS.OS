@@ -14,8 +14,9 @@
  *   4. validateEvent: the rule check of a verified event (APPLY), per kind.
  *   5. The expiration rules, usable to build as well as to check.
  *   6. The fixed slots: the only addresses a listing or mission can have.
- *   7. The required fields of a listing and of a mission, used by the forms
- *      and by the receiver, and the combined search tag of a listing.
+ *   7. What people type (title, description, links) and the required fields of
+ *      a listing and of a mission, used by the forms and by the receiver, and
+ *      the combined search tag of a listing.
  *
  * THE LABEL
  * Every event of this app carries ["t", LABEL] (`label` in package.json), and its other `t` values carry the
@@ -34,7 +35,8 @@
  * Only what our own publisher can never produce: a tag we never set, a
  * missing or inconsistent tag, content that is not what the publish form
  * builds, a required field that is empty, an address outside the fixed
- * slots. What the user types is judged only for being there.
+ * slots. What the user types is judged by the same rule as in the form
+ * (section 8).
  *
  * EXPIRATION: EXACT
  * Every event carries an expiration that is exactly `created_at` plus the
@@ -773,7 +775,7 @@ function validateListing(event: NostrEvent): Verdict<Validated> {
   if (!isUid(content.uid)) return violation('listing has no valid uid');
 
   const missing = missingFields(config, 'offer', content, content.location, content.anypay);
-  if (missing.length > 0) return violation(`listing lacks a required field: ${missing.join(', ')}`);
+  if (missing.length > 0) return violation(`listing field missing or not accepted: ${missing.join(', ')}`);
 
   const onSite = interactionMode !== 'online';
   const online = interactionMode !== 'in_person';
@@ -817,7 +819,7 @@ function validateMission(event: NostrEvent): Verdict<Validated> {
 
   if (!isUid(content.uid)) return violation('mission has no valid uid');
   const missing = missingMissionFields(content);
-  if (missing.length > 0) return violation(`mission lacks a required field: ${missing.join(', ')}`);
+  if (missing.length > 0) return violation(`mission field missing or not accepted: ${missing.join(', ')}`);
 
   if (!isPlainObject(content.lanes)) return violation('mission lanes is not an object');
   if (Object.values(content.lanes).some((v) => typeof v !== 'string')) return violation('a mission lane is not a string');
@@ -1104,15 +1106,51 @@ export function isUid(value: unknown): value is string {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 8. Required fields
+// 8. What people type, and the required fields
 // ═══════════════════════════════════════════════════════════════════════
+
+export type TypedField = 'title' | 'description' | 'link';
+
+const TYPED_MAX: Record<TypedField, number> = { title: 100, description: 2000, link: 500 };
+
+// Control characters and the ones that turn the reading direction around. A title or a link is one line; a
+// description may also hold line breaks and tabs.
+const HIDDEN_IN_LINE = /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/;
+const HIDDEN_IN_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+
+/** A full link: https, a host, no spaces. */
+const FULL_LINK = /^https:\/\/[^\s/?#]+\S*$/i;
+
+/**
+ * The links within a text: in `text.split(LINK_IN_TEXT)` every second part is one. Punctuation behind a link does not
+ * belong to it; a pair of brackets inside it does (as in Wikipedia's addresses).
+ */
+export const LINK_IN_TEXT = /(https:\/\/(?=[^\s/?#])(?:\([^\s()]*\)|[^\s()])*(?:\([^\s()]*\)|[^\s().,;:!?\]}'"]))/i;
+
+/**
+ * Why what was typed is not accepted, in the words the form shows; null if it is fine, or if there is nothing there
+ * (an empty required field is the business of missingFields). Spaces at both ends do not count.
+ */
+export function fieldProblem(field: TypedField, value: unknown): string | null {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return null;
+  if ([...text].length > TYPED_MAX[field]) return `Too long (max. ${TYPED_MAX[field]} characters)`;
+  if ((field === 'description' ? HIDDEN_IN_TEXT : HIDDEN_IN_LINE).test(text)) return 'Contains invisible characters';
+  if (field === 'link' && !FULL_LINK.test(text)) return 'Enter a full link starting with https://';
+  return null;
+}
 
 export type FormField = 'title' | 'description' | 'contact' | 'category' | 'vehicle' | 'plate' | 'date' | 'anypay' | 'location';
 
-export type MissionField = 'title' | 'description' | 'brainstorming' | 'location';
+export type MissionField = 'title' | 'description' | 'brainstorming' | 'lane' | 'location';
 
 function filled(value: unknown): boolean {
   return typeof value === 'string' && value.trim() !== '';
+}
+
+/** A typed field that is there and passes its rule. */
+function accepted(field: TypedField, value: unknown): boolean {
+  return filled(value) && !fieldProblem(field, value);
 }
 
 /** The listing model behind the `domain` and `model` of a listing. */
@@ -1121,7 +1159,7 @@ export function listingModelOf(domain: string, model: string): ModelConfig | und
 }
 
 /**
- * The required fields of this form that are still empty. Everything the form of a model shows is required, with one
+ * The required fields of this form that are still empty or not accepted. Everything the form of a model shows is required, with one
  * exception: a search can leave the date open. The forms of HexMenu and the receiver of a listing both ask here.
  * `values` are the detail fields (the content of a listing), `location` and `anypay` what was chosen for the two
  * other steps.
@@ -1136,9 +1174,9 @@ export function missingFields(
   const schema = detailsFor(model, action);
   const missing: FormField[] = [];
 
-  if (schema.title && !filled(values.title)) missing.push('title');
-  if (schema.description && !filled(values.description)) missing.push('description');
-  if (schema.contact && !filled(values.contact)) missing.push('contact');
+  if (schema.title && !accepted('title', values.title)) missing.push('title');
+  if (schema.description && !accepted('description', values.description)) missing.push('description');
+  if (schema.contact && !accepted('link', values.contact)) missing.push('contact');
 
   if (schema.category) {
     const chosen = schema.category.multi ? values.categoryIds : [values.categoryId];
@@ -1163,7 +1201,7 @@ export function missingFields(
   return missing;
 }
 
-/** The required fields of a mission that are still empty. New mission, edit and receiver ask here. */
+/** The fields of a mission that are still empty or not accepted. New mission, edit and receiver ask here. */
 export function missingMissionFields(mission: {
   title?: unknown;
   description?: unknown;
@@ -1172,9 +1210,12 @@ export function missingMissionFields(mission: {
 }): MissionField[] {
   const missing: MissionField[] = [];
 
-  if (!filled(mission.title)) missing.push('title');
-  if (!filled(mission.description)) missing.push('description');
-  if (!isPlainObject(mission.lanes) || !filled(mission.lanes.brainstorming)) missing.push('brainstorming');
+  const lanes: Record<string, unknown> = isPlainObject(mission.lanes) ? mission.lanes : {};
+
+  if (!accepted('title', mission.title)) missing.push('title');
+  if (!accepted('description', mission.description)) missing.push('description');
+  if (!accepted('link', lanes.brainstorming)) missing.push('brainstorming');
+  if (Object.values(lanes).some((link) => fieldProblem('link', link) !== null)) missing.push('lane');
   if (!isPlainObject(mission.location)) missing.push('location');
 
   return missing;

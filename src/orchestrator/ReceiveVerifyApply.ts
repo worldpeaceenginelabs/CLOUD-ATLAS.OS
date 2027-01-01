@@ -17,7 +17,8 @@
  *   APPLY    judge the event by its kind's rules. A violation blacklists the
  *            confirmed signer and deletes everything of theirs we hold.
  *   PERSIST  one database transaction decides against the stored state and
- *            writes. LIVE events are not persisted.
+ *            writes; an entry the person has blocked is not taken. LIVE
+ *            events are not persisted.
  *
  * RELAYS
  * A relay that delivers something no honest relay delivers is blocked for
@@ -45,6 +46,7 @@ import {
   BLACKLIST_MAX_ENTRIES,
   BLACKLIST_TTL_SECS,
   RELAY_BLOCK_SECS,
+  entryKey,
   getDb,
   IDX_AUTHOR,
   IDX_BLACKLISTED_AT,
@@ -488,6 +490,37 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     return true;
   }
 
+  /**
+   * The person blocks one entry: it is deleted if it is still the one on its slot, and no version of it is taken
+   * again. Both or neither. False without a validated time.
+   */
+  async function blockEntry(kind: 'listing' | 'mission', author: string, dTag: string, uid: string): Promise<boolean> {
+    await init();
+    const now = await deps.getNow();
+    if (now === null) return false;
+
+    const db = await getDb();
+    const record: BlacklistRecord = { pubkey: entryKey(author, dTag, uid), at: now, expiresAt: now + BLACKLIST_TTL_SECS };
+    const storeName = kind === 'listing' ? STORE_LISTINGS : STORE_MISSIONS;
+
+    await db.runTransaction([STORE_BLACKLIST, storeName], 'readwrite', async (tx) => {
+      const entities = tx.objectStore(storeName);
+      const held = await req<EntityRecord | undefined>(entities.get(`${author}:${dTag}`));
+
+      await req(tx.objectStore(STORE_BLACKLIST).put(record));
+      if (held?.uid === uid) await req(entities.delete(held.id));
+    });
+
+    blacklist.set(record.pubkey, record.expiresAt);
+    return true;
+  }
+
+  /** Whether this entry, or everything of its author, is blocked. */
+  async function isBlocked(author: string, dTag: string, uid: string): Promise<boolean> {
+    await init();
+    return isBlacklisted(author) || isBlacklisted(entryKey(author, dTag, uid));
+  }
+
   // ─── relays ──────────────────────────────────────────────────────────
 
   function isRelayBlocked(url: string | undefined): boolean {
@@ -886,6 +919,9 @@ export function createPipeline(overrides: PipelineDeps = {}) {
 
       if (isOutdated(event, state)) return { status: 'stale' };
 
+      // Asked here, inside the transaction: a block made while this event was being verified holds too.
+      if (isBlacklisted(entryKey(event.pubkey, validated.dTag, record.uid))) return rejected('apply', 'blocked by the user');
+
       // This version beat everything held, the tombstone too: the tombstone has no more to do.
       if (tomb) await req(tombs.delete(key));
 
@@ -972,6 +1008,8 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     init,
     latestStamp,
     block,
+    blockEntry,
+    isBlocked,
     blockedRelays,
     releaseExpiredRelays,
     reportRelayFault,
