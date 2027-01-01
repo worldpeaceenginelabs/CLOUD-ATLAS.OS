@@ -27,9 +27,6 @@
   function openLink() {
     if (pasted.trim() && receivePastedLink(pasted)) togglePaste();
   }
-
-  /** The cursor is in the field as soon as it comes out. */
-  const takeCursor = (node: HTMLInputElement) => node.focus({ preventScroll: true });
 </script>
 
 <!-- Hidden while a window is open on a phone or in portrait — see the rule in <style>. -->
@@ -70,7 +67,7 @@
 
     {#if pasting}
       <form class="paste-field" on:submit|preventDefault={openLink} transition:slide={{ axis: 'x', duration: 180 }}>
-        <input type="text" placeholder="Paste a link" aria-label="Paste a link" bind:value={pasted} use:takeCursor />
+        <input type="text" placeholder="Paste a link" aria-label="Paste a link" bind:value={pasted} />
         <button type="submit">Open</button>
       </form>
     {/if}
