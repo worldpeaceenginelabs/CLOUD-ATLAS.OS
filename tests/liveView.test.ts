@@ -472,7 +472,7 @@ test('a link names author, slot and random number; another entry on the slot is 
 
 // ─── Diagnosis: what the window shows and the file holds ───
 
-const device: DiagData = { listings: [], missions: [], blacklist: [], blockNotes: [], relayBlocks: [], relays: [], orders: [], outboxNotes: [] };
+const device: DiagData = { listings: [], missions: [], blacklist: [], blockNotes: [], blockAreas: [], relayBlocks: [], relays: [], orders: [], outboxNotes: [] };
 
 test('log: the same line is counted, 1,000 lines stay, lines from before loading go after the stored ones', () => {
   let lines = addLogLine(addLogLine([], 1_800_000_000, 'a'), 1_800_000_001, 'a');
@@ -487,24 +487,47 @@ test('log: the same line is counted, 1,000 lines stay, lines from before loading
   assert.equal(joined.at(-1)!.seq, lines.at(-1)!.seq + 1);
 });
 
-test('blacklist: counts per reason, own blocks apart, full keys and events', () => {
+test('blacklist: authors, listings and missions apart, from where, counts per reason, full keys and events', () => {
   const event = { id: 'e', pubkey: 'b'.repeat(64), created_at: 1, kind: 30078, tags: [], content: 'x'.repeat(70_000), sig: 's' };
+  const listing = `${'c'.repeat(64)}:listing-3:uid`;
+  const mission = `${'c'.repeat(64)}:mission-1:uid`;
   const text = blacklistText({
     ...device,
     blacklist: [
       { pubkey: 'a'.repeat(64), at: 10, expiresAt: 20 },
       { pubkey: 'b'.repeat(64), at: 11, expiresAt: 21 },
+      { pubkey: listing, at: 12, expiresAt: 22 },
+      { pubkey: mission, at: 13, expiresAt: 23 },
     ],
     blockNotes: [
       { pubkey: 'a'.repeat(64), at: 10, reason: 'blocked by the user' },
       { pubkey: 'b'.repeat(64), at: 11, reason: 'bad rule', event, decrypted: 'secret text' },
     ],
+    blockAreas: [{ pubkey: 'a'.repeat(64), area: 'Live' }],
   });
-  assert.match(text, /Blocked by the app: 1\n  1 x bad rule\nBlocked by you: 1/);
-  assert.ok(text.includes('a'.repeat(64)));
+  assert.ok(
+    text.startsWith(
+      [
+        'Blocked authors: 2',
+        '  from Listings: 1',
+        '  from Live: 1',
+        '  by the app: 1',
+        '    1 x bad rule',
+        '  by you: 1',
+        'Blocked listings: 1',
+        'Blocked missions: 1',
+        '',
+        'Newest 2 blocked authors:',
+        '',
+        `${'b'.repeat(64)}\nfrom: Listings\nreason: bad rule`,
+      ].join('\n'),
+    ),
+  );
+  assert.ok(text.includes(`${'a'.repeat(64)}\nfrom: Live\nreason: blocked by the user`));
+  assert.ok(text.includes(`Newest 1 blocked listings:\n\n${listing}\nreason: blocked by the user`));
+  assert.ok(text.includes(`Newest 1 blocked missions:\n\n${mission}\nreason: blocked by the user`));
   assert.ok(text.includes(JSON.stringify(event)));
   assert.ok(text.includes('decrypted: secret text'));
-  assert.ok(text.indexOf('b'.repeat(64)) < text.indexOf('a'.repeat(64)), 'newest first');
 });
 
 test('device, outbox and relays as text', () => {

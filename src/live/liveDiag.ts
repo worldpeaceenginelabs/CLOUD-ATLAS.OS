@@ -57,6 +57,14 @@ export const LOG_MAX_LINES = 1000;
 export const BLOCK_NOTES_MAX = 1000;
 /** The reason the pipeline gives for a block the person made. */
 const BLOCKED_BY_USER = 'blocked by the user';
+/** The part of the app an event of this kind belongs to. */
+const AREA_OF_KIND: Record<number, BlockArea> = {
+  [LIVE_KIND]: 'Live',
+  [POSITION_KIND]: 'Live',
+  [LISTING_KIND]: 'Listings',
+  [MISSION_KIND]: 'Missions',
+  [RELAY_KIND]: 'Relay events',
+};
 /** The query limits of the app for one page and one answer. */
 const QUERY_TIMEOUT_MS = 15_000;
 const PAGE_LIMIT = 100;
@@ -86,6 +94,15 @@ export interface BlockNote {
   decrypted?: string;
 }
 
+/** The part of the app a blocked author comes from. */
+export type BlockArea = 'Live' | 'Listings' | 'Missions' | 'Relay events';
+
+/** Where the person blocked an author: a ride, or a listing or mission window. */
+export interface AreaNote {
+  pubkey: string;
+  area: BlockArea;
+}
+
 /** Since when a ride message or block of the outbox has been there. */
 export interface OutboxNote {
   id: string;
@@ -94,10 +111,11 @@ export interface OutboxNote {
 
 const DIAG_DB: IdbSchema = {
   name: 'cloud-atlas-diagnosis',
-  version: 1,
+  version: 2,
   stores: [
     { name: 'log', keyPath: 'seq' },
     { name: 'blocks', keyPath: 'pubkey' },
+    { name: 'areas', keyPath: 'pubkey' },
     { name: 'outbox', keyPath: 'id' },
   ],
 };
@@ -362,7 +380,10 @@ export function diagWatch(): void {
   diagLine('App started');
 }
 
-/** What the person is told (errors, toasts, the course of a ride) goes into the log as it appears. */
+/**
+ * What the person is told (errors, toasts, the course of a ride) goes into the log as it appears. And where he
+ * blocks an author from is noted: a window's request names its kind, a ride names the partner it blocked.
+ */
 export function diagFollow(app: Readable<AppState>): () => void {
   const last: Record<string, string> = {};
 
@@ -372,7 +393,19 @@ export function diagFollow(app: Readable<AppState>): () => void {
     if (value) diagLine(`${name}: ${value}`);
   };
 
+  let blockedPartner: string | undefined;
+
   return app.subscribe((s) => {
+    for (const request of s.requests) {
+      if (request.type === 'block' && request.everything) {
+        keepArea(request.target.author, request.target.kind === 'listing' ? 'Listings' : 'Missions');
+      }
+    }
+
+    const partner = s.live?.partnerBlocked ? s.live.peerPubkey : undefined;
+    if (partner && partner !== blockedPartner) keepArea(partner, 'Live');
+    blockedPartner = partner;
+
     note('Error shown', s.lastError);
     note('Toast shown', s.toast);
     note('Ride did not start', s.liveStart && !s.liveStart.busy ? s.liveStart.text : null);
@@ -420,8 +453,21 @@ function keepBlockNote(note: BlockNote): void {
       let kept = 0;
 
       for (const held of notes) {
-        if (!blocked.has(held.pubkey) || ++kept > BLOCK_NOTES_MAX) await db.delete('blocks', held.pubkey);
+        if (blocked.has(held.pubkey) && ++kept <= BLOCK_NOTES_MAX) continue;
+        await db.delete('blocks', held.pubkey);
+        await db.delete('areas', held.pubkey);
       }
+    })
+    .catch(() => {});
+}
+
+/** Written as soon as the person taps: the block itself can follow later. */
+function keepArea(pubkey: string, area: BlockArea): void {
+  if (typeof indexedDB === 'undefined') return;
+
+  noteWrites = noteWrites
+    .then(async () => {
+      await (await diagDb()).set<AreaNote>('areas', { pubkey, area });
     })
     .catch(() => {});
 }
@@ -602,6 +648,7 @@ export interface DiagData {
   missions: MissionRecord[];
   blacklist: BlacklistRecord[];
   blockNotes: BlockNote[];
+  blockAreas: AreaNote[];
   relayBlocks: RelayBlockRecord[];
   relays: RelayRecord[];
   orders: StoredOrder[];
@@ -712,30 +759,53 @@ export function blacklistText(data: DiagData | string): string {
   if (typeof data === 'string') return data;
 
   const notes = new Map(data.blockNotes.map((n) => [n.pubkey, n]));
-  // A key with colons is one blocked entry: only the person makes those.
-  const reasonOf = (b: BlacklistRecord) => (b.pubkey.includes(':') ? BLOCKED_BY_USER : (notes.get(b.pubkey)?.reason ?? '-'));
-  const byApp = data.blacklist.filter((b) => reasonOf(b) !== BLOCKED_BY_USER);
+  const areas = new Map(data.blockAreas.map((a) => [a.pubkey, a.area]));
   // The order in which old entries are dropped, the other way round: by time, then by key.
-  const newest = [...data.blacklist].sort((a, b) => b.at - a.at || (a.pubkey < b.pubkey ? 1 : -1)).slice(0, BLOCK_NOTES_MAX);
+  const sorted = [...data.blacklist].sort((a, b) => b.at - a.at || (a.pubkey < b.pubkey ? 1 : -1));
+  // A key with colons is one blocked entry, named by its slot: only the person makes those.
+  const authors = sorted.filter((b) => !b.pubkey.includes(':'));
+  const listings = sorted.filter((b) => b.pubkey.includes(':listing-'));
+  const missions = sorted.filter((b) => b.pubkey.includes(':mission-'));
+
+  const reasonOf = (b: BlacklistRecord) => (b.pubkey.includes(':') ? BLOCKED_BY_USER : (notes.get(b.pubkey)?.reason ?? '-'));
+  const byApp = authors.filter((b) => reasonOf(b) !== BLOCKED_BY_USER);
+  // For a block by the app the event that broke a rule says where it is from, for one by the person his tap.
+  const areaOf = (b: BlacklistRecord): string => {
+    const area =
+      reasonOf(b) === BLOCKED_BY_USER
+        ? areas.get(b.pubkey)
+        : AREA_OF_KIND[Number((notes.get(b.pubkey)?.event as SeenEvent | undefined)?.kind)];
+    return area ?? '-';
+  };
 
   const entry = (b: BlacklistRecord): string => {
     const note = notes.get(b.pubkey);
-    const lines = ['', b.pubkey, `reason: ${reasonOf(b)}`, `blocked: ${stamp(b.at)}, until ${stamp(b.expiresAt)}`];
+    const lines = ['', b.pubkey];
 
+    if (!b.pubkey.includes(':')) lines.push(`from: ${areaOf(b)}`);
+    lines.push(`reason: ${reasonOf(b)}`, `blocked: ${stamp(b.at)}, until ${stamp(b.expiresAt)}`);
     if (note?.event !== undefined) lines.push(`event: ${JSON.stringify(note.event)}`);
     if (note?.decrypted !== undefined) lines.push(`decrypted: ${note.decrypted}`);
 
     return lines.join('\n');
   };
 
+  const newest = (what: string, records: BlacklistRecord[]): string[] => {
+    const shown = records.slice(0, BLOCK_NOTES_MAX);
+    return ['', `Newest ${shown.length} blocked ${what}:`, ...shown.map(entry)];
+  };
+
   return [
-    `Blocked keys and entries: ${data.blacklist.length}`,
-    `Blocked by the app: ${byApp.length}`,
-    ...tally(byApp.map(reasonOf)).map(([reason, n]) => `  ${n} x ${reason}`),
-    `Blocked by you: ${data.blacklist.length - byApp.length}`,
-    '',
-    `Newest ${newest.length} entries:`,
-    ...newest.map(entry),
+    `Blocked authors: ${authors.length}`,
+    ...tally(authors.map(areaOf)).map(([area, n]) => `  from ${area}: ${n}`),
+    `  by the app: ${byApp.length}`,
+    ...tally(byApp.map(reasonOf)).map(([reason, n]) => `    ${n} x ${reason}`),
+    `  by you: ${authors.length - byApp.length}`,
+    `Blocked listings: ${listings.length}`,
+    `Blocked missions: ${missions.length}`,
+    ...newest('authors', authors),
+    ...newest('listings', listings),
+    ...newest('missions', missions),
   ].join('\n');
 }
 
@@ -828,17 +898,18 @@ async function readData(): Promise<DiagData | string> {
     await noteWrites;
     const db = await getDb();
     const own = await diagDb();
-    const [listings, missions, blacklist, blockNotes, relayBlocks, relays, orders, outboxNotes] = await Promise.all([
+    const [listings, missions, blacklist, blockNotes, blockAreas, relayBlocks, relays, orders, outboxNotes] = await Promise.all([
       db.getAll<ListingRecord>(STORE_LISTINGS),
       db.getAll<MissionRecord>(STORE_MISSIONS),
       db.getAll<BlacklistRecord>(STORE_BLACKLIST),
       own.getAll<BlockNote>('blocks'),
+      own.getAll<AreaNote>('areas'),
       db.getAll<RelayBlockRecord>(STORE_RELAY_BLOCKS),
       db.getAll<RelayRecord>(STORE_RELAYS),
       loadLiveOrders(),
       own.getAll<OutboxNote>('outbox'),
     ]);
-    return { listings, missions, blacklist, blockNotes, relayBlocks, relays, orders, outboxNotes };
+    return { listings, missions, blacklist, blockNotes, blockAreas, relayBlocks, relays, orders, outboxNotes };
   } catch (err) {
     return `The device data could not be read: ${describe(err)}`;
   }

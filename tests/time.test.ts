@@ -200,10 +200,10 @@ test('diagnosis: it keeps the reason of a block and the event itself; the app ke
 
   const { data } = await diagRefresh();
   const text = blacklistText(data);
-  assert.ok(text.includes(`${pubkey}\nreason: ${(result as any).reason}`));
+  assert.ok(text.includes(`${pubkey}\nfrom: Missions\nreason: ${(result as any).reason}`));
   assert.ok(text.includes(`event: ${JSON.stringify(JSON.parse(JSON.stringify(event)))}`));
-  assert.ok(text.includes(`${other}\nreason: blocked by the user`));
-  assert.match(text, /Blocked by you: 1/);
+  assert.ok(text.includes(`${other}\nfrom: -\nreason: blocked by the user`));
+  assert.match(text, /  by you: 1/);
 
   const record = (await (await getDb()).get<object>(STORE_BLACKLIST, pubkey))!;
   assert.deepEqual(Object.keys(record).sort(), ['at', 'expiresAt', 'pubkey']);
