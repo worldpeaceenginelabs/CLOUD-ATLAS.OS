@@ -35,12 +35,12 @@
       <p class="info">{strings.firstStart.info}</p>
 
       {#if importError}
-        <p class="error">{importError === 'invalid' ? strings.profile.importInvalid : strings.profile.importFailed}</p>
+        <p class="glass-error">{importError === 'invalid' ? strings.profile.importInvalid : strings.profile.importFailed}</p>
       {/if}
 
       {#if importing}
         <input
-          class="input mono"
+          class="glass-input glass-mono"
           type="password"
           autocomplete="off"
           spellcheck="false"
@@ -48,14 +48,14 @@
           aria-label={strings.firstStart.haveKey}
           bind:value={input}
         />
-        <div class="row">
-          <button class="button" on:click={() => { importing = false; setFirstStartError(null); }}>{strings.firstStart.back}</button>
-          <button class="button primary" disabled={!input.trim()} on:click={restore}>{strings.profile.importButton}</button>
+        <div class="glass-row">
+          <button class="glass-button" on:click={() => { importing = false; setFirstStartError(null); }}>{strings.firstStart.back}</button>
+          <button class="glass-button primary" disabled={!input.trim()} on:click={restore}>{strings.profile.importButton}</button>
         </div>
       {:else}
-        <div class="row column">
-          <button class="button primary" on:click={() => void startFresh()}>{strings.firstStart.fresh}</button>
-          <button class="button" on:click={() => { importing = true; setFirstStartError(null); }}>{strings.firstStart.haveKey}</button>
+        <div class="glass-row column">
+          <button class="glass-button primary" on:click={() => void startFresh()}>{strings.firstStart.fresh}</button>
+          <button class="glass-button" on:click={() => { importing = true; setFirstStartError(null); }}>{strings.firstStart.haveKey}</button>
         </div>
       {/if}
     {:else}
@@ -65,8 +65,8 @@
         <input type="checkbox" bind:checked={saved} />
         {strings.firstStart.saved}
       </label>
-      <div class="row">
-        <button class="button primary" disabled={!saved} on:click={() => setFirstStart(null)}>{strings.firstStart.continue}</button>
+      <div class="glass-row">
+        <button class="glass-button primary" disabled={!saved} on:click={() => setFirstStart(null)}>{strings.firstStart.continue}</button>
       </div>
     {/if}
   </div>
@@ -108,68 +108,8 @@
     color: rgba(255, 255, 255, 0.8);
   }
 
-  .mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-
-  .input {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 10px 14px;
-    background: rgba(255, 255, 255, 0.1);
-    border: 1px solid transparent;
-    border-radius: 16px;
-    color: #fff;
-  }
-
-  .input:focus {
-    outline: none;
-    border-color: #2ae9c9;
-  }
-
-  .row {
-    display: flex;
-    gap: 8px;
-    margin-top: 8px;
-  }
-
-  .row.column {
+  .column {
     flex-direction: column;
-  }
-
-  .button {
-    flex: 1;
-    min-height: 44px;
-    padding: 0 1rem;
-    border-radius: 16px;
-    border: none;
-    background: rgba(255, 255, 255, 0.1);
-    color: #fff;
-    font: inherit;
-    font-size: 15px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .button:hover,
-  .button:focus-visible {
-    background: rgba(255, 255, 255, 0.18);
-  }
-
-  .button:disabled {
-    opacity: 0.4;
-    pointer-events: none;
-  }
-
-  .button.primary {
-    background: linear-gradient(90deg, #335bf4, #2ae9c9);
-    color: #06080c;
-  }
-
-  .error {
-    margin: 0.5rem 0 0;
-    font-size: 0.8em;
-    color: #ff7b72;
   }
 
   .saved {

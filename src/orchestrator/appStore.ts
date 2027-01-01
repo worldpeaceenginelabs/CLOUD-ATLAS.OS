@@ -1,21 +1,20 @@
 /**
  * appStore.ts — The app's one Store instance (store.ts's generic
  * `createStore`), the shape it holds, and the named functions that write
- * the parts of it that belong to the screen.
+ * it. Every write goes through one of them, except what this device
+ * remembers (`device`): deviceStore.ts writes that.
  *
  * Two kinds of state live here:
  *   - The RAM projection described throughout orchestrator-prompt.md
- *     (records, the LIVE session, workflow status). The Orchestrator is the
- *     only writer of it; everything else only reads.
+ *     (records, the LIVE session, workflow status). The Orchestrator and the
+ *     modules it runs write it; everything else only reads.
  *   - What the screen shows: hints, windows, tours, the selected record and
- *     the requests that windows and menu send to the Orchestrator. Every
- *     write to this part goes through one of the named functions at the
- *     bottom of this file, so "who opens this window?" is answered by
- *     searching for its function name.
+ *     the requests that windows and menu send to the Orchestrator.
+ * The named functions are at the bottom of this file, so "who opens this
+ * window?" is answered by searching for its function name.
  *
- * Kept in its own file, rather than instantiated inside Orchestrator.svelte's
- * component script, so any consumer can import the same singleton without
- * needing a reference to the Orchestrator component instance — store.ts
+ * Kept in its own file, rather than inside the Orchestrator, so any consumer
+ * can import the same singleton without reaching into it — store.ts
  * itself stays framework/app-agnostic; this file is the one place that decides
  * what `T` is for this app (exactly what store.ts's own docstring asks
  * the "higher-level orchestration code" to do).
@@ -207,10 +206,11 @@ export interface OpenRequest {
   nonce: number;
 }
 
-/** What the HexMenu hands over on submit (domain, model, anypay and details as Nostr tags plus the JSON content). */
+/** What the HexMenu hands over on submit: the chosen model and what was filled in (anypay, location, the details). */
 export interface HexMenuPayload {
-  tags: string[][];
-  content: string;
+  domain: string;
+  model: string;
+  content: Record<string, any>;
 }
 
 /** A newly created or edited Mission, as the form hands it over. */
@@ -590,6 +590,15 @@ export function takeRequests(): OrchestratorRequest[] {
 
 // ─── Orchestrator status (the Orchestrator writes, the status pill and the LIVE card read) ───
 
+export function setOwnPubkey(ownPubkey: string) {
+  appStore.update((s) => ({ ...s, ownPubkey }));
+}
+
+/** What became of a key import; null: a new attempt begins. An imported key is used after a reload. */
+export function setKeyImport(outcome: 'ok' | 'invalid' | 'failed' | null) {
+  appStore.update((s) => (outcome === 'ok' ? { ...s, reloadRequired: true } : { ...s, keyImportError: outcome }));
+}
+
 export function setConnectedRelays(count: number) {
   appStore.update((s) => (s.connectedRelays === count ? s : { ...s, connectedRelays: count }));
 }
@@ -598,8 +607,19 @@ export function setRelaysLost(lost: boolean) {
   appStore.update((s) => (s.relaysLost === lost ? s : { ...s, relaysLost: lost }));
 }
 
-export function setPublishing(publishing: boolean) {
-  appStore.update((s) => (s.publishing === publishing ? s : { ...s, publishing }));
+/** A workflow begins; `publishing` ones cannot be aborted. */
+export function startWorkflow(publishing: boolean) {
+  appStore.update((s) => ({ ...s, inFlight: true, publishing, lastError: null }));
+}
+
+/** The workflow is over; `error`: why it failed. */
+export function stopWorkflow(error: string | null) {
+  appStore.update((s) => ({ ...s, inFlight: false, publishing: false, busyText: null, lastError: error }));
+}
+
+/** HexMenu locked itself with the tap on submit (requestSubmit); this lets go once the submit is dealt with. */
+export function releaseSubmit() {
+  appStore.update((s) => (s.submitting ? { ...s, submitting: false } : s));
 }
 
 export function setAsking(asking: AppState['asking']) {
@@ -673,6 +693,43 @@ export function dropRecord(id: string) {
 /** The drawn listings as a whole: the own ones and the results of the map search. */
 export function setListings(listings: Record<string, ListingRecord>) {
   appStore.update((s) => ({ ...s, listings }));
+}
+
+/** The search result list as it is now; null: no list. */
+export function setListingView(listingView: ListingViewState | null) {
+  appStore.update((s) => (listingView === null && s.listingView === null ? s : { ...s, listingView }));
+}
+
+/** The list closes, and what it showed with a marker of its own goes with it. */
+export function closeListingView() {
+  appStore.update((s) => ({ ...s, listingView: null, openRequest: s.openRequest?.temporary ? null : s.openRequest }));
+}
+
+// ─── The LIVE ride (liveRuntime.ts writes, the LiveView and the map read) ───
+
+export function setLive(live: LiveRecord | null) {
+  appStore.update((s) => ({ ...s, live }));
+}
+
+/** A new ride on its way, or why it did not start; null once it runs or is not wanted any more. */
+export function setLiveStart(liveStart: LiveStart | null) {
+  appStore.update((s) =>
+    liveStart ? { ...s, liveStart, lastError: null } : s.liveStart ? { ...s, liveStart } : s,
+  );
+}
+
+export function setLiveNow(liveNow: number) {
+  appStore.update((s) => (s.liveNow === liveNow ? s : { ...s, liveNow }));
+}
+
+/** The start has looked for a stored ride. */
+export function setLiveRestored() {
+  appStore.update((s) => (s.liveRestored ? s : { ...s, liveRestored: true }));
+}
+
+/** "Search Again" of a rider: the menu opens the route dialog once more (see finishRepick). */
+export function askRepick() {
+  appStore.update((s) => ({ ...s, repick: true }));
 }
 
 // ─── Relays ──────────────────────────────────────────────────────

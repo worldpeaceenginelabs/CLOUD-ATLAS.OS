@@ -1,7 +1,7 @@
-<script>
+<script lang="ts">
   import { createEventDispatcher, onDestroy } from 'svelte';
   import ModalHeader from '../shared/ModalHeader.svelte';
-  import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS, VEHICLE_DETAIL_MAX } from './domains';
+  import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS, VEHICLE_DETAIL_MAX, type CategoryOption, type DetailsConfig } from './domains';
   import { supportedTimeZones, deviceTimeZone, zonedFromLocalDateTime } from '../orchestrator/SharedValidationRules';
   import { openTime, closeTime } from '../orchestrator/appStore';
 
@@ -23,34 +23,34 @@
     ? supportedTimeZones()
     : [deviceZone, ...supportedTimeZones()];
 
-  // schema: one entry from formSchema.ts, or null/undefined if the
+  // schema: the current model's Details schema (domains.ts, detailsFor), or null if the
   // current model/ride-type has no schema — Details renders a small
   // fallback instead of guessing at fields.
-  export let schema = null;
+  export let schema: DetailsConfig | null = null;
 
   // values: the field state, lifted and owned by the parent (HexMenu),
   // same pattern as Anypay's `selected` — Details never holds its own
   // copy, it only dispatches what changed and lets the parent decide
   // what to do with it.
-  export let values = {};
+  export let values: Record<string, any> = {};
 
   // 'offer' | 'search' — the in-person/online/both selector asks a different
   // question in each: what the offer IS, or how the searcher wants to take part.
-  export let action = null;
+  export let action: string | null = null;
 
   const dispatch = createEventDispatcher();
 
   $: interactionOptions =
     action === 'search' ? SEARCH_INTERACTION_OPTIONS : OFFER_INTERACTION_OPTIONS;
 
-  function set(key, value) {
+  function set(key: string, value: unknown) {
     dispatch('update', { key, value });
   }
 
   // The text of an unavailable option the person just tapped.
   let unavailableText = '';
 
-  function pickCategory(opt) {
+  function pickCategory(opt: CategoryOption) {
     const id = opt.id;
     if (opt.unavailable) {
       unavailableText = opt.unavailable;
@@ -66,16 +66,16 @@
     }
   }
 
-  function onBackdrop(e) {
+  function onBackdrop(e: MouseEvent) {
     if (e.target === e.currentTarget) dispatch('close');
   }
 </script>
 
-<div class="backdrop" on:click={onBackdrop}>
-  <div class="modal glass-window" role="dialog" aria-modal="true" aria-label="Details">
+<div class="backdrop glass-backdrop" on:click={onBackdrop}>
+  <div class="modal glass-window glass-dialog" role="dialog" aria-modal="true" aria-label="Details">
     <ModalHeader title="Details" onClose={() => dispatch('close')} />
 
-    <div class="scroll">
+    <div class="glass-scroll scroll">
       {#if !schema}
         <p class="hint">No fields defined for this model yet.</p>
       {:else}
@@ -224,47 +224,12 @@
 </div>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 999;
-  }
-
   .modal {
-    position: relative;
     width: min(360px, 100%);
-    max-height: 100%;
-
-    /* Column: only .scroll scrolls, the header stays put. */
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
-  /* Only this area scrolls — the ModalHeader (child of .modal) stays put. */
   .scroll {
-    flex: 1 1 auto;
-    min-height: 0; /* required, otherwise a flex child cannot scroll */
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
     padding: 12px 14px 14px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
-  }
-
-  .scroll::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .scroll::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.28);
-    border-radius: 3px;
   }
 
 

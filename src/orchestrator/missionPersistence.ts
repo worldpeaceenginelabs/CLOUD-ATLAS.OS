@@ -15,12 +15,6 @@ export async function saveMission(record: MissionRecord): Promise<void> {
   await db.set(STORE_MISSIONS, record);
 }
 
-/** Removes one mission record, if present. No-op if it was never persisted. */
-export async function deleteMission(id: string): Promise<void> {
-  const db = await getDb();
-  await db.delete(STORE_MISSIONS, id);
-}
-
 /** Returns every currently persisted mission record — used once at startup to hydrate the store from local cache. */
 export async function loadAllMissions(): Promise<MissionRecord[]> {
   const db = await getDb();

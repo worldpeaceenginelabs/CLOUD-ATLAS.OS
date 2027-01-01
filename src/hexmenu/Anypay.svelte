@@ -18,11 +18,11 @@
   }
 </script>
 
-<div class="backdrop" on:click={onBackdrop}>
-  <div class="modal glass-window" role="dialog" aria-modal="true" aria-label="AnyPay">
+<div class="backdrop glass-backdrop" on:click={onBackdrop}>
+  <div class="modal glass-window glass-dialog" role="dialog" aria-modal="true" aria-label="AnyPay">
     <ModalHeader title="Anypay" onClose={() => dispatch('close')} />
 
-    <div class="scroll">
+    <div class="glass-scroll">
       <p class="hint">Select any that apply, then close with ✕.</p>
       <div class="options">
         {#each options as opt}
@@ -43,38 +43,8 @@
 </div>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 999;
-  }
-
   .modal {
-    position: relative;
     width: min(340px, 100%);
-    max-height: 100%;
-
-    /* Column: only .scroll scrolls, the header stays put. */
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  }
-
-  /* Only this area scrolls — the ModalHeader (child of .modal) stays put. */
-  .scroll {
-    flex: 1 1 auto;
-    min-height: 0; /* required, otherwise a flex child cannot scroll */
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
-    padding: 14px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
 
   .hint {

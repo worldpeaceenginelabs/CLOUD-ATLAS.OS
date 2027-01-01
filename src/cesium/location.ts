@@ -12,8 +12,6 @@ import { writable, get, type Readable } from 'svelte/store';
  * (e.g. by flying the camera to the returned coordinates).
  */
 
-export type PermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported';
-
 export function isGeolocationSupported(): boolean {
   return typeof navigator !== 'undefined' && 'geolocation' in navigator;
 }
@@ -32,21 +30,6 @@ export function describeGeolocationError(error: GeolocationPositionError): strin
     return 'Determining your location took too long. Please try again.';
   }
   return error.message || 'Unable to determine your location.';
-}
-
-/** Check current permission state without triggering a browser prompt, where supported. */
-export async function checkPermission(): Promise<PermissionState> {
-  if (typeof navigator === 'undefined' || !('permissions' in navigator)) {
-    return 'unsupported';
-  }
-  try {
-    const status = await navigator.permissions.query({
-      name: 'geolocation' as PermissionName
-    });
-    return status.state as PermissionState;
-  } catch {
-    return 'unsupported';
-  }
 }
 
 /*

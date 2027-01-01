@@ -320,7 +320,7 @@ export function createRelays(host: RelaysHost) {
   function askOne(filter: NostrFilter, options: AskOptions = {}): Promise<Asked<IngestResult[]>> {
     return ask(async (line) => {
       const answer = await line.request(filter, options.timeoutMs);
-      const results = await host.ingest(answer.events.map((raw) => ({ raw, relay: line.url, source: 'query' as const })));
+      const results = await host.ingest(answer.events.map((raw) => ({ raw, relay: line.url })));
       return { answered: answer.complete, value: results };
     }, options);
   }

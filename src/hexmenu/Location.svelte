@@ -49,7 +49,7 @@
 <div class="modal-panel" role="dialog" aria-modal="true" aria-label="Location">
   <ModalHeader title={$view.title} onClose={() => location.press('back')} />
 
-  <div class="scroll">
+  <div class="glass-scroll scroll">
     {#if $view.text}
       <p class={$view.error ? 'error' : 'hint'}>{$view.text}</p>
     {/if}
@@ -142,14 +142,7 @@
 
   /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
   .scroll {
-    flex: 1 1 auto;
-    min-height: 0; /* required, otherwise a flex child cannot scroll */
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
     padding: 12px 16px 16px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
 
   .hint {

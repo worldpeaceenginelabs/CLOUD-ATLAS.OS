@@ -1,7 +1,7 @@
 import { getActiveViewer, waitForGlobeLoaded } from './viewer';
-import { flyTo, setView, zoomIn, zoomOut, getCameraState, flyToRectangle, lockNorthUp } from './camera';
-import type { FlyToTarget, CameraState } from './camera';
-import { isGeolocationSupported, devicePosition } from './location';
+import { flyTo, getCameraState, flyToRectangle, lockNorthUp } from './camera';
+import type { FlyToTarget } from './camera';
+import { devicePosition } from './location';
 import { createLocationPicker } from './pickLocation';
 import type { LocationPicker, PickedLocation } from './pickLocation';
 import { createEntityPicker } from './pickEntity';
@@ -72,18 +72,6 @@ export const camera = {
   flyTo(target: FlyToTarget, options?: { duration?: number }): Promise<void> {
     return flyTo(requireViewer(), target, options);
   },
-  setView(target: FlyToTarget): void {
-    setView(requireViewer(), target);
-  },
-  zoomIn(amount?: number): void {
-    zoomIn(requireViewer(), amount);
-  },
-  zoomOut(amount?: number): void {
-    zoomOut(requireViewer(), amount);
-  },
-  getState(): CameraState {
-    return getCameraState(requireViewer());
-  },
   flyToRectangle(
     rectangle: { west: number; south: number; east: number; north: number },
     options?: { duration?: number }
@@ -97,8 +85,6 @@ export const camera = {
 /* -------------------------------------------------------------------------- */
 
 export const location = {
-  /** Whether the browser supports geolocation at all. Doesn't need a viewer. */
-  isSupported: isGeolocationSupported,
   /** The one shared watch of the device position (see location.ts). */
   position: devicePosition,
   /** The "My location" button: flies to the own position and comes down to a district's height if the camera is higher. */
@@ -193,16 +179,15 @@ export const pick = {
   },
 
   area: {
-    /** Start listening for click-drag-release rectangle selection. onSelect fires once per completed drag; onChange fires continuously while dragging. onZoomRequired fires instead of starting a drag when the camera is too high above the ellipsoid for a pick to be trusted as precise. */
+    /** Start listening for click-drag-release rectangle selection. onSelect fires once per completed drag. onZoomRequired fires instead of starting a drag when the camera is too high above the ellipsoid for a pick to be trusted as precise. */
     enable(
       onSelect: (box: BoundingBox) => void,
-      onChange?: (box: BoundingBox) => void,
       onZoomRequired?: () => void
     ): void {
       activeAreaPicker?.disable();
       activeAreaPicker?.clear();
 
-      activeAreaPicker = createAreaPicker(requireViewer(), onSelect, onChange, onZoomRequired);
+      activeAreaPicker = createAreaPicker(requireViewer(), onSelect, onZoomRequired);
       activeAreaPicker.enable();
     },
 

@@ -1,4 +1,4 @@
-// One app instance for the LIVE tests: the real Orchestrator.svelte in jsdom, talking to the test relay.
+// One app instance for the LIVE tests: the real Orchestrator.ts in jsdom, talking to the test relay.
 // Reads commands (JSON lines) on stdin, writes the LiveRecord / workflow state (JSON lines) on stdout.
 import 'fake-indexeddb/auto';
 import { JSDOM } from 'jsdom';
@@ -124,7 +124,7 @@ if (before) {
   ({ devicePos, timings, timeDown, deviceShiftMs } = before);
 }
 
-const { default: Orchestrator } = await import('../../src/Orchestrator.svelte');
+const { startOrchestrator } = await import('../../src/Orchestrator');
 const { appStore, requestSubmit, requestDelete, requestMission, receivePastedLink } = await import('../../src/orchestrator/appStore');
 const { setLiveTimings } = await import('../../src/live/liveTimings');
 const { devicePosition } = await import('../../src/cesium/location');
@@ -136,7 +136,7 @@ remember('vehicleDetails.motorbike', { plate: 'ABC 123', color: 'red' });
 devicePosition.retain();
 setLiveTimings(timings);
 
-new (Orchestrator as any)({ target: dom.window.document.body, props: {} });
+startOrchestrator();
 // What the person sees and taps, mounted as OverlayLayer.svelte does: the LiveView while there is a ride, and the notices.
 const { default: LiveOverlay } = await import('../../src/live/LiveOverlay.svelte');
 const { default: Notices } = await import('../../src/Notices.svelte');
@@ -169,7 +169,7 @@ rl.on('line', async (line) => {
   const cmd = JSON.parse(line);
   if (cmd.cmd === 'submit') {
     // A device that has not been moved by the test stands where its form says.
-    const location = JSON.parse(cmd.payload.content).location;
+    const location = cmd.payload.content.location;
     devicePos ??= location?.from ?? location?.point ?? null;
     notifyWatchers();
     requestSubmit(cmd.payload, cmd.action);

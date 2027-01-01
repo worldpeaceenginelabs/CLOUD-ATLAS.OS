@@ -47,7 +47,7 @@
 </script>
 
 <form class="mf" on:submit|preventDefault={() => dispatch('submit')}>
-  <div class="mf-body">
+  <div class="glass-scroll mf-body">
     <!-- A disabled fieldset disables every input/button inside it at once. -->
     <fieldset class="mf-lock" disabled={locked}>
           <input
@@ -133,17 +133,10 @@
   }
 
   .mf-body {
-    flex: 1 1 auto;
-    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 10px;
     padding: 14px 14px 0;
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
   }
 
   .mf-body > * {

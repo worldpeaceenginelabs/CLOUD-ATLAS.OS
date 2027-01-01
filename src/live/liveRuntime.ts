@@ -45,7 +45,6 @@ import {
   LIVE_POSITION_TTL_SECS,
   LIVE_END_TTL_SECS,
   LIVE_HEARTBEAT_RETRY_SECS,
-  LIVE_ORDER_RETRY_MS,
   LIVE_TIMER_MIN_MS,
   LIVE_CLOCK_REFRESH_MS,
   LIVE_VIBRATION_MS,
@@ -55,10 +54,9 @@ import {
   LIVE_KIND,
   POSITION_KIND,
   tValues,
-  type LivePositionMessage,
 } from '../orchestrator/SharedValidationRules';
 import { get } from 'svelte/store';
-import { appStore, setDeleting, showError } from '../orchestrator/appStore';
+import { appStore, askRepick, setLive, setLiveNow, setLiveRestored, setLiveStart } from '../orchestrator/appStore';
 import { devicePosition } from '../cesium/location';
 import { readVehicleDetails } from '../orchestrator/deviceStore';
 import { PICKUP_TOO_FAR, pickupAllowed } from './liveRoutePick';
@@ -68,15 +66,8 @@ import {
   type IngestResult,
 } from '../orchestrator/ReceiveVerifyApply';
 import type { RelaysApi } from '../orchestrator/relays';
-import {
-  loadLiveSession as loadStoredLiveSession,
-  loadLiveOrders,
-  saveLive,
-  type StoredDeleteOrder,
-  type StoredLiveOrder,
-  type StoredOrder,
-  type StoredRollbackOrder,
-} from './liveSessionStore';
+import type { OutboxApi } from '../orchestrator/outbox';
+import { loadLiveSession as loadStoredLiveSession, saveLive } from './liveSessionStore';
 import { createLiveWakeLock } from './wakeLock';
 import { androidShell } from '../shared/shell';
 import { diagCounterpart, diagLine, diagSearch } from './liveDiag'; // DIAG
@@ -95,8 +86,8 @@ export interface LiveHost {
   getRelays(): RelaysApi;
   /** Runs relay events through ReceiveVerifyApply. */
   ingestRaw(items: IngestItem[], hooks: IngestHooks, seen?: Set<string>): Promise<unknown>;
-  /** Blocks a pubkey like a violation would; false without a validated time. */
-  block(pubkey: string): Promise<boolean>;
+  /** What still has to happen when the ride is gone: its last message, a block (see outbox.ts). */
+  outbox: OutboxApi;
   timeUnavailable: string;
   noRelay: string;
   /** A ride started or stopped running: other background work yields to it. */
@@ -113,24 +104,10 @@ export type LiveRuntimeApi = ReturnType<typeof createLiveRuntime>;
  */
 const WITHOUT_TIME: ReadonlySet<LiveInput['type']> = new Set(['dismiss', 'cancel', 'userEnd', 'userAccept', 'userReject', 'userPill', 'partnerBlocked', 'acceptTimeout']);
 
-/** Browser only; must run within the tap that starts a ride. The service worker is what may show notifications. */
-function askToNotify() {
-  if (typeof Notification === 'undefined' || !('serviceWorker' in navigator)) return;
-  void navigator.serviceWorker.register('/sw.js');
-  if (Notification.permission === 'default') void Notification.requestPermission();
-}
-
+/** Vibration, and in the Android app a notification with the phone's tone while the app is not seen. */
 function alertPerson() {
   navigator.vibrate?.(LIVE_VIBRATION_MS);
-  const app = androidShell();
-  if (app) {
-    app.alert();
-    return;
-  }
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-  // One notification that is replaced each time and sounds again.
-  const options = { body: 'LIVE update', icon: '/icons/icon_192.png', tag: 'live', renotify: true };
-  void navigator.serviceWorker.ready.then((worker) => worker.showNotification('Cloud Atlas OS', options));
+  androidShell()?.alert();
 }
 
 export function createLiveRuntime(host: LiveHost) {
@@ -198,7 +175,7 @@ export function createLiveRuntime(host: LiveHost) {
   async function refreshLiveNow() {
     if (!liveState) return;
     const liveNow = await getNow();
-    if (liveNow !== null) appStore.update((s) => (s.liveNow === liveNow ? s : { ...s, liveNow }));
+    if (liveNow !== null) setLiveNow(liveNow);
   }
   const liveClock = setInterval(() => void refreshLiveNow(), LIVE_CLOCK_REFRESH_MS);
 
@@ -244,14 +221,13 @@ export function createLiveRuntime(host: LiveHost) {
 
   /** What the LiveView says about the new ride. */
   function say(text: string, busy: boolean) {
-    const liveStart = { role: asked!.role, text, busy };
-    appStore.update((s) => ({ ...s, liveStart, lastError: null }));
+    setLiveStart({ role: asked!.role, text, busy });
   }
 
   /** The new ride is there, or not wanted any more. */
   function dropStart() {
     asked = null;
-    appStore.update((s) => (s.liveStart ? { ...s, liveStart: null } : s));
+    setLiveStart(null);
   }
 
   function startLiveSession(
@@ -309,7 +285,6 @@ export function createLiveRuntime(host: LiveHost) {
     content: Record<string, any>,
     over: LiveState | null,
   ): Promise<boolean> {
-    askToNotify();
     const ride = { role, model, content };
     asked = ride;
     say('Connecting…', true);
@@ -361,11 +336,11 @@ export function createLiveRuntime(host: LiveHost) {
 
     if (over) dispatch(over.dTag, { type: 'dismiss' });
     // Nobody who has been blocked is met in a new ride.
-    await applyBlocks();
+    await host.outbox.applyBlocks();
     if (!wanted() || !startLiveSession(role, model, current.content)) return false;
     dropStart();
     // What waits for an earlier ride's partner goes out meanwhile: the new ride does not wait for it.
-    void flushLiveOrders();
+    void host.outbox.flush();
     return true;
   }
 
@@ -422,33 +397,21 @@ export function createLiveRuntime(host: LiveHost) {
   let markRestored: () => void;
   const restored = new Promise<void>((resolve) => (markRestored = resolve));
 
-  /** Resolved once the stored outbox has been read: nothing is put into it from outside before that. */
-  let markOrdersLoaded: () => void;
-  const ordersLoaded = new Promise<void>((resolve) => (markOrdersLoaded = resolve));
-
-  const isRestored = () => appStore.update((s) => (s.liveRestored ? s : { ...s, liveRestored: true }));
-
   /**
-   * The start of the app, one step after the other: the outbox is loaded, a matched ride is shown at once, then (with a
-   * validated time) the blocks are entered, the stored ride is judged, and what waits is sent.
+   * The start of the app, once the outbox is loaded: a matched ride is shown at once, then (with a validated time) the
+   * blocks are entered and the stored ride is judged.
    */
   async function restore() {
     try {
       await restoreLiveSession();
     } finally {
       judged = true;
-      isRestored();
+      setLiveRestored();
       markRestored();
     }
-    await releaseInterrupted();
-    void flushLiveOrders();
   }
 
   async function restoreLiveSession() {
-    liveOrders = await loadLiveOrders();
-    markOrdersLoaded();
-    showDeleting();
-
     const client = host.getClient();
     if (!client) return;
 
@@ -475,7 +438,7 @@ export function createLiveRuntime(host: LiveHost) {
       liveState = stored;
       reportBusy();
       syncLiveStore();
-      isRestored();
+      setLiveRestored();
     }
 
     // Without a validated time nothing can be judged: the session waits. Ended in the meantime: nothing to take up.
@@ -483,7 +446,7 @@ export function createLiveRuntime(host: LiveHost) {
     const now = await waitForTime(wanted);
     if (now === null) return;
 
-    await applyBlocks();
+    await host.outbox.applyBlocks();
     if (!wanted()) return;
 
     judged = true;
@@ -529,7 +492,7 @@ export function createLiveRuntime(host: LiveHost) {
   /** A session that is over is not stored (except the driver's completed ride); nor is the stored one touched before it has been judged. */
   function persist(): Promise<void> {
     const keep = !!liveState && (liveBusy() || isDriversRide(liveState));
-    return saveLive(liveState ? (keep ? liveState : null) : judged ? null : undefined, liveOrders);
+    return saveLive(liveState ? (keep ? liveState : null) : judged ? null : undefined, host.outbox.list());
   }
 
   /** No validated time at hand (the hour is over, or the device slept): what came in waits for one. */
@@ -589,7 +552,7 @@ export function createLiveRuntime(host: LiveHost) {
     if (!liveState) return;
     const record = toLiveRecord(liveState);
     if (liveState.role === 'provider') record.vehicle = readVehicleDetails(vehiclesOf(liveState.content)[0]);
-    appStore.update((s) => ({ ...s, live: record }));
+    setLive(record);
     void refreshLiveNow();
   }
 
@@ -609,7 +572,7 @@ export function createLiveRuntime(host: LiveHost) {
 
       case 'order':
         // Already in the outbox (apply), stored with the ride.
-        void flushLiveOrders();
+        void host.outbox.flush();
         return;
 
       case 'sendAccept':
@@ -635,7 +598,7 @@ export function createLiveRuntime(host: LiveHost) {
         persist();
         holdRelays();
         syncPositionHold();
-        appStore.update((s) => ({ ...s, live: null }));
+        setLive(null);
         return;
     }
   }
@@ -713,7 +676,7 @@ export function createLiveRuntime(host: LiveHost) {
     }
 
     const dTag = liveState!.dTag;
-    return { key, sub: client.subscribe(id, urls, filter(), (raw, relay) => ingestLive(dTag, [{ raw, relay, source: 'subscription' }])) };
+    return { key, sub: client.subscribe(id, urls, filter(), (raw, relay) => ingestLive(dTag, [{ raw, relay }])) };
   }
 
   /** What the relays hand over for the running session goes through the pipeline and into the machine. */
@@ -818,226 +781,10 @@ export function createLiveRuntime(host: LiveHost) {
     );
   }
 
-  // ─── the outbox: what has to happen although what asked for it is gone ───
-
-  let liveOrders: StoredOrder[] = [];
-  let liveOrdersTimer: ReturnType<typeof setTimeout> | undefined;
-  let liveOrdersRunning = false;
-  /** Something was added while a run was under way: it goes right after. */
-  let liveOrdersAgain = false;
-
-  /** Into the outbox; written to disk by the step it belongs to (persist). */
+  /** An order of this ride, into the outbox; written to disk by the step it belongs to (persist). */
   function queueOrder(dTag: string, order: Extract<LiveAction, { type: 'order' }>['order']) {
-    const client = host.getClient();
-    if (!client) return;
-    const entry: StoredLiveOrder = {
-      ...order,
-      id: `${order.kind}:${order.requestId}:${order.to}`,
-      from: client.pubkey,
-      // Newer than the position it replaces, or the relays would keep the position.
-      notBefore: (livePositionCreatedAt.get(dTag) ?? 0) + 1,
-    };
-    liveOrders = [...liveOrders.filter((o) => o.id !== entry.id), entry];
-  }
-
-  /** The end of a match as a position event: it replaces the sender's last position. */
-  async function sendEndEvent(order: StoredLiveOrder, end: NonNullable<LivePositionMessage['end']>, createdAt: number): Promise<boolean> {
-    const client = host.getClient();
-    if (!client) return false;
-    const event = client.signEncrypted(
-      order.to,
-      JSON.stringify({ pos: null, end }),
-      createdAt,
-      [['d', `pos-${order.requestId}`], ['expiration', String(createdAt + LIVE_END_TTL_SECS)]],
-      POSITION_KIND,
-    );
-    return host.getRelays().send(order.relays, event);
-  }
-
-  // ─── own listings and missions: deletions and rollbacks ───
-
-  /** One order per entry and key: a deletion after an import of another key does not replace the one of the old key. */
-  function entryOrderId(kind: 'delete' | 'rollback', event: NostrEvent): string {
-    return `${kind}:${event.kind}:${event.pubkey}:${event.tags.find((t) => t[0] === 'd')?.[1]}`;
-  }
-
-  const dTagOf = (order: StoredDeleteOrder | StoredRollbackOrder) => order.event.tags.find((t) => t[0] === 'd')?.[1] ?? '';
-
-  /** The deletions not every section has confirmed yet. */
-  const openDeletes = () => ownOrders().filter((o): o is StoredDeleteOrder => o.kind === 'delete' && !o.done);
-
-  /** What "Deleting…" is shown for. */
-  function showDeleting() {
-    setDeleting(openDeletes().map((o) => `${o.from}:${dTagOf(o)}`));
-  }
-
-  /** The `d` tags of this kind that a deletion or a rollback still has business with. */
-  function pendingSlots(kind: number): string[] {
-    return ownOrders()
-      .filter((o): o is StoredDeleteOrder | StoredRollbackOrder => o.kind === 'rollback' || (o.kind === 'delete' && !o.done))
-      .filter((o) => o.event.kind === kind)
-      .map(dTagOf);
-  }
-
-  /** Whether a deletion of this entry is still waiting for its confirmations: until then the entry stays. */
-  function isDeleting(kind: number, author: string, dTag: string): boolean {
-    return openDeletes().some((o) => o.event.kind === kind && o.from === author && dTagOf(o) === dTag);
-  }
-
-  /** Whether this is the marker of a deletion that is still waiting: it takes no effect here yet. */
-  const isPendingMarker = (eventId: string) => openDeletes().some((o) => o.event.id === eventId);
-
-  function putOrder(order: StoredOrder): Promise<void> {
-    liveOrders = [...liveOrders.filter((o) => o.id !== order.id), order];
-    showDeleting();
-    return persist();
-  }
-
-  /** Deliveries under way: one at a time per order. */
-  const delivering = new Set<string>();
-
-  /**
-   * One attempt at a deletion: every section until all have confirmed it, then the entry goes, and after that the
-   * relays that had confirmed the entry. False if no relay took it.
-   */
-  async function deliverDelete(order: StoredDeleteOrder): Promise<boolean> {
-    delivering.add(order.id);
-    let taken = false;
-    const confirmed = (url: string) => {
-      taken = true;
-      order.also = order.also.filter((u) => u !== url);
-    };
-
-    try {
-      if (!order.done && (await host.getRelays().publish(order.event, confirmed)) !== null) {
-        order.done = true;
-        diagLine(`Deletion confirmed by every section: ${dTagOf(order)}`); // DIAG
-        showDeleting();
-        await ingestRaw([{ raw: order.event, source: 'echo' }], {});
-      }
-      if (order.done && order.also.length) await host.getRelays().send(order.also, order.event, confirmed);
-      // A newer order for the same entry has taken over meanwhile: it is not touched.
-      if (liveOrders.includes(order)) await (order.done && !order.also.length ? dropOrder(order) : persist());
-    } finally {
-      delivering.delete(order.id);
-    }
-
-    return taken;
-  }
-
-  /**
-   * A listing or mission of the person's own is deleted. `also`: the relays known to hold it. False: no relay could
-   * be reached, and nothing changes.
-   */
-  async function queueDelete(event: NostrEvent, also: string[]): Promise<boolean> {
-    await ordersLoaded;
-    const client = host.getClient();
-    if (!client) return false;
-
-    const id = entryOrderId('delete', event);
-    const before = liveOrders.find((o): o is StoredDeleteOrder => o.id === id && o.kind === 'delete');
-    const order: StoredDeleteOrder = {
-      kind: 'delete', id, from: client.pubkey, event, done: false, also: [...new Set([...(before?.also ?? []), ...also])],
-    };
-    delivering.add(id);
-    await putOrder(order);
-
-    const taken = await deliverDelete(order);
-    if (!taken && !order.done) await dropOrder(order);
-    else void flushLiveOrders();
-    return taken || order.done;
-  }
-
-  /** Into the outbox before the publish it undoes, and on disk before anything is sent. */
-  async function holdRollback(event: NostrEvent, title: string): Promise<void> {
-    await ordersLoaded;
-    const client = host.getClient();
-    if (!client) return;
-    await putOrder({ kind: 'rollback', id: entryOrderId('rollback', event), from: client.pubkey, event, held: true, title });
-  }
-
-  /** The publish succeeded: there is nothing to undo. */
-  async function dropRollback(event: NostrEvent): Promise<void> {
-    const order = liveOrders.find((o) => o.kind === 'rollback' && o.event.id === event.id);
-    if (order) await dropOrder(order);
-  }
-
-  /** The publish failed: undone, here at once and at the relays. */
-  async function releaseRollback(event: NostrEvent): Promise<void> {
-    const order = liveOrders.find((o): o is StoredRollbackOrder => o.kind === 'rollback' && o.event.id === event.id);
-    if (!order) return;
-    order.held = false;
-    diagLine(`Undoing the publish of “${order.title}”`); // DIAG
-    await persist();
-    await ingestRaw([{ raw: order.event, source: 'echo' }], {});
-    void flushLiveOrders();
-  }
-
-  /** A rollback still held at the start: the app went away during the publish. */
-  async function releaseInterrupted(): Promise<void> {
-    for (const order of ownOrders()) {
-      if (order.kind !== 'rollback' || !order.held) continue;
-      showError(`Publishing of “${order.title}” was interrupted, so it’s being undone. Please publish again.`);
-      await releaseRollback(order.event);
-    }
-  }
-
-  function dropOrder(order: StoredOrder): Promise<void> {
-    liveOrders = liveOrders.filter((o) => o !== order);
-    showDeleting();
-    return persist();
-  }
-
-  /** The orders given with the key that is in use. */
-  const ownOrders = () => liveOrders.filter((o) => o.from === host.getClient()?.pubkey);
-
-  /** The blocks that wait are entered (that needs a validated time, no relays). */
-  async function applyBlocks() {
-    for (const order of ownOrders()) {
-      if (order.kind === 'block' && (await host.block(order.to))) dropOrder(order);
-    }
-  }
-
-  /**
-   * Works through the outbox: blocks first, then the rest; each stays until it is confirmed (a ride's message by a
-   * relay of the match, a deletion or rollback by every section). A ride's message is built and signed now, with the
-   * validated time of now; a marker is signed already and given up once it has run out.
-   */
-  async function flushLiveOrders() {
-    const client = host.getClient();
-    clearTimeout(liveOrdersTimer);
-    if (!client || gone) return;
-    if (liveOrdersRunning) {
-      liveOrdersAgain = true;
-      return;
-    }
-    liveOrdersRunning = true;
-    liveOrdersAgain = false;
-
-    try {
-      await applyBlocks();
-      for (const order of ownOrders()) {
-        if (order.kind === 'block' || delivering.has(order.id) || (order.kind === 'rollback' && order.held)) continue;
-        const now = await getNow();
-        if (now === null) break;
-
-        if (order.kind !== 'delete' && order.kind !== 'rollback') {
-          if (await sendEndEvent(order, order.kind, Math.max(now, order.notBefore))) await dropOrder(order);
-        } else if (Number(order.event.tags.find((t) => t[0] === 'expiration')?.[1]) <= now) {
-          await dropOrder(order);
-        } else if (order.kind === 'delete') {
-          await deliverDelete(order);
-        } else if ((await host.getRelays().publish(order.event)) !== null) {
-          await dropOrder(order);
-        }
-      }
-    } finally {
-      liveOrdersRunning = false;
-      // A held rollback waits for its publish, not for the timer.
-      if (!gone && ownOrders().some((o) => o.kind !== 'rollback' || !o.held)) {
-        liveOrdersTimer = setTimeout(() => void flushLiveOrders(), liveOrdersAgain ? 0 : LIVE_ORDER_RETRY_MS);
-      }
-    }
+    // Newer than the position it replaces, or the relays would keep the position.
+    host.outbox.add(order, (livePositionCreatedAt.get(dTag) ?? 0) + 1);
   }
 
   /** `created_at` of the last position event per match: every one is newer than the one before, or the relays would keep the old one. */
@@ -1087,7 +834,7 @@ export function createLiveRuntime(host: LiveHost) {
   function repickRide(over: LiveState | null) {
     if (over) dispatch(over.dTag, { type: 'dismiss' });
     dropStart();
-    appStore.update((a) => ({ ...a, repick: true }));
+    askRepick();
   }
 
   /**
@@ -1114,7 +861,7 @@ export function createLiveRuntime(host: LiveHost) {
     // Into the outbox first: the step that follows stores both.
     queueOrder(s.dTag, { kind: 'block', to: partner.pubkey, requestId: partner.requestId, relays: [] });
     dispatch(s.dTag, { type: 'partnerBlocked' });
-    void flushLiveOrders();
+    void host.outbox.flush();
   }
 
   /** A button of the overlay was tapped. 'abort', 'finish' and 'block' arrive here only after "Sure". */
@@ -1145,7 +892,6 @@ export function createLiveRuntime(host: LiveHost) {
     gone = true;
     lookAtWaiters();
     stopLiveRuntime();
-    clearTimeout(liveOrdersTimer);
     clearInterval(liveClock);
     liveWakeLock.dispose();
   }
@@ -1155,16 +901,7 @@ export function createLiveRuntime(host: LiveHost) {
     start: (role: 'requester' | 'provider', model: string, content: Record<string, any>) => newRide(role, model, content, null),
     restore,
     tap,
-    queueDelete,
-    holdRollback,
-    dropRollback,
-    releaseRollback,
-    pendingSlots,
-    isDeleting,
-    isPendingMarker,
     isBusy: liveBusy,
-    /** A ride is open: asked for, running, or over and still on screen. */
-    isOpen: () => !!liveState || !!get(appStore).liveStart,
     destroy,
   };
 }

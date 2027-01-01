@@ -20,7 +20,7 @@
   // of the OverlayLayer that read the selection from the Store. It knows only
   // Cesium concepts (entities, picking, coordinates) plus the shape of a
   // Store record — never LIVE/LISTING/Mission business logic, and it never
-  // calls into Orchestrator.svelte or Nostr.
+  // calls into Orchestrator.ts or Nostr.
   //
   // The device's own location rings are drawn here, from the start of the app on;
   // they follow the GPS. A click on the rings is not a record: it opens the

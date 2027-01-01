@@ -4,7 +4,7 @@
   import HexMenu from "./HexMenu.svelte";
   import Cesium from "./Cesium.svelte";
   import OverlayLayer from "./OverlayLayer.svelte";
-  import Orchestrator from "./Orchestrator.svelte";
+  import { startOrchestrator } from "./Orchestrator";
   import FirstStart from "./onboarding/FirstStart.svelte";
     import { claimWindow, handLinkOver, takeHandedLink, parseDeepLinkPath } from "./shared/windowLock";
   import { shell, androidShell, reportStarted } from "./shared/shell";
@@ -25,6 +25,7 @@
   // thing on screen) and the Orchestrator; they talk through the Store.
 
   let showPicture = true;
+  let stopOrchestrator: (() => void) | null = null;
 
   const quote =
     '"You never change things by fighting the existing reality. To change something, build a new model that makes the existing model obsolete." Buckminster Fuller';
@@ -88,6 +89,7 @@
     await new Promise<void>((resolve) => (enter = resolve));
     enter = null;
     showPicture = false;
+    stopOrchestrator = startOrchestrator();
     if (!isSet('onboardingDone')) {
       openTour({ steps: ONBOARDING_STEPS, align: 'center', flag: 'onboardingDone' });
       await until((state) => !state.tour);
@@ -106,6 +108,7 @@
   });
 
   onDestroy(() => {
+    stopOrchestrator?.();
     window.removeEventListener('storage', collectHandedLink);
     document.removeEventListener('visibilitychange', collectHandedLink);
   });
@@ -157,8 +160,6 @@
     </div>
 
     <OverlayLayer />
-
-    <Orchestrator />
 
   </div>
 {/if}

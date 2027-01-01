@@ -718,7 +718,7 @@ export function createLocation(options: LocationOptions) {
       }
 
       if (geometry === 'area') {
-        globe.pick.area.enable(handleAreaSelect, undefined, requireZoom);
+        globe.pick.area.enable(handleAreaSelect, requireZoom);
       } else {
         globe.pick.enable(onPick, requireZoom);
         // A point that is already there is taken like a tap on it: marker and card.

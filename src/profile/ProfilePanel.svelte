@@ -102,9 +102,9 @@
 <div class="modal-panel side profile" role="dialog" aria-label={strings.profile.heading}>
   <ModalHeader title={strings.profile.heading} onClose={closeProfile} />
 
-  <div class="scroll">
+  <div class="glass-scroll">
     <section class="block">
-      <h3 class="subheading first">{strings.profile.listingsHeading} ({listings.length} {strings.profile.limitOf} {LIMITS.listing})</h3>
+      <h3 class="glass-subheading first">{strings.profile.listingsHeading} ({listings.length} {strings.profile.limitOf} {LIMITS.listing})</h3>
       {#if listings.length}
         <div class="items">
           {#each listings as record (record.id)}
@@ -115,13 +115,13 @@
           {/each}
         </div>
       {:else}
-        <p class="warning">{strings.profile.listingsEmpty}</p>
+        <p class="glass-warning">{strings.profile.listingsEmpty}</p>
       {/if}
 
     </section>
 
     <section class="block">
-      <h3 class="subheading first">{strings.profile.missionsHeading} ({missions.length} {strings.profile.limitOf} {LIMITS.mission})</h3>
+      <h3 class="glass-subheading first">{strings.profile.missionsHeading} ({missions.length} {strings.profile.limitOf} {LIMITS.mission})</h3>
       {#if missions.length}
         <div class="items">
           {#each missions as record (record.id)}
@@ -132,7 +132,7 @@
           {/each}
         </div>
       {:else}
-        <p class="warning">{strings.profile.missionsEmpty}</p>
+        <p class="glass-warning">{strings.profile.missionsEmpty}</p>
       {/if}
     </section>
 
@@ -145,9 +145,9 @@
       </button>
 
       {#if relaysOpen}
-      <h3 class="subheading">{strings.profile.relayAddHeading}</h3>
+      <h3 class="glass-subheading">{strings.profile.relayAddHeading}</h3>
       <input
-        class="input mono"
+        class="glass-input glass-mono"
         type="text"
         inputmode="url"
         autocomplete="off"
@@ -157,27 +157,27 @@
         aria-label={strings.profile.relayAddHeading}
         bind:value={relayInput}
       />
-      <div class="row">
-        <button class="button" disabled={!relayInput.trim() || relayAdd?.result === 'testing'} on:click={addRelay}>{strings.profile.relayAdd}</button>
+      <div class="glass-row">
+        <button class="glass-button" disabled={!relayInput.trim() || relayAdd?.result === 'testing'} on:click={addRelay}>{strings.profile.relayAdd}</button>
       </div>
 
       {#if relayAdd}
-        <p class={relayAdd.result === 'added' || relayAdd.result === 'testing' ? 'warning result' : 'error'}>
+        <p class={relayAdd.result === 'added' || relayAdd.result === 'testing' ? 'glass-warning result' : 'glass-error'}>
           {strings.profile.relayResult[relayAdd.result]}
         </p>
       {/if}
 
-      <h3 class="subheading">{strings.profile.relaysUsedHeading} ({relaysUsed.length})</h3>
+      <h3 class="glass-subheading">{strings.profile.relaysUsedHeading} ({relaysUsed.length})</h3>
       <ul class="relays">
         {#each relaysUsed as relay (relay.url)}
-          <li class="mono">{relay.url}</li>
+          <li class="glass-mono">{relay.url}</li>
         {/each}
       </ul>
 
-      <h3 class="subheading">{strings.profile.relaysErrorsHeading} ({relaysWithErrors.length})</h3>
+      <h3 class="glass-subheading">{strings.profile.relaysErrorsHeading} ({relaysWithErrors.length})</h3>
       <ul class="relays">
         {#each relaysWithErrors as relay (relay.url)}
-          <li class="mono">
+          <li class="glass-mono">
             {relay.url}
             <span class="strikes">
               {#if relay.strikes > 0}{relay.strikes} {relay.strikes === 1 ? strings.profile.relayStrike : strings.profile.relayStrikes}{/if}
@@ -199,27 +199,27 @@
       </button>
 
       {#if keysOpen}
-      <h3 class="subheading">{strings.profile.pubkeyHeading}</h3>
-      <p class="warning">{strings.profile.pubkeyInfo}</p>
+      <h3 class="glass-subheading">{strings.profile.pubkeyHeading}</h3>
+      <p class="glass-warning">{strings.profile.pubkeyInfo}</p>
 
       {#if ownPubkey && npub}
         <span class="label small">{strings.profile.pubkeyNpub}</span>
         <input
-          class="input mono"
+          class="glass-input glass-mono"
           type="text"
           readonly
           value={npub}
           aria-label={strings.profile.pubkeyNpub}
           on:click={(e) => e.currentTarget.select()}
         />
-        <div class="row">
-          <button class="button" on:click={copyPubkey}>
+        <div class="glass-row">
+          <button class="glass-button" on:click={copyPubkey}>
             {pubCopied ? strings.profile.keyCopied : strings.profile.keyCopy}
           </button>
         </div>
 
         {#if pubCopyFailed}
-          <p class="error">{strings.profile.pubkeyCopyFailed}</p>
+          <p class="glass-error">{strings.profile.pubkeyCopyFailed}</p>
         {/if}
       {/if}
 
@@ -228,10 +228,10 @@
         <KeyBackup />
       {/key}
 
-      <h3 class="subheading">{strings.profile.importHeading}</h3>
-      <p class="warning">{strings.profile.importWarning}</p>
+      <h3 class="glass-subheading">{strings.profile.importHeading}</h3>
+      <p class="glass-warning">{strings.profile.importWarning}</p>
       <input
-        class="input mono"
+        class="glass-input glass-mono"
         type="password"
         autocomplete="off"
         spellcheck="false"
@@ -239,12 +239,12 @@
         aria-label={strings.profile.importHeading}
         bind:value={importInput}
       />
-      <div class="row">
-        <button class="button" disabled={!importInput.trim()} on:click={importKey}>{strings.profile.importButton}</button>
+      <div class="glass-row">
+        <button class="glass-button" disabled={!importInput.trim()} on:click={importKey}>{strings.profile.importButton}</button>
       </div>
 
       {#if importError}
-        <p class="error">
+        <p class="glass-error">
           {importError === 'invalid' ? strings.profile.importInvalid : strings.profile.importFailed}
         </p>
       {/if}
@@ -252,7 +252,7 @@
       {#if reloadRequired}
         <div class="reload">
           <p>{strings.profile.reloadNotice}</p>
-          <button class="button primary" on:click={() => window.location.reload()}>{strings.profile.reload}</button>
+          <button class="glass-button primary" on:click={() => window.location.reload()}>{strings.profile.reload}</button>
         </div>
       {/if}
       {/if}
@@ -270,18 +270,6 @@
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
-  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
-  .scroll {
-    flex: 1 1 auto;
-    min-height: 0; /* required, otherwise a flex child cannot scroll */
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
-    padding: 14px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
-  }
-
   /* Each section is a rounded block, as in the LIVE cards. */
   .block {
     padding: 12px;
@@ -293,12 +281,7 @@
     margin-top: 10px;
   }
 
-  .subheading {
-    margin: 18px 0 8px;
-    font-size: 15px;
-  }
-
-  .subheading.first {
+  .first {
     margin-top: 0;
   }
 
@@ -326,67 +309,6 @@
     display: block;
     margin-bottom: 0.3rem;
     font-size: 0.78em;
-  }
-
-  .mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-
-  .warning {
-    margin: 0 0 0.6rem;
-    font-size: 0.8em;
-    line-height: 1.45;
-    color: rgba(255, 255, 255, 0.65);
-  }
-
-  .input {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 10px 14px;
-    background: rgba(255, 255, 255, 0.1);
-    border: 1px solid transparent;
-    border-radius: 16px;
-    color: #fff;
-  }
-
-  .input:focus {
-    outline: none;
-    border-color: #2ae9c9;
-  }
-
-  .row {
-    display: flex;
-    gap: 8px;
-    margin-top: 8px;
-  }
-
-  .button {
-    flex: 1;
-    min-height: 44px;
-    padding: 0 1rem;
-    border-radius: 16px;
-    border: none;
-    background: rgba(255, 255, 255, 0.1);
-    color: #fff;
-    font: inherit;
-    font-size: 15px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .button:hover,
-  .button:focus-visible {
-    background: rgba(255, 255, 255, 0.18);
-  }
-
-  .button:disabled {
-    opacity: 0.4;
-    pointer-events: none;
-  }
-
-  .button.primary {
-    background: linear-gradient(90deg, #335bf4, #2ae9c9);
-    color: #06080c;
   }
 
   .items {
@@ -424,12 +346,6 @@
   .item-meta {
     font-size: 0.75rem;
     color: rgba(255, 255, 255, 0.65);
-  }
-
-  .error {
-    margin: 0.5rem 0 0;
-    font-size: 0.8em;
-    color: #ff7b72;
   }
 
   .result {

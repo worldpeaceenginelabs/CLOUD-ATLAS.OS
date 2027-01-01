@@ -49,30 +49,6 @@ import {
   export type { NostrEvent, EventTemplate };
   
   // ═══════════════════════════════════════════════════════════════════════
-  // Constants
-  // ═══════════════════════════════════════════════════════════════════════
-  
-  /**
-   * Default event kind used by signReplaceable() for NIP-33
-   * parameterized-replaceable events. 30078 falls within the
-   * parameterized-replaceable range (30000-39999) and is simply this
-   * client's chosen default — callers may override it per-call via
-   * ReplaceableEventInput.kind; nothing about NIP-33 requires this
-   * specific kind.
-   */
-  export const DEFAULT_REPLACEABLE_KIND = 30078;
-  
-  /**
-   * Default event kind used by sendEncrypted().
-   * NIP-44 defines the encryption scheme (how content is encrypted/decrypted)
-   * and is independent of event kind — it says nothing about which kind an
-   * encrypted event should carry. This constant is only this client's
-   * chosen default kind for transporting NIP-44-encrypted content; callers
-   * may override it per-call via the `kind` parameter.
-   */
-  export const DEFAULT_ENCRYPTED_KIND = 14;
-  
-  // ═══════════════════════════════════════════════════════════════════════
   // Generic protocol types
   // ═══════════════════════════════════════════════════════════════════════
   
@@ -89,7 +65,6 @@ import {
     since?: number;
     until?: number;
     limit?: number;
-    search?: string;
     [tagFilter: `#${string}`]: string[] | number[] | number | string | undefined;
   }
   
@@ -149,8 +124,8 @@ import {
     dTag: string;
     tags?: string[][];
     content: string;
-    /** Overrides the client's default replaceable kind for this call. */
-    kind?: number;
+    /** A parameterized-replaceable kind (30000-39999). */
+    kind: number;
     /** The exact `created_at` (unix seconds) to sign with: the validated time from `getNow()`, raised by the caller above the newest known version if needed. There is no fallback to the device clock. */
     createdAt: number;
   }
@@ -163,11 +138,6 @@ import {
   export function generateKeypair(): { secretKey: Uint8Array; publicKey: string } {
     const secretKey = generateSecretKey();
     return { secretKey, publicKey: getPublicKey(secretKey) };
-  }
-  
-  /** Derive the public key (hex) for a secret key. */
-  export function derivePublicKey(secretKey: Uint8Array): string {
-    return getPublicKey(secretKey);
   }
   
   /**
@@ -216,10 +186,6 @@ import {
   // ═══════════════════════════════════════════════════════════════════════
 
   export interface NostrClientOptions {
-    /** Default kind used by signReplaceable() when not overridden per-call. */
-    replaceableKind?: number;
-    /** Default kind used by signEncrypted() when not overridden per-call. */
-    encryptedKind?: number;
     /**
      * Marks the events of one application: every signed event gets ["t", label], its other `t` values get `-label`
      * appended, and every request asks for the events marked that way.
@@ -266,8 +232,6 @@ import {
   export class NostrClient {
     private readonly sk: Uint8Array;
     private readonly pk: string;
-    private readonly replaceableKind: number;
-    private readonly encryptedKind: number;
     private readonly label: string | undefined;
     private readonly log: (level: 'info' | 'warn', message: string) => void;
 
@@ -296,8 +260,6 @@ import {
     constructor(secretKey: Uint8Array, options: NostrClientOptions = {}) {
       this.sk = secretKey;
       this.pk = getPublicKey(secretKey);
-      this.replaceableKind = options.replaceableKind ?? DEFAULT_REPLACEABLE_KIND;
-      this.encryptedKind = options.encryptedKind ?? DEFAULT_ENCRYPTED_KIND;
       this.label = options.label;
       this.log = options.onLog ?? (() => {});
     }
@@ -795,7 +757,7 @@ import {
     /** Signs a NIP-33 parameterized-replaceable event (identified by its `d` tag), without sending it. */
     signReplaceable(input: ReplaceableEventInput): NostrEvent {
       const template: EventTemplate = {
-        kind: input.kind ?? this.replaceableKind,
+        kind: input.kind,
         created_at: input.createdAt,
         tags: this.labelledTags([['d', input.dTag], ...(input.tags ?? [])]),
         content: input.content,
@@ -807,9 +769,9 @@ import {
      * Signs an event with a NIP-44 encrypted payload for one pubkey. `tags` are additional plaintext tags (e.g.
      * NIP-40 expiration); `p` is always added.
      */
-    signEncrypted(toPubkey: string, plaintext: string, createdAt: number, tags: string[][] = [], kind?: number): NostrEvent {
+    signEncrypted(toPubkey: string, plaintext: string, createdAt: number, tags: string[][], kind: number): NostrEvent {
       const template: EventTemplate = {
-        kind: kind ?? this.encryptedKind,
+        kind,
         created_at: createdAt,
         tags: this.labelledTags([['p', toPubkey], ...tags]),
         content: this.encrypt(toPubkey, plaintext),

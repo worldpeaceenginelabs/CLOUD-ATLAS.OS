@@ -1224,7 +1224,7 @@ export async function runRelayEvents(): Promise<void> {
   try {
     const asked = await network.ask(async (line) => {
       const answer = await line.request(buildFilter({ kinds: [RELAY_KIND] }));
-      const results = await app.ingest(answer.events.map((raw) => ({ raw, relay: line.url, source: 'query' as const })));
+      const results = await app.ingest(answer.events.map((raw) => ({ raw, relay: line.url })));
 
       results.forEach((result, i) => {
         if (result.status !== 'relay') return;

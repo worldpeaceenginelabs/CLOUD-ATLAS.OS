@@ -1,36 +1,8 @@
 <script lang="ts">
-  export let onClose: (() => void) | undefined = undefined;
-  export let onKeydown: ((event: KeyboardEvent) => void) | undefined = undefined;
-  export let size = '22px';
-  export let position: 'absolute' | 'relative' = 'absolute';
-  export let top = '15px';
-  export let right = '15px';
-
-  function handleClick() {
-    if (onClose) {
-      onClose();
-    }
-  }
-
-  function handleKeyDown(event: KeyboardEvent) {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      handleClick();
-    }
-    if (onKeydown) {
-      onKeydown(event);
-    }
-  }
+  export let onClose: () => void;
 </script>
 
-<button
-  class="close"
-  style="--size: {size}; position: {position}; top: {top}; right: {right};"
-  on:click={handleClick}
-  on:keydown={handleKeyDown}
-  tabindex="0"
-  aria-label="Close"
->
+<button class="close" on:click={onClose} aria-label="Close">
   <svg viewBox="0 0 36 36" class="circle">
     <path
       stroke-dasharray="100, 100"
@@ -47,10 +19,12 @@
 
 <style>
   .close {
+    --size: 22px;
     --borderSize: 2px;
     --borderColor: rgba(255, 255, 255, 1);
     --speed: 0.5s;
 
+    position: relative;
     width: var(--size);
     height: var(--size);
     background: #455A64;

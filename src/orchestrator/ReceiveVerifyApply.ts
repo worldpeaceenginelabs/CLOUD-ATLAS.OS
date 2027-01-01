@@ -63,7 +63,6 @@ import type { ListingRecord, MissionLocation, MissionRecord } from './appStore';
 import {
   BEACON_KIND,
   LISTING_KIND,
-  LIVE_KIND,
   MISSION_KIND,
   hasLabel,
   isKnownKind,
@@ -91,20 +90,13 @@ import { IdbError } from '../idb';
 export type { NostrEvent };
 
 // ═══════════════════════════════════════════════════════════════════════
-// Settings
-// ═══════════════════════════════════════════════════════════════════════
-
-// ═══════════════════════════════════════════════════════════════════════
 // Types
 // ═══════════════════════════════════════════════════════════════════════
-
-export type IngestSource = 'subscription' | 'query' | 'deeplink' | 'echo';
 
 export interface IngestItem {
   /** The parsed JSON value of the event, or the JSON text itself. */
   raw: unknown;
   relay?: string;
-  source?: IngestSource;
 }
 
 export interface BlacklistInfo {
@@ -116,10 +108,10 @@ export interface BlacklistInfo {
 }
 
 export type IngestResult =
-  /** A listing or mission was written. `replaced` is true if it replaced an older version. */
-  | { status: 'stored'; entity: ListingRecord | MissionRecord; replaced: boolean }
-  /** A listing or mission is gone: retired by a tombstone, or its newest version had expired. `removed` says whether a record was deleted. */
-  | { status: 'deleted'; entity: 'listing' | 'mission'; id: string; cause: 'tombstone' | 'expired'; removed: boolean }
+  /** A listing or mission was written. */
+  | { status: 'stored'; entity: ListingRecord | MissionRecord }
+  /** A listing or mission is gone: retired by a tombstone, or its newest version had expired. */
+  | { status: 'deleted'; entity: 'listing' | 'mission'; id: string; cause: 'tombstone' | 'expired' }
   /** A LIVE claim that passed. Not persisted. `accept`: a driver's accept that was meant for us, decrypted. */
   | { status: 'live'; event: NostrEvent; claim: ValidatedLive; accept?: LiveAccept }
   /** The encrypted position (and quick reply) of the other side of a match, decrypted. Not persisted. */
@@ -158,7 +150,7 @@ export interface PipelineDeps {
   decrypt?: (event: NostrEvent) => Promise<string | null> | string | null;
   /**
    * A tombstone that must not take effect yet: the person's own deletion that not every section has confirmed.
-   * The entry stays until they have (liveRuntime.ts).
+   * The entry stays until they have (outbox.ts).
    */
   isHeldBack?: (event: NostrEvent) => boolean;
   /** Called whenever a pubkey was blacklisted, with what was deleted. */
@@ -900,11 +892,11 @@ export function createPipeline(overrides: PipelineDeps = {}) {
       if (expired) {
         // The newest version has run out: nothing to keep, and the older version it replaced must not come back.
         if (existing) await req(entities.delete(entityId));
-        return { status: 'deleted', entity: validated.type, id: entityId, cause: 'expired', removed: !!existing };
+        return { status: 'deleted', entity: validated.type, id: entityId, cause: 'expired' };
       }
 
       await req(entities.put(record));
-      return { status: 'stored', entity: record, replaced: !!existing };
+      return { status: 'stored', entity: record };
     });
 
     return { result: outcome, closes: true };
@@ -958,7 +950,6 @@ export function createPipeline(overrides: PipelineDeps = {}) {
         entity: event.kind === LISTING_KIND ? 'listing' : 'mission',
         id: entityId,
         cause: 'tombstone',
-        removed: !!existing,
       };
     });
 
@@ -979,10 +970,8 @@ export function createPipeline(overrides: PipelineDeps = {}) {
     ingest,
     ingestMany,
     init,
-    isBlacklisted,
     latestStamp,
     block,
-    isRelayBlocked,
     blockedRelays,
     releaseExpiredRelays,
     reportRelayFault,

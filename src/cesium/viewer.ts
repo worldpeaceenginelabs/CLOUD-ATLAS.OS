@@ -168,7 +168,9 @@ const BLUE_MARBLE_VARIANTS = [
 ];
 
 async function loadBlueMarbleProvider(): Promise<Cesium.SingleTileImageryProvider> {
-  const maxTextureSize = Cesium.ContextLimits?.maximumTextureSize ?? 2048;
+  // Cesium exports ContextLimits without declaring it in its types.
+  const { ContextLimits } = Cesium as unknown as { ContextLimits?: { maximumTextureSize: number } };
+  const maxTextureSize = ContextLimits?.maximumTextureSize ?? 2048;
   const credit = new Cesium.Credit(
     '<a href="https://visibleearth.nasa.gov/" target="_blank" rel="noopener">NASA Visible Earth</a>',
     true

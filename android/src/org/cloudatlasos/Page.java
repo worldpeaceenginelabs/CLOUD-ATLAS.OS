@@ -476,8 +476,6 @@ final class Page {
                 return "application/wasm";
             case "json":
                 return "application/json";
-            case "webmanifest":
-                return "application/manifest+json";
             default:
                 String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
                 return type != null ? type : "application/octet-stream";

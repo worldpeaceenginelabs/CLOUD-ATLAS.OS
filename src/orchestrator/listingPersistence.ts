@@ -17,12 +17,6 @@ export async function saveListing(record: ListingRecord): Promise<void> {
   await db.set(STORE_LISTINGS, record);
 }
 
-/** Removes one listing record, if present. No-op if it was never persisted. */
-export async function deleteListing(id: string): Promise<void> {
-  const db = await getDb();
-  await db.delete(STORE_LISTINGS, id);
-}
-
 /** Returns every currently persisted listing record — used once at startup to hydrate the store from local cache. */
 export async function loadAllListings(): Promise<ListingRecord[]> {
   const db = await getDb();

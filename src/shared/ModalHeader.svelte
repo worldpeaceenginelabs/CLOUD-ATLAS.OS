@@ -18,7 +18,7 @@
   <span class="side end">
     <slot>
       {#if onClose}
-        <CloseButton position="relative" top="0" right="0" {onClose} />
+        <CloseButton {onClose} />
       {/if}
     </slot>
   </span>

@@ -76,7 +76,6 @@ function rectangleFromCartos(
 export function createAreaPicker(
   viewer: Cesium.Viewer,
   onSelect: (box: BoundingBox) => void,
-  onChange?: (box: BoundingBox) => void,
   onZoomRequired?: () => void
 ): AreaPicker {
   let handler: Cesium.ScreenSpaceEventHandler | undefined;
@@ -141,9 +140,6 @@ export function createAreaPicker(
           if (!currentCarto) return;
 
           currentRectangle = rectangleFromCartos(startCarto, currentCarto);
-
-          const box = toBoundingBox(startCarto, currentCarto);
-          onChange?.(box);
         },
         Cesium.ScreenSpaceEventType.MOUSE_MOVE
       );

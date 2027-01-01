@@ -151,7 +151,7 @@
 <div class="modal-panel half">
   <ModalHeader title={missionTitleMain} onClose={closeMenuWindow} />
 
-  <div class="mission-frame">
+  <div class="glass-scroll mission-frame">
     <div class="mission-content">
 
       <h3>{missionTitleSub}</h3>
@@ -230,25 +230,9 @@
 
   /* .mission-frame is the scroll area. Only this scrolls — the ModalHeader (child of .modal-panel) stays put. */
   .mission-frame {
-    flex: 1 1 auto;
     width: 100%;
     box-sizing: border-box;
-    min-height: 0; /* required, otherwise a flex child cannot scroll */
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
     padding: 1.25rem 1.5rem 1.5rem;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
-  }
-
-  .mission-frame::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .mission-frame::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.28);
-    border-radius: 3px;
   }
 
   .mission-content {

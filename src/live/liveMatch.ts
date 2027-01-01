@@ -12,6 +12,7 @@
 //
 import type { LocationValue } from '../hexmenu/domains';
 import { encode } from '../orchestrator/geohash';
+import { startCoordinateOf } from '../orchestrator/SharedValidationRules';
 import {
   LIVE_G6_PRECISION,
   LIVE_EXPAND_EMPTY_INTERVAL_SECS,
@@ -33,15 +34,6 @@ function isCoordinate(v: unknown): v is { latitude: number; longitude: number } 
   return !!v && typeof (v as any).latitude === 'number' && typeof (v as any).longitude === 'number';
 }
 
-function startCoordinate(
-  location: LocationValue | null | undefined,
-): { latitude: number; longitude: number } | null {
-  if (!location) return null;
-  if (location.geometry === 'point') return location.point;
-  if (location.geometry === 'route') return location.from;
-  return null;
-}
-
 export function initLive(args: {
   role: 'requester' | 'provider';
   model: string;
@@ -57,7 +49,7 @@ export function initLive(args: {
     return { error: 'LIVE ride requests require a complete pickup and drop-off.' };
   }
 
-  const location = startCoordinate(raw);
+  const location = startCoordinateOf(raw);
   if (!location) return { error: 'LIVE requires a location.' };
   if (categoriesOf(args.content).length === 0) return { error: 'LIVE requires a category.' };
   if (vehiclesOf(args.content).length === 0) return { error: 'LIVE requires a vehicle.' };

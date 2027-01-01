@@ -24,7 +24,7 @@
 <div class="modal-panel half">
   <ModalHeader title="Operator Agreement" onClose={closeMenuWindow} />
 
-  <div class="scroll">
+  <div class="glass-scroll">
     <main>
       <div class="textbox">
         <p class="top-line">By checking this box, you confirm that you have read and agree to the following:</p>
@@ -71,27 +71,6 @@
 
 <style>
 
-
-  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
-  .scroll {
-    flex: 1 1 auto;
-    min-height: 0; /* required, otherwise a flex child cannot scroll */
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
-    padding: 14px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
-  }
-
-  .scroll::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .scroll::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.28);
-    border-radius: 3px;
-  }
 
   main {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',

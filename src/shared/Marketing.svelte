@@ -94,7 +94,7 @@
 <div class="modal-panel" role="dialog" aria-modal="true">
   <ModalHeader {title} onClose={closeMarketing} />
 
-  <div class="scroll">
+  <div class="glass-scroll">
     {#if !url}
       <p class="lead">Share this listing with a direct link:</p>
 
@@ -140,15 +140,6 @@
     width: min(380px, 100%);
     color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  }
-
-  /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
-  .scroll {
-    flex: 1 1 auto;
-    min-height: 0; /* required, otherwise a flex child cannot scroll */
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 14px;
   }
 
   .lead {

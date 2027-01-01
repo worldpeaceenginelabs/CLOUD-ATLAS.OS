@@ -916,3 +916,78 @@ export function changeMode(from: string | null, to: string | null, current: Sele
   const keep = generic(from) ? current : kept;
   return { selection: generic(to) ? keep : NO_SELECTION, kept: keep };
 }
+
+// ─── What the form starts with and what it sends ──────────────────────
+
+/**
+ * Whether the participation selector still has to be set to 'in_person', the value it shows as chosen. A search asks
+ * how to take part, which has no 'both' answer (a `both` listing matches either one).
+ */
+export function needsInPerson(schema: DetailsConfig | null, action: string | null, values: Record<string, unknown>): boolean {
+  if (!schema?.interactionMode) return false;
+  return !values.interactionMode || (action === 'search' && values.interactionMode === 'both');
+}
+
+/**
+ * The form of a model with a preselection (`ModelConfig.preselect`), filled in where it is still empty. The vehicle is
+ * the saved one on the side that remembers it (the driver), otherwise none: a rider is asked every time, and a choice
+ * left over from the other side is not carried over.
+ */
+export function preselected(
+  model: ModelConfig,
+  schema: DetailsConfig,
+  anypay: string[],
+  values: Record<string, unknown>,
+  savedVehicle: string | undefined,
+  vehicleDetailsOf: (vehicleId: string | undefined) => VehicleDetails,
+): { anypay: string[]; details: Record<string, unknown> } {
+  const preset = model.preselect!;
+  const { multi } = schema.category!;
+  const field = multi ? 'categoryIds' : 'categoryId';
+  const chosen = values[field] as string | string[] | undefined;
+  let details: Record<string, unknown> = chosen?.length ? values : { ...values, [field]: multi ? [preset.category] : preset.category };
+
+  if (schema.vehicle) {
+    const known = schema.vehicle.remember && schema.vehicle.options.some((o) => o.id === savedVehicle);
+    const vehicle = known ? savedVehicle : undefined;
+    details = { ...details, vehicle, ...(schema.vehicle.identify ? vehicleDetailsOf(vehicle) : {}) };
+  }
+
+  return { anypay: anypay.length ? anypay : [...preset.anypay], details };
+}
+
+/** The content of a submit, made from what the form holds. */
+export function submitContent(
+  model: ModelConfig,
+  action: 'offer' | 'search',
+  values: Record<string, unknown>,
+  anypay: string[],
+  location: LocationValue | null,
+): Record<string, unknown> {
+  const schema = detailsFor(model, action);
+  const content = { ...values };
+
+  // Only the category field the current schema asks for: a value left over from the other action must not travel along.
+  if (schema.category) delete content[schema.category.multi ? 'categoryId' : 'categoryIds'];
+  // The vehicle travels as the list of vehicles it stands for ("both" is both of them).
+  if (schema.vehicle) content.vehicleIds = vehicleIdsOf(content.vehicle);
+  delete content.vehicle;
+  // Recognition marks never go into the public content: they stay on this device and reach the matched rider only.
+  delete content.plate;
+  delete content.color;
+  // A search names a day, an offer a date and time with its zone: only the one of this form travels.
+  if (schema.date?.dayOnly) {
+    delete content.date;
+    delete content.timeZone;
+  } else {
+    delete content.day;
+  }
+
+  return {
+    // A listing model without the in-person/online/both selector is in person by definition, and every listing says so.
+    ...(!model.internalOnly && !schema.interactionMode ? { interactionMode: 'in_person' } : {}),
+    ...content,
+    anypay,
+    location,
+  };
+}

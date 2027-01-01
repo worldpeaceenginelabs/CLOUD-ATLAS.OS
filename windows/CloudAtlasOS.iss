@@ -72,6 +72,6 @@ begin
   else
   begin
     DelTree(Data + '\app', True, True, True);
-    DeleteFile(Data + '\diagnose.txt');
+    DeleteFile(Data + '\diagnosis.txt');
   end;
 end;

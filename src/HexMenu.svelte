@@ -4,8 +4,9 @@
   import Details from './hexmenu/Details.svelte';
   import HexGrid from './hexmenu/HexGrid.svelte';
   import {
-    DOMAINS, ANYPAY_OPTIONS, vehicleIdsOf, detailsFor, locationFor, isLocationRequired,
+    DOMAINS, ANYPAY_OPTIONS, detailsFor, locationFor, isLocationRequired,
     MODES, SHORTCUT_MODES, ACTIONS, FORM_STEP_LABELS, HEXES, lockOf, changeMode, NO_SELECTION,
+    needsInPerson, preselected, submitContent,
     type LocationValue,
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
@@ -309,50 +310,6 @@
     : (listableModels[0] || null);
   $: showTooltip(effectiveModel);
 
-  // Assembles the outward-facing submit payload from the current
-  // selections — unchanged from the existing implementation, just
-  // placed here since it reads HexMenu's own selection state directly
-  // (selDomain/selModel/selAction/selAnypay/detailsValues/selLocation
-  // already match its parameter-free reads 1:1).
-  function buildPayload() {
-    // Only the category field the current schema asks for: a value left over from the other action must not travel along.
-    const values = { ...detailsValues };
-    if (detailsSchema?.category) delete values[detailsSchema.category.multi ? 'categoryId' : 'categoryIds'];
-    // The vehicle travels as the list of vehicles it stands for ("both" is both of them).
-    if (detailsSchema?.vehicle) {
-      values.vehicleIds = vehicleIdsOf(values.vehicle);
-      delete values.vehicle;
-    } else {
-      delete values.vehicle;
-    }
-    // Recognition marks never go into the public content: they stay on this device and reach the matched rider only.
-    delete values.plate;
-    delete values.color;
-    // A search names a day, an offer a date and time with its zone: only the one of this form travels.
-    if (detailsSchema?.date?.dayOnly) {
-      delete values.date;
-      delete values.timeZone;
-    } else {
-      delete values.day;
-    }
-
-    return {
-      tags: [
-        ['domain', selDomain],
-        ['model', effectiveModel.id],
-        ['action', selAction],
-      ],
-      content: JSON.stringify({
-        // A model without the in-person/online/both selector is in person by
-        // definition — but every listing states it explicitly.
-        ...(inPersonOnlyModel ? { interactionMode: 'in_person' } : {}),
-        ...values,
-        anypay: selAnypay,
-        location: selLocation,
-      }),
-    };
-  }
-
   /** The hexes that open a window of the menu. */
   const OPENS_WINDOW = new Set(['anypay', 'details', 'location', ...Object.keys(MISSION_WINDOWS)]);
 
@@ -451,20 +408,15 @@
       return;
     }
     if (ACTIONS.some(a => a.submitNodeId === id)) {
-      // Hand off via buildPayload() and the Orchestrator's request.
-      // No state reset anymore — selections (including selAction)
-      // persist after submit, so e.g. an OFFER can be followed by a
-      // SEARCH on the same intent without re-entering anything.
+      // Selections (including selAction) persist after submit, so e.g. an OFFER can be followed by a SEARCH on the
+      // same intent without re-entering anything.
       if (!submitReady) return;
-
-        const actionCfg = ACTIONS.find(a => a.id === selAction);
-        if (!actionCfg) return;
-
-        const payload = buildPayload();
-        console.log(payload);
-        requestSubmit(payload, actionCfg.id);
-        return;
-      }
+      requestSubmit(
+        { domain: selDomain!, model: effectiveModel!.id, content: submitContent(effectiveModel!, selAction!, detailsValues, selAnypay, selLocation) },
+        selAction!,
+      );
+      return;
+    }
 
     if (id in MISSION_WINDOWS) {
       toggleMenuWindow(MISSION_WINDOWS[id]);
@@ -474,7 +426,8 @@
 
   function onDetailsUpdate(e) {
     detailsValues = { ...detailsValues, [e.detail.key]: e.detail.value };
-    if (e.detail.key === 'vehicle' && detailsSchema?.vehicle?.remember) saveVehicle(e.detail.value);
+    // The driver's vehicle stays on this device.
+    if (e.detail.key === 'vehicle' && detailsSchema?.vehicle?.remember) remember('vehicle', e.detail.value);
     if (detailsSchema?.vehicle?.identify) {
       // Plate and color belong to the vehicle: choosing one shows its own, typing keeps them for it.
       if (e.detail.key === 'vehicle') detailsValues = { ...detailsValues, ...vehicleDetailsOf(e.detail.value) };
@@ -515,7 +468,8 @@
   $: if ($appStore.locationAnswer?.asker === 'hexmenu') {
     const answer = takeLocationAnswer('hexmenu');
     if (answer) {
-      selLocation = answer;
+      // The menu asks for a point or a route only, never an area.
+      selLocation = answer as LocationValue;
       // From here on the pin and the route are drawn from what is chosen, not by the picker.
       pick.clear();
     }
@@ -649,24 +603,9 @@
 
   $: detailsSchema = effectiveModel ? detailsFor(effectiveModel, selAction) : null;
 
-  // The in-person/online/both selector shows 'In person' as selected, so
-  // that has to be the real value, not an unset one the rest of the app
-  // would have to treat as a special case. Re-applies after every reset of
-  // detailsValues (model/domain/mode switch).
-  // A search asks how to take part, which has no 'both' answer (a `both`
-  // listing matches either one) — a 'both' left over from an offer form
-  // would be an invalid answer there.
-  $: if (
-    detailsSchema?.interactionMode &&
-    (!detailsValues.interactionMode ||
-      (selAction === 'search' && detailsValues.interactionMode === 'both'))
-  ) {
-    detailsValues = { ...detailsValues, interactionMode: 'in_person' };
-  }
-
-  // Listing models without the selector (everything except LIVE's
-  // internal-only model): in person, stated explicitly in the payload.
-  $: inPersonOnlyModel = !!effectiveModel && !effectiveModel.internalOnly && !detailsSchema?.interactionMode;
+  // The in-person/online/both selector shows 'In person' as selected (`needsInPerson`, domains.ts). Re-applies after
+  // every reset of detailsValues (model/domain/mode switch).
+  $: if (needsInPerson(detailsSchema, selAction, detailsValues)) detailsValues = { ...detailsValues, interactionMode: 'in_person' };
 
   // locationSchema now resolves per-action the same way detailsSchema
   // always has — via locationFor(), mirroring detailsFor() exactly.
@@ -677,30 +616,15 @@
   // way to tell them apart.
   $: locationSchema = effectiveModel ? locationFor(effectiveModel, selAction) : null;
 
-  // Preselection. Must stay above `detailsDone`: Svelte does not see what these functions assign,
-  // so only the source order makes the checks below run after them.
-  let presetKey = '';
-  $: applyPreselect(effectiveModel, selAction, detailsSchema);
-
-  function applyPreselect(model, action, schema) {
-    const preset = model?.preselect;
-    const key = preset && action && schema?.category ? `${model.id}:${action}` : '';
-    if (key === presetKey) return;
-    presetKey = key;
-    if (!key) return;
-
-    if (!selAnypay.length) selAnypay = [...preset.anypay];
-    const { multi } = schema.category;
-    const field = multi ? 'categoryIds' : 'categoryId';
-    const current = detailsValues[field] as string | string[] | undefined;
-    if (!current?.length) detailsValues = { ...detailsValues, [field]: multi ? [preset.category] : preset.category };
-
-    // The vehicle: what this device remembers for the one who remembers it (the driver), otherwise nothing,
-    // so a rider is asked every time. A choice left over from the other side is not carried over.
-    if (schema.vehicle) {
-      const saved = schema.vehicle.remember ? readSavedVehicle() : null;
-      const valid = saved && schema.vehicle.options.some((o) => o.id === saved) ? saved : undefined;
-      detailsValues = { ...detailsValues, vehicle: valid, ...(schema.vehicle.identify ? vehicleDetailsOf(valid) : {}) };
+  // A model with a preselection (`preselected`, domains.ts) has it applied once per model and action.
+  $: presetKey = effectiveModel?.preselect && selAction && detailsSchema?.category ? `${effectiveModel.id}:${selAction}` : '';
+  let presetApplied = '';
+  $: if (presetKey !== presetApplied) {
+    presetApplied = presetKey;
+    if (presetKey) {
+      ({ anypay: selAnypay, details: detailsValues } = preselected(
+        effectiveModel!, detailsSchema!, selAnypay, detailsValues, recall('vehicle'), vehicleDetailsOf,
+      ));
     }
   }
 
@@ -708,15 +632,6 @@
   function vehicleDetailsOf(vehicleId: string | undefined) {
     const kept = vehicleId ? readVehicleDetails(vehicleId) : null;
     return { plate: kept?.plate ?? '', color: kept?.color ?? '' };
-  }
-
-  // The driver's vehicle stays on this device.
-  function readSavedVehicle(): string | null {
-    return recall('vehicle') ?? null;
-  }
-
-  function saveVehicle(id: string) {
-    remember('vehicle', id);
   }
 
   let liveWasOpen = false;
@@ -739,8 +654,11 @@
       if (lastRideDone) {
         selAnypay = [];
         detailsValues = {};
-        presetKey = '';
-        applyPreselect(effectiveModel, selAction, detailsSchema);
+        if (presetKey) {
+          ({ anypay: selAnypay, details: detailsValues } = preselected(
+            effectiveModel, detailsSchema!, [], {}, recall('vehicle'), vehicleDetailsOf,
+          ));
+        }
       }
     }
   }
@@ -831,6 +749,20 @@
       .map((n, i) => ({ ...n, col: i }));
   })() : [];
 
+  /** One hexagon of the menu. Which of the optional looks it has depends on its row. */
+  interface MenuNode {
+    id: string;
+    label: string;
+    col: number;
+    lrow: number;
+    lock?: ReturnType<typeof lockOf>;
+    action?: string;
+    dimmed?: boolean;
+    selected?: boolean;
+    formRow?: boolean;
+    done?: boolean;
+  }
+  let nodes: MenuNode[];
   $: nodes = [...headerNodes, ...shortcutNodes, ...actionNodes, ...placeholderNodes, ...domainNodes, ...modelNodes, ...formNodes];
 
   // ─── MENU GEOMETRY ───

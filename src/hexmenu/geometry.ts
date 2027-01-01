@@ -9,7 +9,7 @@ export interface HexPoint {
     y: number;
   }
   
-  // ─── BASE HEX GRID CONSTANTS (unscaled, from grid.svg geometry) ───
+  // ─── BASE HEX GRID CONSTANTS (unscaled) ───
   export const BASE_COL = 100.0;
   export const BASE_ROW = 86.6;
   export const BASE_R = 56.15;

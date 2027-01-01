@@ -63,18 +63,6 @@ export function flyTo(
   });
 }
 
-/** Instantly set the camera position, with no animation. */
-export function setView(viewer: Cesium.Viewer, target: FlyToTarget): void {
-  viewer.camera.setView({
-    destination: Cesium.Cartesian3.fromDegrees(
-      target.longitude,
-      target.latitude,
-      target.height ?? 1000
-    ),
-    orientation: toOrientation(target)
-  });
-}
-
 /**
  * While locked the camera looks straight down with north up, and neither finger nor mouse can turn or tilt it.
  * Moving and zooming stay free.
@@ -84,16 +72,6 @@ export function lockNorthUp(viewer: Cesium.Viewer, locked: boolean): void {
   controller.enableTilt = !locked;
   controller.enableLook = !locked;
   if (locked) viewer.camera.setView({ orientation: toOrientation({ longitude: 0, latitude: 0 }) });
-}
-
-/** Zoom in by a relative amount (meters). Positive values move the camera closer. */
-export function zoomIn(viewer: Cesium.Viewer, amount?: number): void {
-  viewer.camera.zoomIn(amount);
-}
-
-/** Zoom out by a relative amount (meters). Positive values move the camera further away. */
-export function zoomOut(viewer: Cesium.Viewer, amount?: number): void {
-  viewer.camera.zoomOut(amount);
 }
 
 /** Read the camera's current position/orientation as plain numbers. */

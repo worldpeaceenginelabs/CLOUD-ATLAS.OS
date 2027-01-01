@@ -49,7 +49,8 @@ beforeEach(async () => {
   relay.faults.request = () => false;
   // What the test before still has to write is written first.
   await new Promise((r) => setTimeout(r, 300));
-  await (await getDb()).clear(STORE_RELAYS);
+  const db = await getDb();
+  for (const url of await db.getAllKeys(STORE_RELAYS)) await db.delete(STORE_RELAYS, url);
 });
 
 async function app() {
@@ -59,7 +60,7 @@ async function app() {
   await relays.load();
   const wroteTo: string[] = [];
   client.onSend = (url, message) => void (message[0] === 'EVENT' && wroteTo.push(url));
-  const entry = (n = 1) => client.signReplaceable({ dTag: 'entry', content: String(n), createdAt: 1_800_000_000 + n });
+  const entry = (n = 1) => client.signReplaceable({ dTag: 'entry', kind: 30078, content: String(n), createdAt: 1_800_000_000 + n });
   const struckOnes = async () => {
     await new Promise((r) => setTimeout(r, 100));
     return entries.filter((r) => r.strikes > 0).map((r) => r.url);

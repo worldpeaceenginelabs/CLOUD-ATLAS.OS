@@ -17,6 +17,9 @@
      (mission card with stars/share buttons, search field and location card in Location) */
   --glass-bg-inset: rgba(255, 255, 255, 0.2);
 
+  /* Scrollbar thumb of the windows */
+  --scrollbar-color: rgba(255, 255, 255, 0.28);
+
   /* Colored stripe on the left edge of the large panels */
   --accent-stripe: linear-gradient(180deg, #335bf4, #2ae9c9) left center / 3px 100% no-repeat;
 }
@@ -33,6 +36,130 @@
   border: var(--glass-border);
   border-radius: var(--modal-radius);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+/*
+ * The scrolling content of a window, below its header bar. A window only adds what differs (padding, layout,
+ * --scrollbar-color).
+ */
+.glass-scroll {
+  flex: 1 1 auto;
+  min-height: 0; /* required, otherwise a flex child cannot scroll */
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-color) transparent;
+}
+
+.glass-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.glass-scroll::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-color);
+  border-radius: 3px;
+}
+
+/*
+ * Headings, notes, fields and buttons of the windows about the profile and the key
+ * (ProfilePanel, KeyBackup, FirstStart).
+ */
+.glass-subheading {
+  margin: 18px 0 8px;
+  font-size: 15px;
+}
+
+.glass-warning {
+  margin: 0 0 0.6rem;
+  font-size: 0.8em;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.glass-error {
+  margin: 0.5rem 0 0;
+  font-size: 0.8em;
+  color: #ff7b72;
+}
+
+.glass-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.glass-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 14px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid transparent;
+  border-radius: 16px;
+  color: #fff;
+}
+
+.glass-input:focus {
+  outline: none;
+  border-color: #2ae9c9;
+}
+
+.glass-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.glass-button {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 1rem;
+  border-radius: 16px;
+  border: none;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.glass-button:hover,
+.glass-button:focus-visible {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.glass-button:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.glass-button.primary {
+  background: linear-gradient(90deg, #335bf4, #2ae9c9);
+  color: #06080c;
+}
+
+/*
+ * The small windows in the middle of the screen over a darkened layer (Details, Anypay). The width is each
+ * window's own.
+ */
+.glass-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 999;
+}
+
+/* Column: only the content scrolls, the header stays put. */
+.glass-dialog {
+  position: relative;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 }
 
 /*

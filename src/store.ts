@@ -71,15 +71,12 @@ export interface Store<T> {
    */
   subscribe(subscriber: Subscriber<T>): Unsubscribe;
 
-  /** Resets the value back to the initial value the store was created with. */
-  reset(): void;
 }
 
 /**
  * Creates a new generic, strongly typed reactive store.
  *
- * @param initialValue The value the store starts with, and the value
- *   restored by `reset()`.
+ * @param initialValue The value the store starts with.
  */
 export function createStore<T>(initialValue: T): Store<T> {
   let currentValue: T = initialValue;
@@ -151,11 +148,7 @@ export function createStore<T>(initialValue: T): Store<T> {
     };
   }
 
-  function reset(): void {
-    set(initialValue);
-  }
-
-  return { get, set, update, subscribe, reset };
+  return { get, set, update, subscribe };
 }
 
 /**

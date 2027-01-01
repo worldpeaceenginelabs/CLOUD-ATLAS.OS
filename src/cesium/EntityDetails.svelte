@@ -391,7 +391,7 @@
         on:change={changeLocation}
       />
     {:else}
-      <div class="scroll">
+      <div class="glass-scroll scroll">
         <!-- ─── Read-only record view ─────────────────────────────────── -->
         <h2 class="title">{record.content.title}</h2>
 
@@ -534,26 +534,9 @@
 
   /* Only this area scrolls — the ModalHeader (child of .modal-panel) stays put. */
   .scroll {
-    flex: 1 1 auto;
-    min-height: 0; /* required, otherwise a flex child cannot scroll */
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
-    padding: 14px;
     display: flex;
     flex-direction: column;
     gap: 10px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
-  }
-
-  .scroll::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .scroll::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.28);
-    border-radius: 3px;
   }
 
   .scroll > * {

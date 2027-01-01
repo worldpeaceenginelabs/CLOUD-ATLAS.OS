@@ -12,9 +12,7 @@
  *
  * It exposes only reusable IndexedDB plumbing: open a database, define
  * object stores declaratively, and perform get/set/delete/getAll/
- * getAllKeys/clear/has/count, reads through an index (getFromIndex/
- * getAllFromIndex/getAllKeysFromIndex), deleting a whole database, plus
- * raw transactions. Callers supply the schema (store names, key paths,
+ * getAllKeys, plus raw transactions. Callers supply the schema (store names, key paths,
  * indexes) and the values to store; this module does not interpret
  * either.
  *
@@ -49,8 +47,6 @@ export interface IdbIndexConfig {
   keyPath: string | string[];
   /** Whether the index enforces uniqueness. Defaults to false. */
   unique?: boolean;
-  /** Whether the index is multi-entry (for array-valued keyPaths). Defaults to false. */
-  multiEntry?: boolean;
 }
 
 /** Declarative description of a single object store. */
@@ -62,8 +58,6 @@ export interface IdbStoreConfig {
    * out-of-line keys (key supplied explicitly to get/set/delete).
    */
   keyPath?: string | string[];
-  /** Whether to auto-generate keys for records without one. Defaults to false. */
-  autoIncrement?: boolean;
   /** Indexes to create on this store. */
   indexes?: IdbIndexConfig[];
 }
@@ -76,14 +70,6 @@ export interface IdbSchema {
   version: number;
   /** Object stores that must exist in this database. */
   stores: IdbStoreConfig[];
-}
-
-/** Options for a bounded range read (getAll / getAllKeys). */
-export interface IdbRangeOptions {
-  /** Restrict results to this key range. */
-  query?: IDBValidKey | IDBKeyRange;
-  /** Maximum number of results to return. */
-  count?: number;
 }
 
 /**
@@ -146,18 +132,12 @@ function applySchema(db: IDBDatabase, tx: IDBTransaction, schema: IdbSchema): vo
     if (db.objectStoreNames.contains(storeConfig.name)) {
       store = tx.objectStore(storeConfig.name);
     } else {
-      store = db.createObjectStore(storeConfig.name, {
-        keyPath: storeConfig.keyPath,
-        autoIncrement: storeConfig.autoIncrement ?? false,
-      });
+      store = db.createObjectStore(storeConfig.name, { keyPath: storeConfig.keyPath });
     }
 
     for (const indexConfig of storeConfig.indexes ?? []) {
       if (!store.indexNames.contains(indexConfig.name)) {
-        store.createIndex(indexConfig.name, indexConfig.keyPath, {
-          unique: indexConfig.unique ?? false,
-          multiEntry: indexConfig.multiEntry ?? false,
-        });
+        store.createIndex(indexConfig.name, indexConfig.keyPath, { unique: indexConfig.unique ?? false });
       }
     }
   }
@@ -253,22 +233,6 @@ export class IdbDatabase {
     return openConnection(schema).then((db) => new IdbDatabase(schema, db));
   }
 
-  /**
-   * Deletes the whole database `name`. Resolves once it is gone (also when
-   * it never existed). If another connection still holds it open the
-   * request waits until that connection closes, so callers that must not
-   * wait should not await the returned promise.
-   */
-  static deleteDatabase(name: string): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const request = indexedDB.deleteDatabase(name);
-      request.onsuccess = () => resolve();
-      request.onerror = () => {
-        reject(new IdbError(`Failed to delete database "${name}": ${request.error?.message ?? 'unknown error'}`, request.error));
-      };
-    });
-  }
-
   /** Retrieves the value stored under `key` in `storeName`, or `undefined` if absent. */
   get<T>(storeName: string, key: IdbKey): Promise<T | undefined> {
     return this.runTransaction(storeName, 'readonly', (tx) => 
@@ -278,7 +242,7 @@ export class IdbDatabase {
   /**
    * Writes `value` into `storeName`, creating or overwriting the record.
    * Pass `key` explicitly for stores with out-of-line keys; omit it for
-   * stores whose `keyPath`/`autoIncrement` supplies the key.
+   * stores whose `keyPath` supplies the key.
    * Resolves with the key the record was stored under.
    */
   set<T>(storeName: string, value: T, key?: IdbKey): Promise<IdbKey> {
@@ -295,53 +259,16 @@ export class IdbDatabase {
     }, `delete() on "${storeName}"`);
   }
 
-  /** Returns all values in `storeName`, optionally bounded by a key range and/or count. */
-  getAll<T>(storeName: string, options?: IdbRangeOptions): Promise<T[]> {
+  /** Returns all values in `storeName`. */
+  getAll<T>(storeName: string): Promise<T[]> {
     return this.runTransaction(storeName, 'readonly', (tx) =>
-      requestToPromise(tx.objectStore(storeName).getAll(options?.query, options?.count) as IDBRequest<T[]>, `getAll() on "${storeName}"`), `getAll() on "${storeName}"`);
+      requestToPromise(tx.objectStore(storeName).getAll() as IDBRequest<T[]>, `getAll() on "${storeName}"`), `getAll() on "${storeName}"`);
   }
 
-  /** Returns all keys in `storeName`, optionally bounded by a key range and/or count. */
-  getAllKeys(storeName: string, options?: IdbRangeOptions): Promise<IdbKey[]> {
+  /** Returns all keys in `storeName`. */
+  getAllKeys(storeName: string): Promise<IdbKey[]> {
     return this.runTransaction(storeName, 'readonly', (tx) =>
-      requestToPromise(tx.objectStore(storeName).getAllKeys(options?.query, options?.count), `getAllKeys() on "${storeName}"`), `getAllKeys() on "${storeName}"`);
-  }
-
-  /** Removes every record from `storeName`. */
-  clear(storeName: string): Promise<void> {
-    return this.runTransaction(storeName, 'readwrite', async (tx) => {
-      await requestToPromise(tx.objectStore(storeName).clear(), `clear() on "${storeName}"`);
-    }, `clear() on "${storeName}"`);
-  }
-
-  /** Returns whether a record exists under `key` in `storeName`. */
-  has(storeName: string, key: IdbKey): Promise<boolean> {
-    return this.runTransaction(storeName, 'readonly', (tx) =>
-      requestToPromise(tx.objectStore(storeName).count(key), `has() on "${storeName}"`).then((count) => count > 0), `has() on "${storeName}"`);
-  }
-
-  /** Returns the number of records in `storeName`, optionally only those within a key range. */
-  count(storeName: string, query?: IDBValidKey | IDBKeyRange): Promise<number> {
-    return this.runTransaction(storeName, 'readonly', (tx) =>
-      requestToPromise(tx.objectStore(storeName).count(query), `count() on "${storeName}"`), `count() on "${storeName}"`);
-  }
-
-  /** Returns the first record whose key in index `indexName` matches `query`, or `undefined`. */
-  getFromIndex<T>(storeName: string, indexName: string, query: IDBValidKey | IDBKeyRange): Promise<T | undefined> {
-    return this.runTransaction(storeName, 'readonly', (tx) =>
-      requestToPromise(tx.objectStore(storeName).index(indexName).get(query) as IDBRequest<T | undefined>, `getFromIndex() on "${storeName}.${indexName}"`), `getFromIndex() on "${storeName}.${indexName}"`);
-  }
-
-  /** Returns all records of `storeName` in the order of index `indexName`, optionally bounded by an index-key range and/or count. */
-  getAllFromIndex<T>(storeName: string, indexName: string, options?: IdbRangeOptions): Promise<T[]> {
-    return this.runTransaction(storeName, 'readonly', (tx) =>
-      requestToPromise(tx.objectStore(storeName).index(indexName).getAll(options?.query, options?.count) as IDBRequest<T[]>, `getAllFromIndex() on "${storeName}.${indexName}"`), `getAllFromIndex() on "${storeName}.${indexName}"`);
-  }
-
-  /** Returns the primary keys of the records matching an index-key range, in the order of index `indexName`. */
-  getAllKeysFromIndex(storeName: string, indexName: string, options?: IdbRangeOptions): Promise<IdbKey[]> {
-    return this.runTransaction(storeName, 'readonly', (tx) =>
-      requestToPromise(tx.objectStore(storeName).index(indexName).getAllKeys(options?.query, options?.count), `getAllKeysFromIndex() on "${storeName}.${indexName}"`), `getAllKeysFromIndex() on "${storeName}.${indexName}"`);
+      requestToPromise(tx.objectStore(storeName).getAllKeys(), `getAllKeys() on "${storeName}"`), `getAllKeys() on "${storeName}"`);
   }
 
   /**

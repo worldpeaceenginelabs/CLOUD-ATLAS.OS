@@ -25,7 +25,7 @@ import type { NostrFilter } from '../nostr';
  * `created_at` (the page boundary). The walk does not look at anything else
  * and does not judge an event; the caller's page query hands in only events
  * it vouches for — in the app, those that passed the receive pipeline's
- * checks (see Orchestrator.svelte, relayPage).
+ * checks (see Orchestrator.ts, relayPage).
  */
 export interface PagedEvent {
   id: string;

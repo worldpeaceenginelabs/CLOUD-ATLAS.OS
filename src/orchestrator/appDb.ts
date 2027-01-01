@@ -33,14 +33,6 @@
  *   byAuthor     (listings, missions, tombstones) delete everything of a
  *                pubkey when it is blacklisted
  *   byAt         (blacklist) oldest entries first, for the size limit
- *
- * LEGACY DATA
- * The two databases this one replaces (`app-listings`, `app-missions`) and
- * the localStorage keys for the listing coverage and the mission sync
- * cursors are removed on first use. The records are caches of what the
- * relays hold and come back from there. The coverage and the cursors say
- * "this stretch of time is loaded", which is only true for the records
- * they belong to, so they go together with them.
  */
 
 import { IdbDatabase, type IdbSchema } from '../idb';
@@ -180,32 +172,11 @@ const SCHEMA: IdbSchema = {
   ],
 };
 
-const LEGACY_DATABASES = ['app-listings', 'app-missions'];
-const LEGACY_LOCAL_STORAGE_KEYS = ['cloudatlas.listingCoverage', 'cloudatlas.missionSyncCursors'];
-
-/**
- * Removes the data of the storage this database replaced. Best effort and
- * never waited for: deleting a database that another open tab still holds
- * only completes once that tab lets go, and must not hold up the start.
- */
-function removeLegacyStorage(): void {
-  try {
-    for (const key of LEGACY_LOCAL_STORAGE_KEYS) localStorage.removeItem(key);
-  } catch {
-    // localStorage unavailable: nothing to remove.
-  }
-
-  for (const name of LEGACY_DATABASES) {
-    IdbDatabase.deleteDatabase(name).catch(() => {});
-  }
-}
-
 let dbPromise: Promise<IdbDatabase> | null = null;
 
-/** The shared connection; opened on first use, which also clears the legacy storage. */
+/** The shared connection; opened on first use. */
 export function getDb(): Promise<IdbDatabase> {
   if (!dbPromise) {
-    removeLegacyStorage();
     dbPromise = IdbDatabase.open(SCHEMA).catch((err) => {
       // Let the next call try again instead of keeping a failed open forever.
       dbPromise = null;

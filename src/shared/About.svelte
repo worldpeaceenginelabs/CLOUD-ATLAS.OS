@@ -18,20 +18,13 @@
     receivePastedLink(pasted);
     pasted = '';
   }
-
-  // TEMPORARY: plain new-tab open. Replace with the project's own
-  // openExternal helper (import it here and delete this function) — that one
-  // presumably knows how to open the system browser in the native build.
-  function openExternal(url: string) {
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
 </script>
 
 <div class="modal-panel half">
   <ModalHeader title="About" onClose={closeAbout} />
 
   <!-- Only this area scrolls; the link bar below stays put. -->
-  <div class="scroll">
+  <div class="glass-scroll scroll">
     <div class="textbox">
       <p class="headline">What if the world was run by You and Me?</p>
       <p class="tagline">Science fiction meets the real world.</p>
@@ -207,25 +200,25 @@
   {/if}
 
   <div class="utility-links">
-    <a href="https://worldpeaceenginelabs.org/" rel="noopener" on:click|preventDefault={() => openExternal('https://worldpeaceenginelabs.org/')}>
+    <a href="https://worldpeaceenginelabs.org/" target="_blank" rel="noopener noreferrer">
       <img class="bottomicon" style="background-color: white;" src="./icons/tree-icon.gif" alt="" title="World Peace Engine Labs" height="30" width="30">
     </a>
-    <a href="https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS" rel="noopener" on:click|preventDefault={() => openExternal('https://github.com/worldpeaceenginelabs/CLOUD-ATLAS-OS')}>
+    <a href="https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS" target="_blank" rel="noopener noreferrer">
       <img class="bottomicon" src="github-icon.svg" alt="" title="GitHub" height="30" width="30">
     </a>
-    <a href="https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/discussions" rel="noopener" on:click|preventDefault={() => openExternal('https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/discussions')}>
+    <a href="https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/discussions" target="_blank" rel="noopener noreferrer">
       <img class="bottomicon" src="chat-icon.svg" alt="" title="Developer Chat on GitHub" height="30" width="30">
     </a>
-    <a href="https://twitter.com/cloudatlasos" rel="noopener" on:click|preventDefault={() => openExternal('https://twitter.com/cloudatlasos')}>
+    <a href="https://twitter.com/cloudatlasos" target="_blank" rel="noopener noreferrer">
       <img class="bottomicon" src="x-icon.svg" alt="" title="X" height="30" width="30">
     </a>
-    <a href="https://www.youtube.com/@cloudatlasos" rel="noopener" on:click|preventDefault={() => openExternal('https://www.youtube.com/@cloudatlasos')}>
+    <a href="https://www.youtube.com/@cloudatlasos" target="_blank" rel="noopener noreferrer">
       <img class="bottomicon" src="youtube-icon.svg" alt="" title="Youtube" height="30" width="30">
     </a>
     <a
       href="https://bitcoinblockexplorers.com/address/bc1qwwdmn33g90y3vwutpj6r6q6kwrdqp00x2mfrzp"
-      rel="noopener"
-      on:click|preventDefault={() => openExternal('https://bitcoinblockexplorers.com/address/bc1qwwdmn33g90y3vwutpj6r6q6kwrdqp00x2mfrzp')}
+      target="_blank"
+      rel="noopener noreferrer"
     >
       <img class="bottomicon" src="./icons/bitcoin.png" alt="" title="Donate Bitcoin" height="30" width="30">
     </a>
@@ -241,23 +234,8 @@
 
   /* Scroll area: takes the space above the link bar */
   .scroll {
-    flex: 1 1 auto;
-    min-height: 0; /* needed so that a flex child can scroll at all */
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
     padding: 1.25rem 1.5rem 1rem;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 215, 0, 0.35) transparent;
-  }
-
-  .scroll::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  .scroll::-webkit-scrollbar-thumb {
-    background: rgba(255, 215, 0, 0.35);
-    border-radius: 3px;
+    --scrollbar-color: rgba(255, 215, 0, 0.35);
   }
 
   /* No padding of its own — .modal-panel provides the frame. */

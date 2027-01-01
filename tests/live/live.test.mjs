@@ -1,4 +1,4 @@
-// The LIVE flow end to end: the real Orchestrator.svelte in several processes against a test relay.
+// The LIVE flow end to end: the real Orchestrator.ts in several processes against a test relay.
 // Tests marked KNOWN RISK pin down what the design accepts on purpose.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -531,7 +531,7 @@ test('somebody who pays differently is not seen', async () => {
   try {
     rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
-    driver.send({ cmd: 'submit', action: 'offer', payload: { tags: [['domain', 'move'], ['model', 'ridehailing']], content: JSON.stringify({ ...DRIVER_CONTENT, anypay: ['swap'] }) } });
+    driver.send({ cmd: 'submit', action: 'offer', payload: { domain: 'move', model: 'ridehailing', content: { ...DRIVER_CONTENT, anypay: ['swap'] } } });
     await driver.waitFor((p) => p.live?.status === 'searching', 'driver searching');
     await sleep(2500);
     assert.equal(driver.live.offer, null);
@@ -1036,8 +1036,9 @@ const offerListing = (peer) =>
     cmd: 'submit',
     action: 'offer',
     payload: {
-      tags: [['domain', 'goods'], ['model', 'goods_sharing']],
-      content: JSON.stringify({ title: 'Ladder', description: 'Three metres', contact: '@me', anypay: ['share'], categoryId: 'tools-equipment', interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } }),
+      domain: 'goods',
+      model: 'goods_sharing',
+      content: { title: 'Ladder', description: 'Three metres', contact: '@me', anypay: ['share'], categoryId: 'tools-equipment', interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } },
     },
   });
 
@@ -1217,8 +1218,9 @@ const search = (peer, anypay) =>
     cmd: 'submit',
     action: 'search',
     payload: {
-      tags: [['domain', 'goods'], ['model', 'goods_sharing']],
-      content: JSON.stringify({ categoryId: 'tools-equipment', anypay, interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } }),
+      domain: 'goods',
+      model: 'goods_sharing',
+      content: { categoryId: 'tools-equipment', anypay, interactionMode: 'in_person', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } },
     },
   });
 

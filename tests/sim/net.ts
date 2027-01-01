@@ -2,7 +2,7 @@
 // the machine's actions the way the Orchestrator does. No processes, no sockets, no real time: a test runs in
 // milliseconds and can lose messages, delay them, or let a whole minute pass in one step.
 //
-// This is a development tool and is never shipped. It carries out the same actions as Orchestrator.svelte in a
+// This is a development tool and is never shipped. It carries out the same actions as Orchestrator.ts in a
 // few lines each; the process tests in tests/live remain the check that the real Orchestrator agrees with it.
 
 import {

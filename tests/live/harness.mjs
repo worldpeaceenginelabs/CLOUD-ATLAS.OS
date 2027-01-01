@@ -85,7 +85,7 @@ export class Peer {
     rmSync(dir, { recursive: true });
   }
   submit(action, content) {
-    this.send({ cmd: 'submit', action, payload: { tags: [['domain', 'move'], ['model', 'ridehailing']], content: JSON.stringify({ anypay: ['money'], ...content }) } });
+    this.send({ cmd: 'submit', action, payload: { domain: 'move', model: 'ridehailing', content: { anypay: ['money'], ...content } } });
   }
   kill() { this.proc.kill(); }
 
