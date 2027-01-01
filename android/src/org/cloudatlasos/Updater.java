@@ -124,6 +124,11 @@ final class Updater {
         return version > 0 ? new File(root(context), Long.toString(version)) : null;
     }
 
+    /** An error with its causes: a failed request may name the real one only further inside. */
+    private static String why(Throwable e) {
+        return e.getCause() == null ? e.toString() : e + " <- " + why(e.getCause());
+    }
+
     /** Installs a newer version if there is one. Whatever goes wrong, the version that is here stays. */
     static Result refresh(Context context, Progress progress) {
         // The relays are asked while GitHub is.
@@ -132,7 +137,7 @@ final class Updater {
         try {
             texts.add(readText(open(GITHUB + "?t=" + System.currentTimeMillis(), CHECK_TIMEOUT_MS).getInputStream()));
         } catch (IOException e) {
-            note(context, "no latest.json from GitHub: " + e);
+            note(context, "no latest.json from GitHub: " + why(e));
         }
         texts.addAll(search.answers(context));
 
@@ -172,7 +177,7 @@ final class Updater {
                 return Result.INSTALLED;
             } catch (IOException | GeneralSecurityException e) {
                 // This address gave nothing usable; the next one may.
-                note(context, "update failed from " + address + ": " + e);
+                note(context, "update failed from " + address + ": " + why(e));
             } finally {
                 archive.delete();
             }
@@ -232,7 +237,7 @@ final class Updater {
             try {
                 text = "{\"key\":\"" + key(app).getString("nostr") + "\",\"saved\":" + saved + "}";
             } catch (IOException | JSONException e) {
-                note(app, "no relay search: " + e);
+                note(app, "no relay search: " + why(e));
                 done.countDown();
             }
             input = text;
@@ -252,7 +257,7 @@ final class Updater {
                     try {
                         return new WebResourceResponse(Page.mime(name), "utf-8", app.getAssets().open(name));
                     } catch (IOException e) {
-                        note(app, "relay search: " + e);
+                        note(app, "relay search: " + why(e));
                         return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                     }
                 }
@@ -275,11 +280,14 @@ final class Updater {
         List<String> answers(Context context) {
             List<String> texts = new ArrayList<>();
             try {
-                if (!done.await(RELAY_SEARCH_MS, TimeUnit.MILLISECONDS)) note(context, "relay search: no answer");
+                boolean answered = done.await(RELAY_SEARCH_MS, TimeUnit.MILLISECONDS);
+                if (!answered) note(context, "relay search: no answer");
                 JSONArray found = new JSONArray(answer);
+                // Without an input there was no search, and that is noted already.
+                if (answered && input != null && found.length() == 0) note(context, "relay search: nothing found");
                 for (int i = 0; i < found.length(); i++) texts.add(found.getString(i));
             } catch (InterruptedException | JSONException e) {
-                note(context, "relay search failed: " + e);
+                note(context, "relay search failed: " + why(e));
             }
             ui.post(() -> {
                 if (view != null) view.destroy();
