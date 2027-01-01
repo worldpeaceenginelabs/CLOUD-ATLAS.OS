@@ -1,7 +1,7 @@
 ; Installer of the Windows shell. Built in GitHub Actions from the folder "out" (see .github/workflows/windows.yml).
 ; Installs for the current user only, so no administrator rights are needed.
 
-; Bump this when the Windows shell changes. The installer file is named <AppVersion>L<run number of the Actions run>.
+; The installer file is named <AppVersion>L<run number of the Actions run>.
 #define AppVersion "1.0.0"
 
 [Setup]
