@@ -117,7 +117,7 @@
 
 <style>
   /* Tooltip: always at the same place, in portrait and landscape alike — bottom right, right-aligned, just above the
-     buttons there (40px high each). It slides in from the
+     My location button (which is 40px high). It slides in from the
      right edge. A tap on it closes it. z-index 21: above the profile (19), below the details' panel (22). */
   .model-tooltip {
     position: fixed;
@@ -323,15 +323,5 @@
     color: #fff;
     font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     cursor: pointer;
-  }
-
-  /* The apps' Paste button sits above My location (CornerButtons.svelte): the tooltip moves above it, and the toast
-     above its open field. */
-  :global(body:has(.paste-btn)) .model-tooltip {
-    bottom: 98px;
-  }
-
-  :global(body:has(.paste-field)) .toast {
-    bottom: 100px;
   }
 </style>
