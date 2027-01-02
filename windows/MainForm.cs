@@ -142,6 +142,7 @@ namespace CloudAtlasOS
         const string NotStarted = "The downloaded version did not start, and there is no earlier one on this device. "
             + "Just open the app again later. It then updates itself if there is a newer version, and tries again. "
             + "Below is the diagnosis log of the app.";
+        const string Busy = "The app is just checking for a newer version. Click again in a moment.";
 
         readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
         readonly Panel notice = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black, Visible = false };
@@ -176,9 +177,11 @@ namespace CloudAtlasOS
             ForeColor = Color.LightGray,
             Font = new Font("Consolas", 9f),
         };
-        readonly Panel diagnosisButtons = new Panel { Dock = DockStyle.Bottom, Height = 44 };
+        readonly Panel diagnosisButtons = new Panel { Dock = DockStyle.Bottom, Height = 44, ForeColor = Color.White };
         readonly Button diagnosisCopy = new Button { Text = "Copy", Location = new Point(8, 8), Size = new Size(90, 28) };
-        readonly Button diagnosisClose = new Button { Text = "Close", Location = new Point(106, 8), Size = new Size(90, 28) };
+        readonly Button diagnosisPreRelease = new Button { Text = "Pre-release", Location = new Point(106, 8), Size = new Size(90, 28) };
+        readonly Button diagnosisLatest = new Button { Text = "Latest", Location = new Point(204, 8), Size = new Size(90, 28) };
+        readonly Button diagnosisClose = new Button { Text = "Close", Location = new Point(302, 8), Size = new Size(90, 28) };
         readonly Shell shell = new Shell();
         readonly string pubkeyFile = Path.Combine(Updater.Data, "pubkey");
 
@@ -209,6 +212,8 @@ namespace CloudAtlasOS
             notice.Controls.Add(noticeText);
             notice.Controls.Add(noticeBar);
             diagnosisButtons.Controls.Add(diagnosisCopy);
+            diagnosisButtons.Controls.Add(diagnosisPreRelease);
+            diagnosisButtons.Controls.Add(diagnosisLatest);
             diagnosisButtons.Controls.Add(diagnosisClose);
             diagnosis.Controls.Add(diagnosisText);
             diagnosis.Controls.Add(diagnosisTitle);
@@ -219,6 +224,8 @@ namespace CloudAtlasOS
             notice.BringToFront();
             diagnosisCopy.Click += (s, e) => Clipboard.SetText(diagnosisText.Text);
             diagnosisClose.Click += (s, e) => diagnosis.Visible = false;
+            diagnosisPreRelease.Click += async (s, e) => await UpdateAsync(Updater.PreRelease);
+            diagnosisLatest.Click += async (s, e) => await UpdateAsync(Updater.Latest);
 
             // Ctrl+Shift+D opens the diagnosis list. Here when the window has the keys; from the page, see Setup.
             KeyPreview = true;
@@ -273,7 +280,7 @@ namespace CloudAtlasOS
             {
                 if (!ready) return;
                 Wake();
-                await UpdateAsync();
+                await UpdateAsync(null);
             };
         }
 
@@ -296,7 +303,7 @@ namespace CloudAtlasOS
             await Setup(web.CoreWebView2);
             ListenForSecondStart();
             ready = true;
-            await UpdateAsync();
+            await UpdateAsync(null);
         }
 
         async Task Setup(CoreWebView2 core)
@@ -358,18 +365,43 @@ namespace CloudAtlasOS
             }
         }
 
-        /// <summary>At every start and every return to the window.</summary>
-        async Task UpdateAsync()
+        /// <summary>
+        /// At every start and every return to the window. `chosen` is the release that was clicked in the
+        /// diagnosis list, or null.
+        /// </summary>
+        async Task UpdateAsync(string chosen)
         {
+            // The buttons are there before the window is set up.
+            if (chosen != null && (checking || !ready))
+            {
+                diagnosisTitle.Text = Busy;
+                FitTitle();
+                return;
+            }
             if (checking) return;
             checking = true;
+            string name = chosen == Updater.PreRelease ? "pre-release" : "latest release";
+            if (chosen != null)
+            {
+                diagnosis.Visible = false;
+                ShowNotice("Loading the " + name + "…", -1);
+            }
             // A running app is not covered while the search goes on.
-            if (!running) ShowNotice(Checking, -1);
-            // The relays are asked while GitHub is.
-            Task<string> relaySearch = AskRelaysAsync();
-            var result = await Task.Run(() => Updater.RefreshAsync(relaySearch, percent =>
+            else if (!running) ShowNotice(Checking, -1);
+            // The relays are asked while GitHub is. A chosen release is taken from GitHub alone.
+            Task<string> relaySearch = chosen == null ? AskRelaysAsync() : null;
+            var result = await Task.Run(() => Updater.RefreshAsync(chosen, relaySearch, percent =>
                 BeginInvoke(new Action(() => ShowNotice("Updating Cloud Atlas OS… " + percent + " %", percent)))));
             checking = false;
+            if (chosen != null && result != Updater.Result.Installed)
+            {
+                notice.Visible = false;
+                ShowDiagnosis(result == Updater.Result.None ? "The " + name + " is already the version on this device."
+                    : result == Updater.Result.Missing ? "There is no " + name + " on GitHub at the moment. Nothing has changed."
+                    : "The " + name + " could not be loaded. Nothing has changed. The log below says why.",
+                    diagnosisClosable);
+                return;
+            }
             string folder = Updater.Current();
             if (folder == null)
             {

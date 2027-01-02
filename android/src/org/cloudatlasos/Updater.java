@@ -22,6 +22,7 @@ import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -57,9 +58,11 @@ import java.util.zip.ZipInputStream;
  * back. It also keeps the diagnosis list, because every other part already knows it.
  */
 final class Updater {
+    private static final String RELEASES = "https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/";
     /** Where latest.json is published besides the relays. */
-    private static final String GITHUB =
-        "https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download/latest.json";
+    static final String LATEST = RELEASES + "latest/download/latest.json";
+    /** The latest.json of the pre-release. Only "Pre-release" in the diagnosis list takes it. */
+    static final String PRE_RELEASE = RELEASES + "download/preview/latest.json";
     private static final int CHECK_TIMEOUT_MS = 5_000;
     private static final int DOWNLOAD_TIMEOUT_MS = 30_000;
     /** The relay search gives its relays 5 seconds; this also covers loading its page. */
@@ -77,8 +80,11 @@ final class Updater {
         void percent(int percent);
     }
 
-    /** What a search for updates ended with. FAILED: there is a newer version, but it could not be installed. */
-    enum Result { NONE, INSTALLED, FAILED }
+    /**
+     * What a search for updates ended with. NONE: nothing to install. MISSING: the chosen release is not on
+     * GitHub. FAILED: there is a version to take, but it could not be installed.
+     */
+    enum Result { NONE, INSTALLED, MISSING, FAILED }
 
     /** A latest.json with a valid signature. */
     private static final class Offer {
@@ -129,17 +135,22 @@ final class Updater {
         return e.getCause() == null ? e.toString() : e + " <- " + why(e.getCause());
     }
 
-    /** Installs a newer version if there is one. Whatever goes wrong, the version that is here stays. */
-    static Result refresh(Context context, Progress progress) {
-        // The relays are asked while GitHub is.
-        Search search = new Search(context);
+    /**
+     * Installs a newer version if there is one. With `chosen`, LATEST or PRE_RELEASE, it installs what that
+     * release holds, also an older version. Whatever goes wrong, the version that is here stays.
+     */
+    static Result refresh(Context context, String chosen, Progress progress) {
+        // The relays are asked while GitHub is. A chosen release is taken from GitHub alone.
+        Search search = chosen == null ? new Search(context) : null;
+        String github = chosen == null ? LATEST : chosen;
         List<String> texts = new ArrayList<>();
         try {
-            texts.add(readText(open(GITHUB + "?t=" + System.currentTimeMillis(), CHECK_TIMEOUT_MS).getInputStream()));
+            texts.add(readText(open(github + "?t=" + System.currentTimeMillis(), CHECK_TIMEOUT_MS).getInputStream()));
         } catch (IOException e) {
-            note(context, "no latest.json from GitHub: " + why(e));
+            note(context, "no latest.json from " + github + ": " + why(e));
+            if (chosen != null) return e instanceof FileNotFoundException ? Result.MISSING : Result.FAILED;
         }
-        texts.addAll(search.answers(context));
+        if (search != null) texts.addAll(search.answers(context));
 
         File root = root(context);
         long broken = number(root, "broken");
@@ -147,7 +158,8 @@ final class Updater {
         for (String text : texts) {
             try {
                 Offer offer = read(context, text);
-                if (offer.version != broken) offers.add(offer);
+                // A version that did not start is only tried again when it is chosen.
+                if (chosen != null || offer.version != broken) offers.add(offer);
             } catch (IOException | GeneralSecurityException | JSONException e) {
                 note(context, "latest.json not usable: " + e);
             }
@@ -157,10 +169,10 @@ final class Updater {
         for (Offer offer : offers) {
             if (best == null || offer.version > best.version) best = offer;
         }
-        if (best == null) return Result.NONE;
+        if (best == null) return chosen == null ? Result.NONE : Result.FAILED;
         long stored = number(root, "current");
-        if (best.version <= stored) {
-            note(context, "no newer version (newest " + best.version + ", here " + stored + ")");
+        if (chosen == null ? best.version <= stored : best.version == stored) {
+            note(context, "nothing to install (found " + best.version + ", here " + stored + ")");
             return Result.NONE;
         }
         Set<String> addresses = new LinkedHashSet<>();
@@ -333,7 +345,11 @@ final class Updater {
             .append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
         PackageInfo web = WebView.getCurrentWebViewPackage();
         text.append("WebView ").append(web == null ? "none" : web.packageName + " " + web.versionName).append('\n');
-        text.append("Web app version here: ").append(currentVersion(context)).append('\n');
+        long version = currentVersion(context);
+        text.append("Web app version here: ").append(version);
+        // The number of a version is the time it was packed, in seconds.
+        if (version > 0) text.append(" (").append(new SimpleDateFormat(TIME_FORMAT, Locale.ROOT).format(new Date(version * 1000))).append(')');
+        text.append('\n');
         text.append("LIVE ride running: ").append(Page.live ? "yes" : "no").append("\n\n");
         text.append("Events, newest first:\n");
         try {
@@ -352,7 +368,9 @@ final class Updater {
         connection.setConnectTimeout(timeout);
         connection.setReadTimeout(timeout);
         connection.setRequestProperty("Cache-Control", "no-cache");
-        if (connection.getResponseCode() != 200) throw new IOException("HTTP " + connection.getResponseCode());
+        int code = connection.getResponseCode();
+        if (code == 404) throw new FileNotFoundException("HTTP 404");
+        if (code != 200) throw new IOException("HTTP " + code);
         return connection;
     }
 

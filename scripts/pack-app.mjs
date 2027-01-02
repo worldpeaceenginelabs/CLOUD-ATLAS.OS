@@ -20,7 +20,9 @@ import { join, relative, sep } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools';
 
-const RELEASE_URL = 'https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download';
+const RELEASES = 'https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases';
+/** Where the archive is fetched from: the latest release, and the pre-release with the tag "preview". */
+const ZIP_FOLDERS = [`${RELEASES}/latest/download`, `${RELEASES}/download/preview`];
 const PUBLIC_KEY_FILE = 'update-key.pub';
 const PRIVATE_KEY_FILE = 'update-private.pem';
 const RELAYS_FILE = 'update/relays.json';
@@ -218,7 +220,7 @@ function pack(outDir) {
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, file), archive);
-  writeManifest(outDir, version, sha256, [`${RELEASE_URL}/${file}`], privateKey);
+  writeManifest(outDir, version, sha256, ZIP_FOLDERS.map((folder) => `${folder}/${file}`), privateKey);
   console.log(`${file}: ${(statSync(join(outDir, file)).size / 1048576).toFixed(1)} MB, version ${version}`);
 }
 

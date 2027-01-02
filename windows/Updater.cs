@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -26,8 +27,11 @@ namespace CloudAtlasOS
     /// </summary>
     static class Updater
     {
+        const string Releases = "https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/";
         /// <summary>Where latest.json is published besides the relays.</summary>
-        const string GitHub = "https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download/latest.json";
+        public const string Latest = Releases + "latest/download/latest.json";
+        /// <summary>The latest.json of the pre-release. Only "Pre-release" in the diagnosis list takes it.</summary>
+        public const string PreRelease = Releases + "download/preview/latest.json";
 
         static readonly TimeSpan CheckWait = TimeSpan.FromSeconds(5);
         static readonly TimeSpan DownloadWait = TimeSpan.FromSeconds(30);
@@ -48,8 +52,11 @@ namespace CloudAtlasOS
         /// <summary>The relay list of the web app, as it reported it.</summary>
         static readonly string RelaysFile = Path.Combine(Data, "relays.json");
 
-        /// <summary>What a search for updates ended with. Failed: there is a newer version, but it could not be installed.</summary>
-        public enum Result { None, Installed, Failed }
+        /// <summary>
+        /// What a search for updates ended with. None: nothing to install. Missing: the chosen release is not on
+        /// GitHub. Failed: there is a version to take, but it could not be installed.
+        /// </summary>
+        public enum Result { None, Installed, Missing, Failed }
 
         [DataContract]
         sealed class Manifest
@@ -101,29 +108,47 @@ namespace CloudAtlasOS
             return version > 0 ? Path.Combine(AppRoot, version.ToString()) : null;
         }
 
-        /// <summary>Installs a newer version if there is one. Whatever goes wrong, the version that is here stays.</summary>
-        public static async Task<Result> RefreshAsync(Task<string> relaySearch, Action<int> progress)
+        /// <summary>
+        /// Installs a newer version if there is one. With `chosen`, Latest or PreRelease, it installs what that
+        /// release holds, also an older version; there is no relay search then. Whatever goes wrong, the version
+        /// that is here stays.
+        /// </summary>
+        public static async Task<Result> RefreshAsync(string chosen, Task<string> relaySearch, Action<int> progress)
         {
+            string github = chosen ?? Latest;
             var texts = new List<string>();
             try
             {
                 using (var client = new HttpClient { Timeout = CheckWait })
                 {
-                    texts.Add(await client.GetStringAsync(GitHub + "?t=" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
-                        .ConfigureAwait(false));
+                    using (var answer = await client.GetAsync(github + "?t=" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                        .ConfigureAwait(false))
+                    {
+                        if (chosen != null && answer.StatusCode == HttpStatusCode.NotFound)
+                        {
+                            Note("no latest.json from " + github + ": HTTP 404");
+                            return Result.Missing;
+                        }
+                        answer.EnsureSuccessStatusCode();
+                        texts.Add(await answer.Content.ReadAsStringAsync().ConfigureAwait(false));
+                    }
                 }
             }
             catch (Exception e)
             {
-                Note("no latest.json from GitHub: " + Why(e));
+                Note("no latest.json from " + github + ": " + Why(e));
+                if (chosen != null) return Result.Failed;
             }
-            try
+            if (relaySearch != null)
             {
-                texts.AddRange(Json<string[]>(await relaySearch.ConfigureAwait(false)));
-            }
-            catch (Exception e)
-            {
-                Note("relay search failed: " + Why(e));
+                try
+                {
+                    texts.AddRange(Json<string[]>(await relaySearch.ConfigureAwait(false)));
+                }
+                catch (Exception e)
+                {
+                    Note("relay search failed: " + Why(e));
+                }
             }
 
             long broken = Number("broken");
@@ -133,7 +158,8 @@ namespace CloudAtlasOS
                 try
                 {
                     Manifest offer = Read(text);
-                    if (offer.Version != broken) offers.Add(offer);
+                    // A version that did not start is only tried again when it is chosen.
+                    if (chosen != null || offer.Version != broken) offers.Add(offer);
                 }
                 catch (Exception e)
                 {
@@ -142,11 +168,11 @@ namespace CloudAtlasOS
             }
             // The highest version wins; every address that any of its files names is tried.
             Manifest best = offers.OrderByDescending(offer => offer.Version).FirstOrDefault();
-            if (best == null) return Result.None;
+            if (best == null) return chosen == null ? Result.None : Result.Failed;
             long stored = CurrentVersion();
-            if (best.Version <= stored)
+            if (chosen == null ? best.Version <= stored : best.Version == stored)
             {
-                Note("no newer version (newest " + best.Version + ", here " + stored + ")");
+                Note("nothing to install (found " + best.Version + ", here " + stored + ")");
                 return Result.None;
             }
             var addresses = offers.Where(offer => offer.Version == best.Version && offer.Sha256 == best.Sha256)
@@ -296,7 +322,11 @@ namespace CloudAtlasOS
             text.AppendLine("Cloud Atlas OS " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
             text.AppendLine(RuntimeInformation.OSDescription + (Environment.Is64BitOperatingSystem ? " (64 bit)" : " (32 bit)"));
             text.AppendLine("WebView2 " + web);
-            text.AppendLine("Web app version here: " + CurrentVersion());
+            long version = CurrentVersion();
+            // The number of a version is the time it was packed, in seconds.
+            text.AppendLine("Web app version here: " + version + (version > 0
+                ? " (" + DateTimeOffset.FromUnixTimeSeconds(version).ToLocalTime().ToString(TimeFormat, CultureInfo.InvariantCulture) + ")"
+                : ""));
             text.AppendLine("Program: " + Assembly.GetExecutingAssembly().Location);
             text.AppendLine("Web app folder: " + (Current() ?? "(none)") + " - " + CanRead(Current()));
             text.AppendLine("WebView2 data folder: " + Path.Combine(Data, "webview") + " - " + CanWrite(Path.Combine(Data, "webview")));

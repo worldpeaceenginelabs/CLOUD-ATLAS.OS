@@ -34,6 +34,8 @@ public class MainActivity extends Activity implements Page.Screen {
     private static final String NOT_STARTED = "The downloaded version did not start, and there is no earlier one on "
         + "this device. Just open the app again later. It then updates itself if there is a newer version, and tries "
         + "again. Below is the diagnosis log of the app.";
+    private static final String BUSY = "The app is just checking for a newer version. Tap again in a moment.";
+    private static final String RIDING = "A LIVE ride is running. Switch the version after the ride.";
 
     private FrameLayout root;
     /** Over the page while it is not running yet, and while an update loads. */
@@ -104,7 +106,7 @@ public class MainActivity extends Activity implements Page.Screen {
     private void start() {
         startForegroundService(new Intent(this, KeepService.class));
         started = true;
-        update();
+        update(null);
     }
 
     /** A link that was tapped outside (App Links) waits for the page to take it. */
@@ -125,20 +127,43 @@ public class MainActivity extends Activity implements Page.Screen {
         Page.wake();
     }
 
-    /** At every start and every return to the screen, except while a LIVE ride runs. */
-    private void update() {
+    /**
+     * At every start and every return to the screen, except while a LIVE ride runs. `chosen` is the release that
+     * was tapped in the diagnosis list, or null.
+     */
+    private void update(String chosen) {
+        if (chosen != null && (checking || Page.live)) {
+            diagnosisTitle.setText(checking ? BUSY : RIDING);
+            return;
+        }
         if (checking) return;
         checking = true;
         Handler ui = new Handler(Looper.getMainLooper());
-        // A running app is not covered while the search goes on.
-        if (!Page.running) showNotice(CHECKING, -1);
+        String name = Updater.PRE_RELEASE.equals(chosen) ? "pre-release" : "latest release";
+        if (chosen != null) {
+            root.removeView(diagnosis);
+            showNotice("Loading the " + name + "…", -1);
+        } else if (!Page.running) {
+            // A running app is not covered while the search goes on.
+            showNotice(CHECKING, -1);
+        }
         if (Page.live) Updater.note(this, "update skipped: a LIVE ride is running");
         new Thread(() -> {
-            Updater.Result result = Page.live ? Updater.Result.NONE : Updater.refresh(this, percent ->
+            Updater.Result result = Page.live ? Updater.Result.NONE : Updater.refresh(this, chosen, percent ->
                 ui.post(() -> showNotice("Updating Cloud Atlas OS… " + percent + " %", percent)));
             ui.post(() -> {
                 checking = false;
                 if (isDestroyed()) return;
+                if (chosen != null && result != Updater.Result.INSTALLED) {
+                    hideNotice();
+                    showDiagnosis(result == Updater.Result.NONE
+                        ? "The " + name + " is already the version on this device."
+                        : result == Updater.Result.MISSING
+                        ? "There is no " + name + " on GitHub at the moment. Nothing has changed."
+                        : "The " + name + " could not be loaded. Nothing has changed. The log below says why.",
+                        diagnosisClosable);
+                    return;
+                }
                 if (Updater.current(this) == null) {
                     hideNotice();
                     showDiagnosis("Cloud Atlas OS needs an internet connection the first time you open it.", false);
@@ -231,11 +256,21 @@ public class MainActivity extends Activity implements Page.Screen {
             diagnosisClose = new Button(this);
             diagnosisClose.setText("Close");
             diagnosisClose.setOnClickListener(v -> root.removeView(diagnosis));
+            Button preRelease = new Button(this);
+            preRelease.setText("Pre-release");
+            preRelease.setOnClickListener(v -> update(Updater.PRE_RELEASE));
+            Button latest = new Button(this);
+            latest.setText("Latest");
+            latest.setOnClickListener(v -> update(Updater.LATEST));
+            LinearLayout releases = new LinearLayout(this);
+            releases.addView(preRelease);
+            releases.addView(latest);
             LinearLayout buttons = new LinearLayout(this);
             buttons.addView(copy);
             buttons.addView(diagnosisClose);
             diagnosis.addView(diagnosisTitle);
             diagnosis.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+            diagnosis.addView(releases);
             diagnosis.addView(buttons);
         }
         diagnosisTitle.setText(title);
@@ -260,7 +295,7 @@ public class MainActivity extends Activity implements Page.Screen {
         super.onResume();
         Page.hidden = false;
         if (Page.awake) Page.wake();
-        if (started) update();
+        if (started) update(null);
     }
 
     @Override
