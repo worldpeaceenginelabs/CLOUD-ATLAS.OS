@@ -186,7 +186,7 @@ interface LiveBase {
   newest: Record<string, number>;
   /**
    * Who is not taken again after an attempt that came to nothing. Rider: drivers (pubkey), for this search. Driver:
-   * a rejected rider (pubkey), or one search of a rider (pubkey:search) he accepted without a match.
+   * one search of a rider (pubkey:search) he declined, or accepted without a match.
    */
   declined: string[];
   notice: LiveNoticeCode | null;
@@ -209,6 +209,8 @@ interface LiveBase {
 export interface RiderState extends LiveBase {
   role: 'requester';
   attempt: RiderAttempt | null;
+  /** The drivers (pubkey) who have declined this search. */
+  declinedBy: string[];
 }
 
 export interface DriverState extends LiveBase {
@@ -219,11 +221,13 @@ export interface DriverState extends LiveBase {
   acceptedAt?: number;
   /** Two relays have confirmed a claim that carries the accept. */
   acceptOut?: boolean;
+  /** The searches he has declined; his claim names them, so their riders learn of it. */
+  rejected: string[];
 }
 
 export type LiveState = RiderState | DriverState;
 
-export type ClaimPurpose = 'start' | 'heartbeat' | 'accept' | 'match' | 'confirm' | 'revert';
+export type ClaimPurpose = 'start' | 'heartbeat' | 'accept' | 'match' | 'confirm' | 'revert' | 'decline';
 
 export type LiveInput =
   | { type: 'claimResult'; purpose: ClaimPurpose; ok: boolean; expiresAt: number; claimNo: number; accept?: boolean }
@@ -302,22 +306,25 @@ export const categoriesOf = (content: Record<string, any>): string[] => category
 export const anypayOf = (content: Record<string, any>): string[] =>
   Array.isArray(content?.anypay) ? content.anypay.filter((id: unknown): id is string => typeof id === 'string' && LIVE_ANYPAY_IDS.includes(id)) : [];
 
-export const vehiclesOf = (content: Record<string, any>): string[] =>
-  Array.isArray(content?.vehicleIds) ? content.vehicleIds.filter((id: unknown): id is string => typeof id === 'string' && LIVE_VEHICLE_IDS.includes(id)) : [];
+export const vehicleOf = (content: Record<string, any>): string | null =>
+  LIVE_VEHICLE_IDS.includes(content?.vehicle) ? content.vehicle : null;
 
 /** The `m` values of what a claim or request names: the same ones a relay is asked for. */
-export const matchValuesOf = (content: Record<string, any>): string[] =>
-  liveMatchValues(categoriesOf(content), anypayOf(content), vehiclesOf(content));
+export function matchValuesOf(content: Record<string, any>): string[] {
+  const vehicle = vehicleOf(content);
+  return vehicle ? liveMatchValues(categoriesOf(content), anypayOf(content), vehicle) : [];
+}
 
-/** A request and an offer fit: a common category, a common way to pay and a common vehicle. */
+/** A request and an offer fit: a common category, a common way to pay and the same vehicle. */
 export function fits(a: Record<string, any>, b: Record<string, any>): boolean {
   const categories = categoriesOf(b);
   const anypay = anypayOf(b);
-  const vehicles = vehiclesOf(b);
+  const vehicle = vehicleOf(b);
   return (
     categoriesOf(a).some((c) => categories.includes(c)) &&
     anypayOf(a).some((p) => anypay.includes(p)) &&
-    vehiclesOf(a).some((v) => vehicles.includes(v))
+    vehicle !== null &&
+    vehicleOf(a) === vehicle
   );
 }
 
@@ -352,6 +359,7 @@ export function claimBody(s: LiveState, accept?: string): string {
     winnerPubkey: status === 'matched' ? (s.peerPubkey ?? null) : null,
     winnerOfferId: s.role === 'requester' && status === 'matched' ? (s.attempt?.offerId ?? null) : null,
     winnerRequestId: s.role === 'provider' && status === 'matched' ? (s.currentOffer?.requestId ?? null) : null,
+    declines: s.role === 'provider' && s.rejected.length ? s.rejected : undefined,
     accept,
   });
 }
@@ -395,6 +403,7 @@ export function toLiveRecord(s: LiveState): LiveRecord {
     offer: s.role === 'provider' && s.currentOffer ? { requestId: s.currentOffer.requestId, content: s.currentOffer.content } : null,
     unsent: s.status === 'searching' && !!s.unsent,
     notice: s.notice,
+    declines: s.role === 'requester' ? s.declinedBy.length : 0,
     endReason: s.endReason,
     partnerBlocked: s.partnerBlocked,
     share: s.share
@@ -629,7 +638,7 @@ function onPartnerEnd(state: LiveState, input: Extract<LiveInput, { type: 'partn
   return { state: ended.state, actions: [...ended.actions, { type: 'vibrate' }] };
 }
 
-/** The driver accepted this rider and it came to nothing: not offered again for the search the rider is on. */
+/** This rider is not offered again for the search he is on: declined, or accepted without a match. */
 export function declineSearch(state: DriverState): DriverState {
   const offer = state.currentOffer!;
   return { ...state, declined: [...state.declined, `${offer.pubkey}:${searchIdOf(offer.requestId)}`] };

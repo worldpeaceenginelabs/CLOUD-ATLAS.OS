@@ -21,6 +21,9 @@ export interface NominatimResult {
     village?: string;
     state?: string;
     country?: string;
+    country_code?: string;
+    /** The region's code where OpenStreetMap has one, e.g. "CN-HK". */
+    'ISO3166-2-lvl3'?: string;
     postcode?: string;
   };
   boundingbox: [string, string, string, string];

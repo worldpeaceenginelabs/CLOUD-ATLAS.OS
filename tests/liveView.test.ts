@@ -13,7 +13,8 @@ import { PICKUP_MAX_SHIFT_M, pickupAllowed } from '../src/live/liveRoutePick';
 import { LIVE_POSITION_TTL_SECS } from '../src/live/liveTimings';
 import { addLogLine, joinLog, logText, blacklistText, deviceText, outboxText, relayStateText, relayEventView, swarmDots, LOG_MAX_LINES, type DiagData } from '../src/live/liveDiag';
 import { mapRecords } from '../src/orchestrator/appStore';
-import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, vehicleIdsOf, changeMode, NO_SELECTION, type ModelConfig } from '../src/hexmenu/domains';
+import { DOMAINS, RIDE_CARGO_CATEGORIES, detailsFor, changeMode, NO_SELECTION, type ModelConfig } from '../src/hexmenu/domains';
+import { countryCodeOf, fixedPrice, parsePrice, rideQuote, withPriceMode } from '../src/live/livePrices';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
 
@@ -64,12 +65,12 @@ test('driver without an offer listens and can stop', () => {
 });
 
 test('driver with an offer: a card with route and two buttons; while confirming no buttons', () => {
-  const offer = { requestId: 'live-requester-1', content: { location: route, vehicleIds: ['motorbike', 'car'] } };
+  const offer = { requestId: 'live-requester-1', content: { location: route, vehicle: 'motorbike', price: 27000, currency: 'VND' } };
 
   const card = liveView(record({ role: 'provider', offer }))!;
   assert.equal(card.title, 'New Ride Request');
-  assert.deepEqual(card.details.map((d) => d.label), ['Vehicle']);
-  assert.equal(card.details[0].value, 'Motorbike, Car');
+  assert.deepEqual(card.details.map((d) => d.label), ['Vehicle', 'Price']);
+  assert.deepEqual(card.details.map((d) => d.value), ['Motorbike', '27,000 VND']);
   assert.deepEqual(labels(card), ['reject:Decline', 'accept:Accept']);
 
   const confirming = liveView(record({ role: 'provider', offer, status: 'confirming' }))!;
@@ -198,15 +199,20 @@ test('claim rules: category and AnyPay tags are required and match the content; 
     tags: [['d', 'r'], ['t', `need-ridehailing-${LABEL}`], ['g', 'w3gv'], ...tags, ['expiration', String(created + life)]],
   }) as any;
   const judge = (e: any) => validateEvent(e, { nowSecs: created }).ok;
-  const content = { status: 'searching', categoryId: 'person', anypay: ['money', 'swap'], vehicleIds: ['car'] };
+  const content = { status: 'searching', categoryId: 'person', anypay: ['money', 'swap'], vehicle: 'car', price: 63000, currency: 'VND' };
   const tags = [['m', 'person:money:car'], ['m', 'person:swap:car']];
 
   assert.equal(judge(claim(content, tags, 30)), true);
   assert.equal(judge(claim(content, [], 30)), false, 'no m tag');
   assert.equal(judge(claim(content, [['m', 'person:money:car']], 30)), false, 'a way to pay is missing');
-  assert.equal(judge(claim({ ...content, vehicleIds: ['car', 'motorbike'] }, tags, 30)), false, 'a vehicle is missing in the tags');
-  assert.equal(judge(claim({ ...content, vehicleIds: undefined }, tags, 30)), false, 'no vehicle');
-  assert.equal(judge(claim({ ...content, vehicleIds: ['bus'] }, [['m', 'person:money:bus'], ['m', 'person:swap:bus']], 30)), false, 'unknown vehicle');
+  assert.equal(judge(claim({ ...content, vehicle: 'motorbike' }, tags, 30)), false, 'the tags name another vehicle');
+  assert.equal(judge(claim({ ...content, vehicle: undefined }, tags, 30)), false, 'no vehicle');
+  assert.equal(judge(claim({ ...content, vehicle: 'bus' }, [['m', 'person:money:bus'], ['m', 'person:swap:bus']], 30)), false, 'unknown vehicle');
+  assert.equal(judge(claim({ ...content, price: undefined }, tags, 30)), false, 'money without a price');
+  assert.equal(judge(claim({ ...content, price: -1 }, tags, 30)), false, 'not a price');
+  assert.equal(judge(claim({ ...content, currency: 'XXX' }, tags, 30)), false, 'unknown currency');
+  assert.equal(judge(claim({ ...content, anypay: ['swap'] }, [['m', 'person:swap:car']], 30)), false, 'a price without money');
+  assert.equal(judge(claim({ ...content, declines: ['x'] }, tags, 30)), false, 'only an offer declines');
   assert.equal(judge(claim({ ...content, categoryId: 'car' }, [['m', 'car:money:car'], ['m', 'car:swap:car']], 30)), false, 'unknown category');
   assert.equal(judge(claim(content, tags, 45)), false);
   assert.equal(judge(claim({ ...content, status: 'matched' }, tags, 45)), true);
@@ -217,11 +223,7 @@ test('claim rules: category and AnyPay tags are required and match the content; 
 const detailsComplete = (model: ModelConfig, action: 'offer' | 'search', values: Record<string, unknown>) =>
   missingFields(model, action, values, null, null).every((field) => field === 'location' || field === 'anypay');
 
-test('the vehicle: "both" stands for every vehicle, and without a choice the details are not complete', () => {
-  assert.deepEqual(vehicleIdsOf('both'), ['motorbike', 'car']);
-  assert.deepEqual(vehicleIdsOf('car'), ['car']);
-  assert.deepEqual(vehicleIdsOf(undefined), []);
-  assert.deepEqual(vehicleIdsOf('bus'), []);
+test('the vehicle: without a choice the details are not complete', () => {
   const model = DOMAINS.flatMap((d) => d.models).find((m) => m.id === 'ridehailing')!;
   for (const action of ['search', 'offer'] as const) {
     const values = action === 'search' ? { categoryId: 'person' } : { categoryIds: ['person'], plate: 'ABC 123' };
@@ -267,8 +269,30 @@ test('no relay during a ride: "Connection lost. Trying again…" in place of the
   assert.equal(liveView(record({ status: 'expired' }), 0, null, true)!.indicator, null);
 });
 
+test('the price: typed amounts, the fixed price of a country, and what a driver\'s Decline tells the rider', () => {
+  for (const [typed, currency, price] of [
+    ['27000', 'VND', 27000], ['27,000', 'VND', 27000], ['27.000', 'VND', 27000], ['1,234.50', 'USD', 1234.5], ['1.234,50', 'EUR', 1234.5],
+    ['12,50', 'EUR', 12.5], ['1.500', 'KWD', 1.5], ['0.500', 'EUR', null], ['0', 'EUR', null], ['-5', 'EUR', null], ['12e3', 'EUR', null], ['', 'EUR', null],
+  ] as const) {
+    assert.equal(parsePrice(typed, currency), price, `${typed} ${currency}`);
+  }
+  assert.equal(fixedPrice('VN', 'motorbike', 4200), 27460);
+  assert.equal(fixedPrice('VN', 'car', 1500), 30000);
+  assert.equal(fixedPrice('DE', 'motorbike', 4200), null);
+  assert.equal(countryCodeOf({ country_code: 'cn', 'ISO3166-2-lvl3': 'CN-HK' }), 'HK');
+
+  const found = { state: 'found', code: 'VN' } as const;
+  const fixed = rideQuote({ vehicle: 'motorbike', priceMode: 'fixed' }, 4200, found);
+  assert.deepEqual([fixed.price, fixed.currency], [27460, 'VND']);
+  assert.equal(withPriceMode({ priceMode: 'fixed' }, 'own', fixed).price, '27460', 'the fixed price is there to be changed');
+  assert.equal(rideQuote({ priceMode: 'fixed' }, null, found).problem, 'Choose your route first');
+
+  const request = record({ content: { location: route, vehicle: 'car', price: 63000, currency: 'VND' }, declines: 2 });
+  assert.equal(liveView(request)!.notice, '2 drivers have declined your request. To raise your price, tap Cancel Request and change it in Details.');
+});
+
 const selection = { from: route.from, to: route.to };
-const point = { location: { geometry: 'point', point: route.from }, vehicleIds: ['motorbike'] };
+const point = { location: { geometry: 'point', point: route.from }, vehicle: 'motorbike' };
 const fix = { lat: 10.31, lon: 123.88 };
 
 test('map: the chosen route starts at the confirmed pickup, keyed by the destination, before and during the ride', () => {

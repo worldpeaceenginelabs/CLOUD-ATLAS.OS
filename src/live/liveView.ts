@@ -10,6 +10,7 @@
 // rings of the other side.
 
 import { DOMAINS, RIDE_VEHICLES, detailsFor, type ModelConfig, type LocationValue } from '../hexmenu/domains';
+import { isPrice, priceLabel } from './livePrices';
 import { airDistance, distanceLabel, type Circle } from '../hexmenu/Location';
 import type { LiveRecord, LiveStart } from '../orchestrator/appStore';
 import { LIVE_PARTNER_STALE_SECS } from './liveTimings';
@@ -69,12 +70,21 @@ function findModel(modelId: string): ModelConfig | null {
   return null;
 }
 
-/** "Motorbike" or "Car" or "Motorbike, Car": the vehicles a request or offer names. */
-function vehiclesLabel(content: Record<string, any> | undefined): string | null {
-  const ids = content?.vehicleIds;
-  if (!Array.isArray(ids)) return null;
-  const names = ids.map((id) => RIDE_VEHICLES.find((v) => v.id === id)?.name).filter(Boolean);
-  return names.length ? names.join(', ') : null;
+/** "Motorbike" or "Car": the vehicle a request names. */
+const vehicleLabel = (content: Record<string, any> | undefined): string | null =>
+  RIDE_VEHICLES.find((v) => v.id === content?.vehicle)?.name ?? null;
+
+/** The price the rider has named, as a line of the ride; none for a ride that is not paid in money. */
+function priceLines(content: Record<string, any> | undefined): LiveView['details'] {
+  return isPrice(content?.price) ? [{ label: 'Price', value: priceLabel(content.price, String(content.currency)) }] : [];
+}
+
+/** What a rider is told when drivers have declined his search. */
+function declinedLine(record: LiveRecord): string | null {
+  const count = record.declines;
+  if (!count) return null;
+  const told = `${count === 1 ? '1 driver has' : `${count} drivers have`} declined your request.`;
+  return isPrice(record.content?.price) ? `${told} To raise your price, tap Cancel Request and change it in Details.` : told;
 }
 
 const pointOf = (p: { lat: number; lon: number }): Point => ({ latitude: p.lat, longitude: p.lon });
@@ -218,6 +228,7 @@ function matchView(record: LiveRecord, now: number): LiveView {
     return {
       ...EMPTY,
       title: 'Driver on the way',
+      details: priceLines(record.content),
       summary: joined(distancesLine(pickup, own ? airDistance(own.from, own.to) : null), seen(record, now)),
       shareRide: own && vehicle ? shareRideOf(own, vehicle, now) : null,
       share: shareView(record, now),
@@ -232,6 +243,7 @@ function matchView(record: LiveRecord, now: number): LiveView {
   return {
     ...EMPTY,
     title: 'Rider waiting',
+    details: priceLines(record.offer?.content),
     summary: joined(
       offered ? distancesLine(driverAt ? airDistance(driverAt, offered.from) : null, airDistance(offered.from, offered.to)) : null,
       seen(record, now),
@@ -338,7 +350,8 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
           title: 'Waiting for Driver',
           indicator: { tone: 'rider', text: 'Looking for a driver nearby…' },
           summary: own ? distancesLine(null, airDistance(own.from, own.to)) : null,
-          notice: noticeOf(record),
+          details: priceLines(record.content),
+          notice: joined(noticeOf(record), declinedLine(record)),
           buttons: [CANCEL('Cancel Request')],
         };
       case 'confirming':
@@ -346,6 +359,7 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
           ...EMPTY,
           title: 'Waiting for Driver',
           indicator: { tone: 'busy', text: 'Confirming the match…' },
+          details: priceLines(record.content),
           buttons: [CANCEL('Cancel Request')],
         };
       case 'matched':
@@ -376,8 +390,9 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
 
       const details: LiveView['details'] = [];
       if (carrying) details.push({ label: 'Carrying', value: carrying });
-      const wanted = vehiclesLabel(record.offer.content);
+      const wanted = vehicleLabel(record.offer.content);
       if (wanted) details.push({ label: 'Vehicle', value: wanted });
+      details.push(...priceLines(record.offer.content));
 
       return {
         ...EMPTY,
@@ -395,7 +410,13 @@ function viewOf(record: LiveRecord, now: number): LiveView | null {
     }
 
     case 'confirming':
-      return { ...EMPTY, title: 'Offering Rides', indicator: { tone: 'busy', text: 'Confirming with rider…' }, buttons: [CANCEL('Stop Offering')] };
+      return {
+        ...EMPTY,
+        title: 'Offering Rides',
+        indicator: { tone: 'busy', text: 'Confirming with rider…' },
+        details: priceLines(record.offer?.content),
+        buttons: [CANCEL('Stop Offering')],
+      };
 
     case 'matched':
       return { ...matchView(record, now), ...matchedControls(record) };

@@ -538,16 +538,16 @@ test('somebody who pays differently is not seen', async () => {
   } finally { close(); }
 });
 
-test('a driver of another vehicle is not seen; "both" sees every driver', async () => {
+test('a driver of another vehicle is not seen', async () => {
   const { peers: [rider, driver, driver2], close } = await setup(['rider', 'driver', 'driver']);
   try {
-    rider.submit('search', { ...RIDER_CONTENT, vehicleIds: ['motorbike'] });
+    rider.submit('search', RIDER_CONTENT);
     await rider.waitFor((p) => p.live?.status === 'searching', 'rider searching');
-    driver.submit('offer', { ...DRIVER_CONTENT, vehicleIds: ['car'] });
+    driver.submit('offer', { ...DRIVER_CONTENT, vehicle: 'car' });
     await driver.waitFor((p) => p.live?.status === 'searching', 'driver searching');
     await sleep(2500);
     assert.equal(driver.live.offer, null, 'the car driver does not see the motorbike request');
-    driver2.submit('offer', { ...DRIVER_CONTENT, vehicleIds: ['motorbike'] });
+    driver2.submit('offer', DRIVER_CONTENT);
     await driver2.waitFor((p) => p.live?.offer, 'the motorbike driver sees it');
   } finally { close(); }
 });

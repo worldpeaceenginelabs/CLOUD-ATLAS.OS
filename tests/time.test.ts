@@ -148,7 +148,7 @@ function liveEvent(createdAt: number, expiresAt: number) {
     kind: 30079,
     created_at: createdAt,
     tags: [['d', 'req1'], ...typed('need-ridehailing'), ['g', 'w3gv'], ['m', 'person:money:car'], ['expiration', String(expiresAt)]],
-    content: JSON.stringify({ status: 'searching', categoryId: 'person', anypay: ['money'], vehicleIds: ['car'] }),
+    content: JSON.stringify({ status: 'searching', categoryId: 'person', anypay: ['money'], vehicle: 'car', price: 63000, currency: 'VND' }),
   } as any;
 }
 
@@ -235,7 +235,7 @@ test('LIVE: the list of a ride keeps a second copy out, and the next ride sees t
       kind: LIVE_KIND,
       created_at: T,
       tags: [['d', 'req1'], ...typed('need-ridehailing'), ['g', 'w3gv'], ['m', 'person:money:car'], ['expiration', String(liveExpiration(T))]],
-      content: JSON.stringify({ status: 'searching', categoryId: 'person', anypay: ['money'], vehicleIds: ['car'] }),
+      content: JSON.stringify({ status: 'searching', categoryId: 'person', anypay: ['money'], vehicle: 'car', price: 63000, currency: 'VND' }),
     },
     generateSecretKey(),
   );

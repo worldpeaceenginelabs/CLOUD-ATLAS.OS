@@ -1,0 +1,43 @@
+title: "Price: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Help us get the "Fixed" price of LIVE rides right for your country. One ride per post.
+  - type: input
+    id: country
+    attributes:
+      label: Country and city
+      placeholder: "Vietnam, Da Nang"
+    validations:
+      required: true
+  - type: dropdown
+    id: vehicle
+    attributes:
+      label: Vehicle
+      options:
+        - Motorbike
+        - Car
+    validations:
+      required: true
+  - type: input
+    id: distance
+    attributes:
+      label: Distance Cloud Atlas shows at "Ride"
+      description: The straight line from pickup to drop-off, not the way by road.
+      placeholder: "4.2 km"
+    validations:
+      required: true
+  - type: input
+    id: price
+    attributes:
+      label: What the same ride costs in another app, with currency
+      placeholder: "27,000 VND"
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Name of that app
+    validations:
+      required: true

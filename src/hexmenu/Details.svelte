@@ -4,6 +4,7 @@
   import { OFFER_INTERACTION_OPTIONS, SEARCH_INTERACTION_OPTIONS, VEHICLE_DETAIL_MAX, type CategoryOption, type DetailsConfig } from './domains';
   import { supportedTimeZones, deviceTimeZone, zonedFromLocalDateTime, fieldProblem } from '../orchestrator/SharedValidationRules';
   import { openTime, closeTime } from '../orchestrator/appStore';
+  import { PRICE_REPORT_URL, priceLabel, type RideQuote } from '../live/livePrices';
 
   // The entered time as a moment (local time with offset), for the three-way view (shown by the OverlayLayer); nothing opens if no valid time is entered.
   function showTimes() {
@@ -38,6 +39,9 @@
   // question in each: what the offer IS, or how the searcher wants to take part.
   export let action: string | null = null;
 
+  /** What the price field stands for; null where no price is asked. */
+  export let quote: RideQuote | null = null;
+
   const dispatch = createEventDispatcher();
 
   $: interactionOptions =
@@ -70,6 +74,8 @@
       set('categoryId', id);
     }
   }
+
+  const PRICE_MODES = [{ id: 'own', name: 'Your Price' }, { id: 'fixed', name: 'Fixed' }] as const;
 
   function onBackdrop(e: MouseEvent) {
     if (e.target === e.currentTarget) dispatch('close');
@@ -170,6 +176,35 @@
           {/if}
         {/if}
 
+        {#if quote}
+          <label class="field-label" for="details-price">Price *</label>
+          <div class="mode-row price-modes">
+            {#each PRICE_MODES as m}
+              <button class="mode-opt choice" class:selected={quote.mode === m.id} on:click={() => set('priceMode', m.id)}>{m.name}</button>
+            {/each}
+          </div>
+          {#if quote.mode === 'own'}
+            <div class="amount">
+              <input
+                id="details-price"
+                class="text-input"
+                type="text"
+                inputmode="decimal"
+                maxlength="15"
+                value={values.price || ''}
+                on:input={(e) => set('price', e.currentTarget.value)}
+              />
+              {#if quote.currency}<span class="currency">{quote.currency}</span>{/if}
+            </div>
+          {:else if quote.price !== null && quote.currency}
+            <p class="fixed-price">{priceLabel(quote.price, quote.currency)}</p>
+          {/if}
+          {#if quote.problem}<p class="notice">{quote.problem}</p>{/if}
+          {#if quote.mode === 'fixed'}
+            <a class="report" href={PRICE_REPORT_URL} target="_blank" rel="noopener noreferrer">Price too high or too low? Tell us on GitHub</a>
+          {/if}
+        {/if}
+
         {#if schema.date?.dayOnly}
           <label class="field-label" for="details-date">{schema.date.label || 'Date & Time'}</label>
           <input
@@ -257,6 +292,21 @@
     flex: 1;
     padding: 8px 4px;
   }
+  .price-modes { margin-bottom: 8px; }
+  .amount { display: flex; align-items: center; gap: 8px; }
+  .amount .text-input { flex: 1; min-width: 0; font-size: 18px; font-weight: 700; }
+  .currency { color: #ccc; font-size: 0.85em; font-weight: 600; }
+  .fixed-price {
+    margin: 0;
+    padding: 8px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    font-size: 22px;
+    font-weight: 700;
+    text-align: center;
+  }
+  .report { display: block; margin-top: 8px; color: #2ae9c9; font-size: 0.74em; text-align: center; }
   .field-label { display: block; margin: 10px 0 6px; color: #ccc; font-size: 0.8em; font-weight: 600; }
 
   .text-input, .textarea {

@@ -16,6 +16,7 @@ import {
   liveTimings,
   none,
   noteSighting,
+  searchIdOf,
   startSharing,
   stepShared,
   takeClaim,
@@ -54,11 +55,16 @@ function onOffer(state: RiderState, input: ClaimInput, body: any, now: number): 
   // Only what fits is of interest, whatever a relay hands over.
   if (body?.status !== 'searching' || !fits(state.content, body)) return none(state);
 
-  const s = noteSighting(state, input.pubkey, now) as RiderState;
+  let s = noteSighting(state, input.pubkey, now) as RiderState;
+  // A driver who has declined this search says so in his claim.
+  const declines = Array.isArray(body.declines) && body.declines.includes(searchIdOf(claimIdOf(s)));
+  const news = declines && !s.declinedBy.includes(input.pubkey);
+  if (news) s = { ...s, declinedBy: [...s.declinedBy, input.pubkey] };
+  const unchanged = (): LiveStep => ({ state: s, actions: news ? [{ type: 'syncStore' }] : [] });
   const accept = input.accept;
   // Not taken: an accept for an earlier claim id of this session, one whose window is over, or one of a driver it already failed with.
-  if (!accept || accept.requestId !== claimIdOf(s) || now >= accept.since + liveTimings.handshakeSecs) return none(s);
-  if (s.declined.includes(input.pubkey)) return none(s);
+  if (!accept || accept.requestId !== claimIdOf(s) || now >= accept.since + liveTimings.handshakeSecs) return unchanged();
+  if (s.declined.includes(input.pubkey)) return unchanged();
 
   // The rider never waits longer than one window from now, whatever time the driver names.
   const waitUntil = Math.min(accept.since, now) + liveTimings.handshakeSecs;

@@ -74,6 +74,7 @@ import {
   type ModelConfig,
   type VehicleDetails,
 } from '../hexmenu/domains';
+import { isPrice, PRICE_CURRENCIES } from '../live/livePrices';
 import type { NostrEvent } from '../nostr';
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -855,12 +856,12 @@ const LIVE_T_TAG = /^(need|offer)-(.+)$/;
 
 /**
  * The values of a LIVE claim's `m` tags: every combination of one of its categories, one of its AnyPay methods and
- * one of its vehicles ("person:money:car"). One tag for all, because relays commonly allow only 3 tag filters per
+ * its vehicle ("person:money:car"). One tag for all, because relays commonly allow only 3 tag filters per
  * request (`t`, `g`, `m`). Asking for one's own combinations finds exactly those with a common category AND a common
- * method AND a common vehicle.
+ * method AND the same vehicle.
  */
-export function liveMatchValues(categories: readonly string[], anypay: readonly string[], vehicles: readonly string[]): string[] {
-  return categories.flatMap((c) => anypay.flatMap((p) => vehicles.map((v) => `${c}:${p}:${v}`)));
+export function liveMatchValues(categories: readonly string[], anypay: readonly string[], vehicle: string): string[] {
+  return categories.flatMap((c) => anypay.map((p) => `${c}:${p}:${vehicle}`));
 }
 
 /** The tags with this name, as a set that must equal `expected` (at least one, no doubles). */
@@ -899,9 +900,22 @@ function validateLive(event: NostrEvent, ctx: RuleContext): Verdict<Validated> {
   const categories = categoryIdsOf(content);
   if (!knownIds(categories, LIVE_CATEGORY_IDS)) return violation('LIVE claim has no known category');
   if (!knownIds(content.anypay, LIVE_ANYPAY_IDS)) return violation('LIVE claim has no known AnyPay method');
-  if (!knownIds(content.vehicleIds, LIVE_VEHICLE_IDS)) return violation('LIVE claim has no known vehicle');
-  if (!tagsMatchContent(event, 'm', liveMatchValues(categories, content.anypay, content.vehicleIds))) {
-    return violation('LIVE claim m tags do not name its categories, AnyPay methods and vehicles');
+  if (!LIVE_VEHICLE_IDS.includes(content.vehicle)) return violation('LIVE claim has no known vehicle');
+  if (!tagsMatchContent(event, 'm', liveMatchValues(categories, content.anypay, content.vehicle))) {
+    return violation('LIVE claim m tags do not name its categories, AnyPay methods and vehicle');
+  }
+
+  // A request that is paid in money names its price; no other claim has one.
+  if (match[1] === 'need' && content.anypay.includes('money')) {
+    if (!isPrice(content.price) || !PRICE_CURRENCIES.has(content.currency)) return violation('a request paid in money has no price in a known currency');
+  } else if (content.price !== undefined || content.currency !== undefined) {
+    return violation('only a request paid in money carries a price');
+  }
+
+  // A driver's claim names the searches he has declined.
+  if (content.declines !== undefined) {
+    const named = Array.isArray(content.declines) && content.declines.every((id: unknown) => typeof id === 'string' && id !== '');
+    if (match[1] !== 'offer' || !named) return violation('only an offer names declined searches, as a list of ids');
   }
 
   // A driver's claim that accepts a rider names him (p tag), and carries what only he may read (`accept`, encrypted).
@@ -1142,7 +1156,7 @@ export function fieldProblem(field: TypedField, value: unknown): string | null {
   return null;
 }
 
-export type FormField = 'title' | 'description' | 'contact' | 'category' | 'vehicle' | 'plate' | 'date' | 'anypay' | 'location';
+export type FormField = 'title' | 'description' | 'contact' | 'category' | 'vehicle' | 'plate' | 'price' | 'date' | 'anypay' | 'location';
 
 export type MissionField = 'title' | 'description' | 'brainstorming' | 'lane' | 'location';
 
@@ -1187,6 +1201,7 @@ export function missingFields(
 
   if (schema.vehicle && !filled(values.vehicle)) missing.push('vehicle');
   if (schema.vehicle?.identify && !filled(values.plate)) missing.push('plate');
+  if (schema.price && Array.isArray(anypay) && anypay.includes('money') && !(isPrice(values.price) && filled(values.currency))) missing.push('price');
   if (schema.date && action === 'offer' && !filled(values.date)) missing.push('date');
 
   if (model.anypay.length > 0 && !(Array.isArray(anypay) && anypay.length > 0 && anypay.every((id) => model.anypay.includes(id)))) {

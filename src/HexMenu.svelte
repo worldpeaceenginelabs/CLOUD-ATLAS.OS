@@ -11,7 +11,8 @@
   } from './hexmenu/domains';
   import { HEX_MESSAGES } from './hexmenu/hexMessages';
   import { missingFields } from './orchestrator/SharedValidationRules';
-  import { canOpenLocation } from './hexmenu/Location';
+  import { airDistance, canOpenLocation } from './hexmenu/Location';
+  import { pickupCountry, rideQuote, withPriceMode } from './live/livePrices';
   import { LIVE_PICKUP } from './live/liveRoutePick';
   import { recall, remember, readVehicleDetails, saveVehicleDetails } from './orchestrator/deviceStore';
   import {
@@ -412,7 +413,7 @@
       // same intent without re-entering anything.
       if (!submitReady) return;
       requestSubmit(
-        { domain: selDomain!, model: effectiveModel!.id, content: submitContent(effectiveModel!, selAction!, detailsValues, selAnypay, selLocation) },
+        { domain: selDomain!, model: effectiveModel!.id, content: submitContent(effectiveModel!, selAction!, formValues, selAnypay, selLocation) },
         selAction!,
       );
       return;
@@ -425,7 +426,9 @@
   }
 
   function onDetailsUpdate(e) {
-    detailsValues = { ...detailsValues, [e.detail.key]: e.detail.value };
+    detailsValues = e.detail.key === 'priceMode'
+      ? withPriceMode(detailsValues, e.detail.value, quote!)
+      : { ...detailsValues, [e.detail.key]: e.detail.value };
     // The driver's vehicle stays on this device.
     if (e.detail.key === 'vehicle' && detailsSchema?.vehicle?.remember) remember('vehicle', e.detail.value);
     if (detailsSchema?.vehicle?.identify) {
@@ -603,6 +606,15 @@
 
   $: detailsSchema = effectiveModel ? detailsFor(effectiveModel, selAction) : null;
 
+  // The price of a ride (live/livePrices.ts). The country of the pickup says in which currency, and what "Fixed" is;
+  // opening Details looks it up again if that failed.
+  const country = pickupCountry();
+  $: route = selLocation?.geometry === 'route' ? selLocation : null;
+  $: detailsOpen = $appStore.menuWindow === 'details';
+  $: detailsOpen, detailsSchema?.price && country.ask(route?.from ?? null);
+  $: quote = detailsSchema?.price ? rideQuote(detailsValues, route ? airDistance(route.from, route.to) : null, $country) : null;
+  $: formValues = quote ? { ...detailsValues, price: quote.price, currency: quote.currency } : detailsValues;
+
   // The in-person/online/both selector shows 'In person' as selected (`needsInPerson`, domains.ts). Re-applies after
   // every reset of detailsValues (model/domain/mode switch).
   $: if (needsInPerson(detailsSchema, selAction, detailsValues)) detailsValues = { ...detailsValues, interactionMode: 'in_person' };
@@ -667,7 +679,7 @@
   // listing makes (SharedValidationRules.missingFields). The three form hexes
   // turn green by it.
   $: missing = effectiveModel
-    ? missingFields(effectiveModel, selAction, detailsValues, selLocation, selAnypay)
+    ? missingFields(effectiveModel, selAction, formValues, selLocation, selAnypay)
     : [];
   $: detailsDone = missing.every((field) => field === 'location' || field === 'anypay');
   // An online-only choice needs no location at all: the step disappears and
@@ -972,6 +984,7 @@
       schema={detailsSchema}
       values={detailsValues}
       action={selAction}
+      quote={selAnypay.includes('money') ? quote : null}
       on:update={onDetailsUpdate}
       on:close={closeMenuWindow}
     />

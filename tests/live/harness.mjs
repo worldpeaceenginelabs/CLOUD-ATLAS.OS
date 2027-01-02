@@ -85,7 +85,10 @@ export class Peer {
     rmSync(dir, { recursive: true });
   }
   submit(action, content) {
-    this.send({ cmd: 'submit', action, payload: { domain: 'move', model: 'ridehailing', content: { anypay: ['money'], ...content } } });
+    // A rider who pays in money names a price.
+    const full = { anypay: ['money'], ...content };
+    const price = action === 'search' && full.anypay.includes('money') ? { price: 27000, currency: 'VND' } : {};
+    this.send({ cmd: 'submit', action, payload: { domain: 'move', model: 'ridehailing', content: { ...price, ...full } } });
   }
   kill() { this.proc.kill(); }
 
@@ -117,10 +120,10 @@ export async function setup(names, offsets = {}) {
 
 export const RIDER_CONTENT = {
   categoryId: 'person',
-  vehicleIds: ['motorbike', 'car'],
+  vehicle: 'motorbike',
   location: { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } },
 };
-export const DRIVER_CONTENT = { categoryIds: ['person'], vehicleIds: ['motorbike'], location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
+export const DRIVER_CONTENT = { categoryIds: ['person'], vehicle: 'motorbike', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
 
 import WebSocket from 'ws';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
@@ -148,7 +151,8 @@ export function stranger(port) {
     /** `accept`: { to, requestId } makes this a driver's claim that accepts the rider `to`. */
     claim: ({ d, t, g, body, accept }) => {
       const created_at = now();
-      const full = { categoryId: 'person', anypay: ['money'], vehicleIds: ['motorbike'], ...body };
+      const price = t.startsWith('need') ? { price: 27000, currency: 'VND' } : {};
+      const full = { categoryId: 'person', anypay: ['money'], vehicle: 'motorbike', ...price, ...body };
       const tags = [['d', d], ['t', `${t}-${LABEL}`], ['t', LABEL], ['g', g], ['m', 'person:money:motorbike'], ['expiration', String(created_at + LIVE_TTL)]];
       if (accept) {
         const { to, requestId } = accept;

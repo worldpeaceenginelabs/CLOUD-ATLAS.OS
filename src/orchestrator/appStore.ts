@@ -56,6 +56,8 @@ export interface LiveRecord {
   offer: { requestId: string; content: Record<string, unknown> } | null;
   /** Why the session is where it is when that is worth telling (a handshake that did not work out); a code the view turns into a text. */
   notice: string | null;
+  /** Rider: how many drivers have declined this search. */
+  declines?: number;
   /** Why a session that is over is over (a code the view turns into a text). */
   endReason: string | null;
   /** After a ride: the person has blocked the other side. */

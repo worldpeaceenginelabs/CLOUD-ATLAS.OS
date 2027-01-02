@@ -18,7 +18,7 @@ import {
   LIVE_EXPAND_EMPTY_INTERVAL_SECS,
   anypayOf,
   categoriesOf,
-  vehiclesOf,
+  vehicleOf,
   type DriverState,
   type LiveInput,
   type LiveState,
@@ -52,7 +52,7 @@ export function initLive(args: {
   const location = startCoordinateOf(raw);
   if (!location) return { error: 'LIVE requires a location.' };
   if (categoriesOf(args.content).length === 0) return { error: 'LIVE requires a category.' };
-  if (vehiclesOf(args.content).length === 0) return { error: 'LIVE requires a vehicle.' };
+  if (!vehicleOf(args.content)) return { error: 'LIVE requires a vehicle.' };
   if (anypayOf(args.content).length === 0) return { error: 'LIVE requires an AnyPay method.' };
 
   const base = {
@@ -79,8 +79,8 @@ export function initLive(args: {
 
   const state: LiveState =
     args.role === 'requester'
-      ? ({ ...base, role: 'requester', attempt: null } satisfies RiderState)
-      : ({ ...base, role: 'provider', candidateQueue: [], currentOffer: null } satisfies DriverState);
+      ? ({ ...base, role: 'requester', attempt: null, declinedBy: [] } satisfies RiderState)
+      : ({ ...base, role: 'provider', candidateQueue: [], currentOffer: null, rejected: [] } satisfies DriverState);
 
   return { state, actions: [{ type: 'syncStore' }, { type: 'publishClaim', purpose: 'start' }] };
 }

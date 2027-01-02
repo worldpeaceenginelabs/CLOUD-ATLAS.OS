@@ -26,7 +26,7 @@ import {
   counterTagOf,
   searchCells,
   watchedPeer,
-  vehiclesOf,
+  vehicleOf,
   matchValuesOf,
   nextDeadline,
   restoreLive,
@@ -551,7 +551,7 @@ export function createLiveRuntime(host: LiveHost) {
   function syncLiveStore() {
     if (!liveState) return;
     const record = toLiveRecord(liveState);
-    if (liveState.role === 'provider') record.vehicle = readVehicleDetails(vehiclesOf(liveState.content)[0]);
+    if (liveState.role === 'provider') record.vehicle = readVehicleDetails(vehicleOf(liveState.content)!);
     setLive(record);
     void refreshLiveNow();
   }
@@ -810,7 +810,7 @@ export function createLiveRuntime(host: LiveHost) {
 
     const pill = s.share.pill;
     // The driver's vehicle goes with every position (the event is replaceable); a rider has none.
-    const vehicle = s.role === 'provider' ? readVehicleDetails(vehiclesOf(s.content)[0]) : null;
+    const vehicle = s.role === 'provider' ? readVehicleDetails(vehicleOf(s.content)!) : null;
     const body = JSON.stringify({
       pos,
       ...(vehicle ? { vehicle } : {}),

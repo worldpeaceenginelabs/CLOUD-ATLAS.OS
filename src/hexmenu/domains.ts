@@ -97,7 +97,6 @@ export interface DetailsConfig {
   category?: { options: CategoryOption[]; multi: boolean };
   /**
    * Which vehicle: one choice that has to be made. `remember`: it is kept on this device and set again next time.
-   * The choice "both" stands for every real vehicle.
    * `identify`: the driver also says plate (required) and color of this vehicle; they are kept per vehicle.
    */
   vehicle?: { options: CategoryOption[]; remember: boolean; identify?: true };
@@ -105,6 +104,8 @@ export interface DetailsConfig {
   date?: { label?: string; dayOnly?: boolean };
   description?: { placeholder: string };
   contact?: { hint: string };
+  /** The rider names a price with the AnyPay method "Money" (see live/livePrices.ts). */
+  price?: true;
 }
 
 export interface ModelConfig {
@@ -420,13 +421,11 @@ export const RIDE_CARGO_CATEGORIES: CategoryOption[] = [
   { id: 'animal', name: 'Animal' },
 ];
 
-// The vehicles a ride is made with. Only these two exist; "both" is a choice
-// of the rider, not a vehicle (see vehicleIdsOf).
+// The vehicles a ride is made with.
 export const RIDE_VEHICLES: CategoryOption[] = [
   { id: 'motorbike', name: 'Motorbike' },
   { id: 'car', name: 'Car' },
 ];
-export const RIDE_VEHICLE_BOTH: CategoryOption = { id: 'both', name: 'Both' };
 
 /** How a driver's vehicle is recognised: only the matched rider gets it (see LivePositionMessage). */
 export interface VehicleDetails {
@@ -434,12 +433,6 @@ export interface VehicleDetails {
   color: string;
 }
 export const VEHICLE_DETAIL_MAX: Record<keyof VehicleDetails, number> = { plate: 16, color: 24 };
-
-/** The vehicles a choice stands for: "both" is all of them. Empty for no or an unknown choice. */
-export function vehicleIdsOf(choice: unknown): string[] {
-  if (choice === RIDE_VEHICLE_BOTH.id) return RIDE_VEHICLES.map((v) => v.id);
-  return RIDE_VEHICLES.some((v) => v.id === choice) ? [choice as string] : [];
-}
 
 // ─── DOMAIN / MODEL TABLE ───
 // This *is* the menu, from Row 2 down: one entry per domain, each with
@@ -522,7 +515,8 @@ export const DOMAINS: DomainConfig[] = [
           search: {
             category: { options: RIDE_CARGO_CATEGORIES, multi: false },
             // The rider says so for every ride, nothing is remembered.
-            vehicle: { options: [...RIDE_VEHICLES, RIDE_VEHICLE_BOTH], remember: false },
+            vehicle: { options: RIDE_VEHICLES, remember: false },
+            price: true,
           },
           offer: {
             category: { options: RIDE_CARGO_CATEGORIES, multi: true },
@@ -978,9 +972,12 @@ export function submitContent(
 
   // Only the category field the current schema asks for: a value left over from the other action must not travel along.
   if (schema.category) delete content[schema.category.multi ? 'categoryId' : 'categoryIds'];
-  // The vehicle travels as the list of vehicles it stands for ("both" is both of them).
-  if (schema.vehicle) content.vehicleIds = vehicleIdsOf(content.vehicle);
-  delete content.vehicle;
+  // A price travels only with a ride that is paid in money.
+  delete content.priceMode;
+  if (!schema.price || !anypay.includes('money')) {
+    delete content.price;
+    delete content.currency;
+  }
   // Recognition marks never go into the public content: they stay on this device and reach the matched rider only.
   delete content.plate;
   delete content.color;

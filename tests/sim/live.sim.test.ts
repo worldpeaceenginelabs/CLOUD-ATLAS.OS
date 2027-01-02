@@ -7,8 +7,8 @@ import { initLive, searchCells, discoveryCells, claimTags, liveTimings, restoreL
 import { cellsInParent, cells5x5, encode } from '../../src/orchestrator/geohash';
 
 const route = { geometry: 'route', from: { latitude: 10.3157, longitude: 123.8854 }, to: { latitude: 10.33, longitude: 123.9 } };
-const RIDER = { categoryId: 'person', anypay: ['money'], vehicleIds: ['motorbike', 'car'], location: route };
-const DRIVER = { categoryIds: ['person'], anypay: ['money'], vehicleIds: ['motorbike'], location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
+const RIDER = { categoryId: 'person', anypay: ['money'], vehicle: 'motorbike', price: 27000, currency: 'VND', location: route };
+const DRIVER = { categoryIds: ['person'], anypay: ['money'], vehicle: 'motorbike', location: { geometry: 'point', point: { latitude: 10.3158, longitude: 123.8855 } } };
 
 function pair() {
   const world = new SimWorld();
@@ -317,7 +317,7 @@ test('only claims with a common category, way to pay and vehicle are seen', () =
     [{ ...DRIVER, anypay: ['swap', 'money'] }, true],
     [{ ...DRIVER, categoryIds: ['food'] }, false],
     [{ ...DRIVER, anypay: ['free'] }, false],
-    [{ ...DRIVER, vehicleIds: ['car'] }, true],
+    [{ ...DRIVER, vehicle: 'car' }, false],
   ] as const) {
     const world = new SimWorld();
     const rider = world.peer('rider');
@@ -330,29 +330,27 @@ test('only claims with a common category, way to pay and vehicle are seen', () =
   }
 });
 
-test('the vehicle decides: a rider only sees and is seen by drivers of a vehicle he named', () => {
-  for (const [riderVehicles, driverVehicle, seen] of [
-    [['motorbike'], 'motorbike', true],
-    [['motorbike'], 'car', false],
-    [['car'], 'motorbike', false],
-    [['car'], 'car', true],
-    [['motorbike', 'car'], 'motorbike', true],
-    [['motorbike', 'car'], 'car', true],
+test('the vehicle decides: a rider only sees and is seen by drivers of the vehicle he named', () => {
+  for (const [riderVehicle, driverVehicle, seen] of [
+    ['motorbike', 'motorbike', true],
+    ['motorbike', 'car', false],
+    ['car', 'motorbike', false],
+    ['car', 'car', true],
   ] as const) {
     const world = new SimWorld();
     const rider = world.peer('rider');
     const driver = world.peer('driver');
-    rider.start('requester', { ...RIDER, vehicleIds: [...riderVehicles] });
-    driver.start('provider', { ...DRIVER, vehicleIds: [driverVehicle] } as any);
+    rider.start('requester', { ...RIDER, vehicle: riderVehicle });
+    driver.start('provider', { ...DRIVER, vehicle: driverVehicle } as any);
     world.advance(2);
-    assert.equal(!!d(driver).currentOffer, seen, `${riderVehicles} / ${driverVehicle}`);
-    assert.equal(rider.state!.seen.length, seen ? 1 : 0, `${riderVehicles} / ${driverVehicle}`);
+    assert.equal(!!d(driver).currentOffer, seen, `${riderVehicle} / ${driverVehicle}`);
+    assert.equal(rider.state!.seen.length, seen ? 1 : 0, `${riderVehicle} / ${driverVehicle}`);
   }
 });
 
-test('every claim, the withdrawn one included, names category and way to pay', () => {
+test('every claim, the withdrawn one included, names category, way to pay and vehicle', () => {
   const { world, rider } = pair();
-  const expected = ['person:money:motorbike', 'person:money:car'];
+  const expected = ['person:money:motorbike'];
   assert.deepEqual(claimOf(world, 'rider', 'requester').m, expected);
   assert.deepEqual(claimTags(rider.state!, 1).filter((t) => t[0] === 'm'), expected.map((v) => ['m', v]));
   rider.feed({ type: 'cancel' });
@@ -360,7 +358,7 @@ test('every claim, the withdrawn one included, names category and way to pay', (
 });
 
 test('a session without category, AnyPay or vehicle does not start', () => {
-  for (const content of [{ location: route, anypay: ['money'], vehicleIds: ['car'] }, { location: route, categoryId: 'person', vehicleIds: ['car'] }, { location: route, categoryId: 'person', anypay: ['money'] }]) {
+  for (const content of [{ location: route, anypay: ['money'], vehicle: 'car' }, { location: route, categoryId: 'person', vehicle: 'car' }, { location: route, categoryId: 'person', anypay: ['money'] }]) {
     const out = initLive({ role: 'requester', model: 'ridehailing', content, ownPubkey: 'x', dTag: 'x' });
     assert.ok('error' in out);
   }
@@ -412,15 +410,16 @@ test('a request without a heartbeat disappears after 30 s', () => {
   assert.equal(d(driver).currentOffer, null);
 });
 
-test('a rejected rider is not shown again in this session, also under a new claim id, and nothing is sent', () => {
+test('a declined search is not shown again, also under a new claim id, and the rider learns of it once per driver', () => {
   const { world, rider, driver } = pair();
   const claims = driver.claimsPublished;
   driver.feed({ type: 'userReject' });
   assert.equal(d(driver).currentOffer, null);
-  assert.equal(driver.claimsPublished, claims);
+  assert.equal(driver.claimsPublished, claims + 1, 'the claim that names the declined search');
   assert.equal(world.positionLog.length, 0);
   world.advance(22);
   assert.equal(d(driver).currentOffer, null, 'the heartbeat does not bring it back');
+  assert.deepEqual(r(rider).declinedBy, ['driver'], 'counted once, however often the claim arrives');
   rider.state = { ...r(rider), claimNo: 1 };
   world.advance(22);
   assert.equal(claimOf(world, 'rider').d, 'live-requester-rider.1');

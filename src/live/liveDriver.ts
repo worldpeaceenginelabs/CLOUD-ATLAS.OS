@@ -135,7 +135,7 @@ function onRequest(state: DriverState, input: ClaimInput, body: any, now: number
   if (body?.status === 'cancelled') return dropCandidate(state, input.pubkey, 'request_withdrawn');
   if (body?.status === 'matched') return dropCandidate(state, input.pubkey);
   if (body?.status !== 'searching' || !fits(body, state.content)) return none(state);
-  if (state.declined.includes(input.pubkey) || state.declined.includes(`${input.pubkey}:${searchIdOf(input.requestId)}`)) return none(state);
+  if (state.declined.includes(`${input.pubkey}:${searchIdOf(input.requestId)}`)) return none(state);
 
   const loc = body?.location as LocationValue | undefined;
   if (loc?.geometry === 'route' && (!isCoordinate(loc.from) || !isCoordinate(loc.to))) return none(state);
@@ -218,8 +218,10 @@ export function stepDriver(state: DriverState, input: LiveInput, now: number | n
     case 'userReject': {
       const offer = state.currentOffer;
       if (state.status !== 'searching' || !offer) return none(state);
-      // Not shown again. The rider is not told: there is nothing he would do with it.
-      return advanceQueue({ ...state, declined: [...state.declined, offer.pubkey], currentOffer: null });
+      // Not shown again for this search. The claim tells the rider, who may search again with another price.
+      const declined = declineSearch(state);
+      const next = advanceQueue({ ...declined, rejected: [...declined.rejected, searchIdOf(offer.requestId)], currentOffer: null });
+      return { state: next.state, actions: [{ type: 'publishClaim', purpose: 'decline' }, ...next.actions] };
     }
 
     case 'cancel': {
