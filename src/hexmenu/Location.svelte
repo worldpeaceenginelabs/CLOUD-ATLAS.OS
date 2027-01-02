@@ -115,11 +115,6 @@
   </div>
 </div>
 
-{#if $view.notice}
-  <div class="zoom-required">
-    {$view.notice}
-  </div>
-{/if}
 <style>
   /* Sits in the middle of the left half (top half in portrait) — the
      half that belongs to the menu. Glass and the rest come from .modal-panel. */
@@ -317,34 +312,5 @@
   .error {
     color: #e05252;
     text-align: center;
-  }
-
-  .zoom-required {
-    /* On the middle of the globe: --globe-x across in landscape (see .cesium-layer in App.svelte). */
-    position: fixed;
-    top: 50%;
-    left: var(--globe-x);
-    transform: translate(-50%, -50%);
-    z-index: 9999;
-
-    padding: 10px 16px;
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: var(--glass-radius);
-
-
-    color: rgba(255, 255, 255, 0.9);
-    font-size: 0.9rem;
-    white-space: nowrap;
-  }
-
-  /* Portrait: two thirds down. */
-  @media (orientation: portrait) {
-    .zoom-required {
-      top: 66.6667%;
-      left: 50%;
-    }
   }
 </style>

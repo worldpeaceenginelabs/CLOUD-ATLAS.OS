@@ -7,7 +7,7 @@
   // Dumb: it reads the Store, and what the person taps goes back through
   // the named functions of appStore.ts. OverlayLayer.svelte shows it.
   // -----------------------------------------------------------------------
-  import { appStore, closeToast, closeNeedApp, declineLink, acceptOfferedLink, confirmMenuSwitch, declineMenuSwitch, requestAbort, showTooltip, requestBlock, closeBlockQuestion } from './orchestrator/appStore';
+  import { appStore, closeToast, closeStatus, closeNeedApp, declineLink, acceptOfferedLink, confirmMenuSwitch, declineMenuSwitch, requestAbort, showTooltip, requestBlock, closeBlockQuestion } from './orchestrator/appStore';
   import { shortLink } from './shared/windowLock';
   import { platform } from './shared/shell';
   import ModalHeader from './shared/ModalHeader.svelte';
@@ -22,32 +22,41 @@
   /** The LiveView is on screen: everything about a LIVE ride is said there, and the pill is not shown. */
   $: liveScreen = !!($appStore.live || $appStore.liveStart);
 
-  $: statusVisible = !liveScreen && ($appStore.inFlight || !!$appStore.lastError);
+  $: statusVisible = !liveScreen && (($appStore.inFlight && !$appStore.statusHidden) || !!$appStore.lastError);
 </script>
 
-{#if $appStore.tooltip}
-  <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
-  <div class="model-tooltip" on:click={() => showTooltip(null)}>
-    <p class="desc">{$appStore.tooltip.description}</p>
-    <p class="ex">{$appStore.tooltip.examples}</p>
-  </div>
-{/if}
+<!-- Bottom to top: the tooltip, the status pill, the toast. What is not there leaves no gap. -->
+<div class="messages">
+  {#if $appStore.tooltip}
+    <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
+    <div class="message model-tooltip" on:click={() => showTooltip(null)}>
+      <p class="desc">{$appStore.tooltip.description}</p>
+      <p class="ex">{$appStore.tooltip.examples}</p>
+    </div>
+  {/if}
 
-{#if statusVisible}
-  <div class="orchestrator-status">
-    {#if $appStore.inFlight}
-      <span class="row busy">{$appStore.busyText ?? 'Synchronizing…'}</span>
+  {#if statusVisible}
+    <!-- A tap closes it; what is running goes on. -->
+    <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
+    <div class="message orchestrator-status" on:click={closeStatus}>
+      {#if $appStore.inFlight}
+        <span class="row busy">{$appStore.busyText ?? 'Synchronizing…'}</span>
 
-      {#if !$appStore.publishing}
-        <button class="abort" on:click={requestAbort}>Abort</button>
+        {#if !$appStore.publishing}
+          <button class="abort" on:click|stopPropagation={requestAbort}>Abort</button>
+        {/if}
       {/if}
-    {/if}
 
-    {#if $appStore.lastError}
-      <span class="row error">{$appStore.lastError}</span>
-    {/if}
-  </div>
-{/if}
+      {#if $appStore.lastError}
+        <span class="row error">{$appStore.lastError}</span>
+      {/if}
+    </div>
+  {/if}
+
+  {#if $appStore.toast}
+    <button class="message toast" aria-live="polite" on:click={closeToast}>{$appStore.toast}</button>
+  {/if}
+</div>
 
 <!-- The app was opened with a link while this window runs. -->
 {#if $appStore.offeredLink}
@@ -111,25 +120,31 @@
   </div>
 {/if}
 
-{#if $appStore.toast}
-  <button class="toast" aria-live="polite" on:click={closeToast}>{$appStore.toast}</button>
-{/if}
-
 <style>
-  /* Tooltip: always at the same place, in portrait and landscape alike — bottom right, right-aligned, just above the
-     My location button (which is 40px high). It slides in from the
-     right edge. A tap on it closes it. z-index 21: above the profile (19), below the details' panel (22). */
-  .model-tooltip {
-    position: fixed;
-    z-index: 21;
-    pointer-events: auto;
-
-    left: 0;
+  /* Everything said above the corner buttons: one stack, bottom right, in portrait and landscape alike, just above the
+     My location button (40px high) and, in the apps, above Paste a link. No z-index of its own, so each message keeps
+     its own. */
+  .messages {
+    position: absolute;
     right: 0;
     bottom: 50px;
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 10px;
+    pointer-events: none;
+  }
 
-    margin-left: auto;
+  :global(body:has(.paste-btn)) .messages {
+    bottom: 98px;
+  }
+
+  /* One look for all of them: it slides in from the right edge, and a tap closes it. */
+  .message {
+    position: relative;
     max-width: 320px;
+    pointer-events: auto;
+    cursor: pointer;
 
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
@@ -141,14 +156,14 @@
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     font-size: 0.82em;
     line-height: 1.4;
-    color: #ddd;
+    color: #fff;
     text-align: center;
 
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-    animation: tooltip-in 150ms ease-out;
+    animation: message-in 150ms ease-out;
   }
 
-  @keyframes tooltip-in {
+  @keyframes message-in {
     from {
       opacity: 0;
       transform: translateX(24px);
@@ -160,9 +175,15 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .model-tooltip {
+    .message {
       animation: none;
     }
+  }
+
+  /* Above the profile (19), below the details' panel (22). */
+  .model-tooltip {
+    z-index: 21;
+    color: #ddd;
   }
 
   .model-tooltip .desc {
@@ -177,31 +198,15 @@
   }
 
   .orchestrator-status {
-    position: fixed;
-    left: 50%;
-    bottom: 1.5em;
-    transform: translateX(-50%);
     z-index: 30;
     display: flex;
     align-items: center;
     gap: 0.75em;
-    padding: 0.5em 1em;
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: var(--glass-border);
-    border-radius: 999px;
-    color: #fff;
-    font: 0.8em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    font-weight: 600;
   }
 
   .row {
     white-space: nowrap;
-  }
-
-  .row.busy {
-    color: #2ae9c9;
   }
 
   .row.error {
@@ -307,21 +312,7 @@
   }
 
   .toast {
-    position: fixed;
-    left: 0;
-    right: 0;
-    margin: 0 auto;
-    bottom: 5.5em;
     z-index: 10001;
-    width: fit-content;
-    padding: 0.7em 1.2em;
-    border-radius: 999px;
-    border: var(--glass-border);
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    color: #fff;
-    font: 0.9em -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    cursor: pointer;
+    font-weight: 600;
   }
 </style>

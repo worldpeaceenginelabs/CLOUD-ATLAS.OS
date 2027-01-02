@@ -283,8 +283,9 @@ test('the price: typed amounts, the fixed price of a country, and what a driver\
 
   const found = { state: 'found', code: 'VN' } as const;
   const fixed = rideQuote({ vehicle: 'motorbike', priceMode: 'fixed' }, 4200, found);
-  assert.deepEqual([fixed.price, fixed.currency], [27460, 'VND']);
-  assert.equal(withPriceMode({ priceMode: 'fixed' }, 'own', fixed).price, '27460', 'the fixed price is there to be changed');
+  // 4.2 km in a straight line are taken as 5.46 km of road.
+  assert.deepEqual([fixed.price, fixed.currency], [32878, 'VND']);
+  assert.equal(withPriceMode({ priceMode: 'fixed' }, 'own', fixed).price, '32878', 'the fixed price is there to be changed');
   assert.equal(rideQuote({ priceMode: 'fixed' }, null, found).problem, 'Choose your route first');
 
   const request = record({ content: { location: route, vehicle: 'car', price: 63000, currency: 'VND' }, declines: 2 });

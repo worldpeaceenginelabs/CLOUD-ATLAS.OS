@@ -13,7 +13,7 @@ export const PRICE_REPORT_URL = 'https://github.com/worldpeaceenginelabs/CLOUD-A
 
 /**
  * Every country with its currency, and the fixed price where there is one: only prices checked against what is charged
- * there. The distance is the straight line from pickup to drop-off, as the ride shows it.
+ * there. The prices are per kilometre of road.
  */
 export const PRICES: Readonly<Record<string, { currency: string; motorbike?: Tariff; car?: Tariff }>> = {
   AD: { currency: 'EUR' },
@@ -274,6 +274,9 @@ export const isPrice = (value: unknown): value is number => typeof value === 'nu
 /** Large amounts in whole units, small ones to the cent. */
 const rounded = (amount: number): number => (amount >= 100 ? Math.round(amount) : Math.round(amount * 100) / 100);
 
+/** How much longer the road is than the straight line from pickup to drop-off. */
+const ROAD_PER_STRAIGHT = 1.3;
+
 /** The fixed price of a ride of this length; null where the country has none for this vehicle. */
 export function fixedPrice(country: string, vehicle: string, meters: number): number | null {
   const tariff = PRICES[country]?.[vehicle as 'motorbike' | 'car'];
@@ -368,7 +371,7 @@ export function rideQuote(values: Record<string, unknown>, meters: number | null
   const { currency } = entry;
   if (mode === 'fixed') {
     if (typeof values.vehicle !== 'string') return { mode, currency, price: null, problem: 'Choose your vehicle first' };
-    const price = fixedPrice((country as { code: string }).code, values.vehicle, meters);
+    const price = fixedPrice((country as { code: string }).code, values.vehicle, meters * ROAD_PER_STRAIGHT);
     return { mode, currency, price, problem: price === null ? 'No fixed price for your country yet' : null };
   }
 

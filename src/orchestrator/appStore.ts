@@ -358,6 +358,8 @@ export interface AppState {
   openRequest: OpenRequest | null;
   /** Last user-facing validation/operational error, if any (e.g. a lead-time violation on publish). Cleared on the next successful operation. */
   lastError: string | null;
+  /** The person has closed the status pill of the running workflow. */
+  statusHidden: boolean;
   /** This client's own public key, once known (set once, right after the Nostr client is created) — lets any reader determine "am I the author of this record" without talking to Nostr itself. */
   ownPubkey: string | null;
   /** True once a key was imported and saved: the running Nostr client still uses the old key, the app has to be reloaded. */
@@ -467,6 +469,7 @@ const initialState: AppState = {
   listingView: null,
   openRequest: null,
   lastError: null,
+  statusHidden: false,
   ownPubkey: null,
   reloadRequired: false,
   keyImportError: null,
@@ -637,12 +640,13 @@ export function setRelaysLost(lost: boolean) {
 
 /** A workflow begins; `publishing` ones cannot be aborted. */
 export function startWorkflow(publishing: boolean) {
-  appStore.update((s) => ({ ...s, inFlight: true, publishing, lastError: null }));
+  appStore.update((s) => ({ ...s, inFlight: true, publishing, lastError: null, statusHidden: false }));
 }
 
 /** The workflow is over; `error`: why it failed. */
 export function stopWorkflow(error: string | null) {
-  appStore.update((s) => ({ ...s, inFlight: false, publishing: false, busyText: null, lastError: error }));
+  appStore.update((s) => ({ ...s, inFlight: false, publishing: false, busyText: null, lastError: error, statusHidden: false }));
+  if (error) expireError();
 }
 
 /** HexMenu locked itself with the tap on submit (requestSubmit); this lets go once the submit is dealt with. */
@@ -673,6 +677,21 @@ export function finishMissionSave(nonce: number, saved: boolean) {
 /** A message in the status pill that does not end a running workflow. */
 export function showError(message: string) {
   appStore.update((s) => ({ ...s, lastError: message }));
+  expireError();
+}
+
+const ERROR_MS = 6000;
+let errorTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** An error in the status pill goes away by itself. */
+function expireError() {
+  clearTimeout(errorTimer);
+  errorTimer = setTimeout(clearError, ERROR_MS);
+}
+
+/** A tap on the status pill: its error is gone, and a running workflow goes on without it. */
+export function closeStatus() {
+  appStore.update((s) => ({ ...s, lastError: null, statusHidden: s.inFlight }));
 }
 
 // ─── Listings and missions: the one place where the drawn ones change ───
@@ -789,7 +808,7 @@ export function closeNeedApp() {
   appStore.update((s) => ({ ...s, needApp: null }));
 }
 
-const TOAST_MS = 6000;
+const TOAST_MS = 3000;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
 export function showToast(text: string) {

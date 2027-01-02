@@ -9,7 +9,7 @@
 
 import { readable, writable, type Readable } from 'svelte/store';
 import { globe, location as deviceLocation } from '../cesium/api';
-import type { MissionLocation } from '../orchestrator/appStore';
+import { showToast, type MissionLocation } from '../orchestrator/appStore';
 import { search as searchAddress, reverse, formatShortAddress, type NominatimResult } from '../services/nominatimService';
 
 type Point = { latitude: number; longitude: number };
@@ -162,7 +162,6 @@ export interface LocationView {
   cards: CardView[];
   distance: string | null;
   buttons: { id: ButtonId; label: string; primary: boolean }[];
-  notice: string;
 }
 
 export type LocationResult =
@@ -198,8 +197,6 @@ export function createLocation(options: LocationOptions) {
   let status: RouteStep = 'locating';
   let errorMessage = '';
 
-  let notice = '';
-  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   let fromCoords: LocalCoords | null = null;
   /** Where the GPS puts the rider: the middle of the circle the pickup may move in. */
@@ -296,7 +293,7 @@ export function createLocation(options: LocationOptions) {
       buttons.push({ id: 'back', label: 'Cancel', primary: false });
     }
 
-    return { title, text, error: status === 'error', search, cards, distance, buttons, notice };
+    return { title, text, error: status === 'error', search, cards, distance, buttons };
   }
 
   const view = writable<LocationView>(describe());
@@ -308,17 +305,8 @@ export function createLocation(options: LocationOptions) {
     queueMicrotask(fillAddresses);
   }
 
-  function showNotice(text: string): void {
-    notice = text;
-    if (noticeTimer) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => {
-      notice = '';
-      commit();
-    }, 3000);
-  }
-
   function requireZoom(): void {
-    showNotice('Zoom in closer to pick a precise location.');
+    showToast('Zoom in closer to pick a precise location.');
     commit();
   }
 
@@ -406,7 +394,7 @@ export function createLocation(options: LocationOptions) {
   function checkPickup(coords: LocalCoords): boolean {
     if (!pickup) return true;
     if (gpsCoords && pickup.allowed(gpsCoords, coords)) return true;
-    showNotice(pickup.tooFar);
+    showToast(pickup.tooFar);
     return false;
   }
 
@@ -742,7 +730,6 @@ export function createLocation(options: LocationOptions) {
     clearArea();
     globe.pick.disable();
     globe.pick.area.disable();
-    if (noticeTimer) clearTimeout(noticeTimer);
   }
 
   const readable: Readable<LocationView> = { subscribe: view.subscribe };
