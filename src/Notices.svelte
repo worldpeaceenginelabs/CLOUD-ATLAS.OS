@@ -15,7 +15,7 @@
   // The newest release carries both files under these names.
   const RELEASE = 'https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/latest/download';
   const ANDROID_FILE = `${RELEASE}/CloudAtlasOS.apk`;
-  const WINDOWS_FILE = `${RELEASE}/CloudAtlasOS-Setup.exe`;
+  const WINDOWS_FILE = `${RELEASE}/CloudAtlasOS-Setup-1.0.1L40.exe`;
 
   const onIOS = platform() === 'ios';
 
