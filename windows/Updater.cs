@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -30,8 +29,6 @@ namespace CloudAtlasOS
         const string Releases = "https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/";
         /// <summary>Where latest.json is published besides the relays.</summary>
         public const string Latest = Releases + "latest/download/latest.json";
-        /// <summary>The latest.json of the pre-release. Only "Pre-release" in the diagnosis list takes it.</summary>
-        public const string PreRelease = Releases + "download/preview/latest.json";
 
         static readonly TimeSpan CheckWait = TimeSpan.FromSeconds(5);
         static readonly TimeSpan DownloadWait = TimeSpan.FromSeconds(30);
@@ -52,11 +49,8 @@ namespace CloudAtlasOS
         /// <summary>The relay list of the web app, as it reported it.</summary>
         static readonly string RelaysFile = Path.Combine(Data, "relays.json");
 
-        /// <summary>
-        /// What a search for updates ended with. None: nothing to install. Missing: the chosen release is not on
-        /// GitHub. Failed: there is a version to take, but it could not be installed.
-        /// </summary>
-        public enum Result { None, Installed, Missing, Failed }
+        /// <summary>What a search for updates ended with. None: nothing to install. Failed: a version could not be installed.</summary>
+        public enum Result { None, Installed, Failed }
 
         [DataContract]
         sealed class Manifest
@@ -109,35 +103,33 @@ namespace CloudAtlasOS
         }
 
         /// <summary>
-        /// Installs a newer version if there is one. With `chosen`, Latest or PreRelease, it installs what that
-        /// release holds, also an older version; there is no relay search then. Whatever goes wrong, the version
+        /// Installs a newer version if there is one. `chosen` is null for the automatic search, Latest for the
+        /// latest release, also if it is older than what is here, or the link to a ZIP file, whose latest.json
+        /// lies next to it. There is a relay search only for the automatic one. Whatever goes wrong, the version
         /// that is here stays.
         /// </summary>
         public static async Task<Result> RefreshAsync(string chosen, Task<string> relaySearch, Action<int> progress)
         {
-            string github = chosen ?? Latest;
+            bool latest = chosen == Latest;
+            string link = latest ? null : chosen;
+            if (link != null && !Regex.IsMatch(link, @"^https://\S+\.zip\z"))
+            {
+                Note("not an https:// link to a ZIP file: " + link);
+                return Result.Failed;
+            }
+            string source = link == null ? Latest : link.Substring(0, link.LastIndexOf('/') + 1) + "latest.json";
             var texts = new List<string>();
             try
             {
                 using (var client = new HttpClient { Timeout = CheckWait })
                 {
-                    using (var answer = await client.GetAsync(github + "?t=" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
-                        .ConfigureAwait(false))
-                    {
-                        if (chosen != null && answer.StatusCode == HttpStatusCode.NotFound)
-                        {
-                            Note("no latest.json from " + github + ": HTTP 404");
-                            return Result.Missing;
-                        }
-                        answer.EnsureSuccessStatusCode();
-                        texts.Add(await answer.Content.ReadAsStringAsync().ConfigureAwait(false));
-                    }
+                    texts.Add(await client.GetStringAsync(source + "?t=" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                        .ConfigureAwait(false));
                 }
             }
             catch (Exception e)
             {
-                Note("no latest.json from " + github + ": " + Why(e));
-                if (chosen != null) return Result.Failed;
+                Note("no latest.json from " + source + ": " + Why(e));
             }
             if (relaySearch != null)
             {
@@ -170,13 +162,16 @@ namespace CloudAtlasOS
             Manifest best = offers.OrderByDescending(offer => offer.Version).FirstOrDefault();
             if (best == null) return chosen == null ? Result.None : Result.Failed;
             long stored = CurrentVersion();
-            if (chosen == null ? best.Version <= stored : best.Version == stored)
+            // Only the latest release may go back to an older version: old archives carry a valid signature too.
+            if (latest ? best.Version == stored : best.Version <= stored)
             {
                 Note("nothing to install (found " + best.Version + ", here " + stored + ")");
                 return Result.None;
             }
-            var addresses = offers.Where(offer => offer.Version == best.Version && offer.Sha256 == best.Sha256)
-                .SelectMany(offer => offer.Zip).Distinct();
+            // A link is fetched from where it points, not from the addresses in its latest.json.
+            var addresses = link != null ? new[] { link }
+                : offers.Where(offer => offer.Version == best.Version && offer.Sha256 == best.Sha256)
+                    .SelectMany(offer => offer.Zip).Distinct().ToArray();
             string download = Path.Combine(AppRoot, "download.tmp");
             foreach (string address in addresses)
             {

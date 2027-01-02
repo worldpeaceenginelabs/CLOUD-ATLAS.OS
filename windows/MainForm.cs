@@ -177,11 +177,19 @@ namespace CloudAtlasOS
             ForeColor = Color.LightGray,
             Font = new Font("Consolas", 9f),
         };
-        readonly Panel diagnosisButtons = new Panel { Dock = DockStyle.Bottom, Height = 44, ForeColor = Color.White };
-        readonly Button diagnosisCopy = new Button { Text = "Copy", Location = new Point(8, 8), Size = new Size(90, 28) };
-        readonly Button diagnosisPreRelease = new Button { Text = "Pre-release", Location = new Point(106, 8), Size = new Size(90, 28) };
-        readonly Button diagnosisLatest = new Button { Text = "Latest", Location = new Point(204, 8), Size = new Size(90, 28) };
-        readonly Button diagnosisClose = new Button { Text = "Close", Location = new Point(302, 8), Size = new Size(90, 28) };
+        readonly Panel diagnosisButtons = new Panel { Dock = DockStyle.Bottom, Height = 96, ForeColor = Color.White };
+        readonly Label diagnosisLinkLabel = new Label { Text = "Link to the ZIP file", Location = new Point(8, 6), Size = new Size(380, 18) };
+        readonly TextBox diagnosisLink = new TextBox
+        {
+            Location = new Point(8, 27),
+            Size = new Size(380, 23),
+            BackColor = Color.White,
+            ForeColor = Color.Black,
+        };
+        readonly Button diagnosisLoad = new Button { Text = "Load", Location = new Point(396, 24), Size = new Size(90, 28) };
+        readonly Button diagnosisCopy = new Button { Text = "Copy", Location = new Point(8, 60), Size = new Size(90, 28) };
+        readonly Button diagnosisLatest = new Button { Text = "Latest", Location = new Point(106, 60), Size = new Size(90, 28) };
+        readonly Button diagnosisClose = new Button { Text = "Close", Location = new Point(204, 60), Size = new Size(90, 28) };
         readonly Shell shell = new Shell();
         readonly string pubkeyFile = Path.Combine(Updater.Data, "pubkey");
 
@@ -212,7 +220,9 @@ namespace CloudAtlasOS
             notice.Controls.Add(noticeText);
             notice.Controls.Add(noticeBar);
             diagnosisButtons.Controls.Add(diagnosisCopy);
-            diagnosisButtons.Controls.Add(diagnosisPreRelease);
+            diagnosisButtons.Controls.Add(diagnosisLinkLabel);
+            diagnosisButtons.Controls.Add(diagnosisLink);
+            diagnosisButtons.Controls.Add(diagnosisLoad);
             diagnosisButtons.Controls.Add(diagnosisLatest);
             diagnosisButtons.Controls.Add(diagnosisClose);
             diagnosis.Controls.Add(diagnosisText);
@@ -224,7 +234,7 @@ namespace CloudAtlasOS
             notice.BringToFront();
             diagnosisCopy.Click += (s, e) => Clipboard.SetText(diagnosisText.Text);
             diagnosisClose.Click += (s, e) => diagnosis.Visible = false;
-            diagnosisPreRelease.Click += async (s, e) => await UpdateAsync(Updater.PreRelease);
+            diagnosisLoad.Click += async (s, e) => await UpdateAsync(diagnosisLink.Text.Trim());
             diagnosisLatest.Click += async (s, e) => await UpdateAsync(Updater.Latest);
 
             // Ctrl+Shift+D opens the diagnosis list. Here when the window has the keys; from the page, see Setup.
@@ -366,8 +376,8 @@ namespace CloudAtlasOS
         }
 
         /// <summary>
-        /// At every start and every return to the window. `chosen` is the release that was clicked in the
-        /// diagnosis list, or null.
+        /// At every start and every return to the window. `chosen` comes from the diagnosis list (Updater.Latest
+        /// or the link to a ZIP file), else it is null.
         /// </summary>
         async Task UpdateAsync(string chosen)
         {
@@ -380,7 +390,7 @@ namespace CloudAtlasOS
             }
             if (checking) return;
             checking = true;
-            string name = chosen == Updater.PreRelease ? "pre-release" : "latest release";
+            string name = chosen == Updater.Latest ? "latest release" : "version from the link";
             if (chosen != null)
             {
                 diagnosis.Visible = false;
@@ -388,7 +398,7 @@ namespace CloudAtlasOS
             }
             // A running app is not covered while the search goes on.
             else if (!running) ShowNotice(Checking, -1);
-            // The relays are asked while GitHub is. A chosen release is taken from GitHub alone.
+            // The relays are asked while GitHub is. What was chosen has one source only.
             Task<string> relaySearch = chosen == null ? AskRelaysAsync() : null;
             var result = await Task.Run(() => Updater.RefreshAsync(chosen, relaySearch, percent =>
                 BeginInvoke(new Action(() => ShowNotice("Updating Cloud Atlas OS… " + percent + " %", percent)))));
@@ -396,9 +406,10 @@ namespace CloudAtlasOS
             if (chosen != null && result != Updater.Result.Installed)
             {
                 notice.Visible = false;
-                ShowDiagnosis(result == Updater.Result.None ? "The " + name + " is already the version on this device."
-                    : result == Updater.Result.Missing ? "There is no " + name + " on GitHub at the moment. Nothing has changed."
-                    : "The " + name + " could not be loaded. Nothing has changed. The log below says why.",
+                ShowDiagnosis(result == Updater.Result.Failed
+                    ? "The " + name + " could not be loaded. Nothing has changed. The log below says why."
+                    : chosen == Updater.Latest ? "The latest release is already the version on this device."
+                    : "The version from the link is not newer than the one on this device. Nothing has changed.",
                     diagnosisClosable);
                 return;
             }

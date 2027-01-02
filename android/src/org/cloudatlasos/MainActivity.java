@@ -13,11 +13,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebView;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -128,8 +131,8 @@ public class MainActivity extends Activity implements Page.Screen {
     }
 
     /**
-     * At every start and every return to the screen, except while a LIVE ride runs. `chosen` is the release that
-     * was tapped in the diagnosis list, or null.
+     * At every start and every return to the screen, except while a LIVE ride runs. `chosen` comes from the
+     * diagnosis list (Updater.LATEST or the link to a ZIP file), else it is null.
      */
     private void update(String chosen) {
         if (chosen != null && (checking || Page.live)) {
@@ -139,7 +142,7 @@ public class MainActivity extends Activity implements Page.Screen {
         if (checking) return;
         checking = true;
         Handler ui = new Handler(Looper.getMainLooper());
-        String name = Updater.PRE_RELEASE.equals(chosen) ? "pre-release" : "latest release";
+        String name = Updater.LATEST.equals(chosen) ? "latest release" : "version from the link";
         if (chosen != null) {
             root.removeView(diagnosis);
             showNotice("Loading the " + name + "…", -1);
@@ -156,11 +159,11 @@ public class MainActivity extends Activity implements Page.Screen {
                 if (isDestroyed()) return;
                 if (chosen != null && result != Updater.Result.INSTALLED) {
                     hideNotice();
-                    showDiagnosis(result == Updater.Result.NONE
-                        ? "The " + name + " is already the version on this device."
-                        : result == Updater.Result.MISSING
-                        ? "There is no " + name + " on GitHub at the moment. Nothing has changed."
-                        : "The " + name + " could not be loaded. Nothing has changed. The log below says why.",
+                    showDiagnosis(result == Updater.Result.FAILED
+                        ? "The " + name + " could not be loaded. Nothing has changed. The log below says why."
+                        : Updater.LATEST.equals(chosen)
+                        ? "The latest release is already the version on this device."
+                        : "The version from the link is not newer than the one on this device. Nothing has changed.",
                         diagnosisClosable);
                     return;
                 }
@@ -256,21 +259,32 @@ public class MainActivity extends Activity implements Page.Screen {
             diagnosisClose = new Button(this);
             diagnosisClose.setText("Close");
             diagnosisClose.setOnClickListener(v -> root.removeView(diagnosis));
-            Button preRelease = new Button(this);
-            preRelease.setText("Pre-release");
-            preRelease.setOnClickListener(v -> update(Updater.PRE_RELEASE));
+            EditText link = new EditText(this);
+            link.setHint("Link to the ZIP file");
+            link.setTextColor(Color.WHITE);
+            link.setHintTextColor(Color.GRAY);
+            link.setTextSize(14);
+            link.setSingleLine();
+            link.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            Button load = new Button(this);
+            load.setText("Load");
+            load.setOnClickListener(v -> {
+                getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
+                update(link.getText().toString().trim());
+            });
+            LinearLayout loading = new LinearLayout(this);
+            loading.addView(link, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            loading.addView(load);
             Button latest = new Button(this);
             latest.setText("Latest");
             latest.setOnClickListener(v -> update(Updater.LATEST));
-            LinearLayout releases = new LinearLayout(this);
-            releases.addView(preRelease);
-            releases.addView(latest);
             LinearLayout buttons = new LinearLayout(this);
             buttons.addView(copy);
+            buttons.addView(latest);
             buttons.addView(diagnosisClose);
             diagnosis.addView(diagnosisTitle);
             diagnosis.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-            diagnosis.addView(releases);
+            diagnosis.addView(loading);
             diagnosis.addView(buttons);
         }
         diagnosisTitle.setText(title);

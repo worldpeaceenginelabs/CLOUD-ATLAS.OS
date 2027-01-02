@@ -22,7 +22,6 @@ import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -61,8 +60,6 @@ final class Updater {
     private static final String RELEASES = "https://github.com/worldpeaceenginelabs/CLOUD-ATLAS.OS/releases/";
     /** Where latest.json is published besides the relays. */
     static final String LATEST = RELEASES + "latest/download/latest.json";
-    /** The latest.json of the pre-release. Only "Pre-release" in the diagnosis list takes it. */
-    static final String PRE_RELEASE = RELEASES + "download/preview/latest.json";
     private static final int CHECK_TIMEOUT_MS = 5_000;
     private static final int DOWNLOAD_TIMEOUT_MS = 30_000;
     /** The relay search gives its relays 5 seconds; this also covers loading its page. */
@@ -80,11 +77,8 @@ final class Updater {
         void percent(int percent);
     }
 
-    /**
-     * What a search for updates ended with. NONE: nothing to install. MISSING: the chosen release is not on
-     * GitHub. FAILED: there is a version to take, but it could not be installed.
-     */
-    enum Result { NONE, INSTALLED, MISSING, FAILED }
+    /** What a search for updates ended with. NONE: nothing to install. FAILED: a version could not be installed. */
+    enum Result { NONE, INSTALLED, FAILED }
 
     /** A latest.json with a valid signature. */
     private static final class Offer {
@@ -136,19 +130,25 @@ final class Updater {
     }
 
     /**
-     * Installs a newer version if there is one. With `chosen`, LATEST or PRE_RELEASE, it installs what that
-     * release holds, also an older version. Whatever goes wrong, the version that is here stays.
+     * Installs a newer version if there is one. `chosen` is null for the automatic search, LATEST for the latest
+     * release, also if it is older than what is here, or the link to a ZIP file, whose latest.json lies next to
+     * it. Whatever goes wrong, the version that is here stays.
      */
     static Result refresh(Context context, String chosen, Progress progress) {
-        // The relays are asked while GitHub is. A chosen release is taken from GitHub alone.
+        boolean latest = LATEST.equals(chosen);
+        String link = latest ? null : chosen;
+        if (link != null && !link.matches("https://\\S+\\.zip")) {
+            note(context, "not an https:// link to a ZIP file: " + link);
+            return Result.FAILED;
+        }
+        // The relays are asked while GitHub is. What was chosen has one source only.
         Search search = chosen == null ? new Search(context) : null;
-        String github = chosen == null ? LATEST : chosen;
+        String source = link == null ? LATEST : link.substring(0, link.lastIndexOf('/') + 1) + "latest.json";
         List<String> texts = new ArrayList<>();
         try {
-            texts.add(readText(open(github + "?t=" + System.currentTimeMillis(), CHECK_TIMEOUT_MS).getInputStream()));
+            texts.add(readText(open(source + "?t=" + System.currentTimeMillis(), CHECK_TIMEOUT_MS).getInputStream()));
         } catch (IOException e) {
-            note(context, "no latest.json from " + github + ": " + why(e));
-            if (chosen != null) return e instanceof FileNotFoundException ? Result.MISSING : Result.FAILED;
+            note(context, "no latest.json from " + source + ": " + why(e));
         }
         if (search != null) texts.addAll(search.answers(context));
 
@@ -171,13 +171,19 @@ final class Updater {
         }
         if (best == null) return chosen == null ? Result.NONE : Result.FAILED;
         long stored = number(root, "current");
-        if (chosen == null ? best.version <= stored : best.version == stored) {
+        // Only the latest release may go back to an older version: old archives carry a valid signature too.
+        if (latest ? best.version == stored : best.version <= stored) {
             note(context, "nothing to install (found " + best.version + ", here " + stored + ")");
             return Result.NONE;
         }
         Set<String> addresses = new LinkedHashSet<>();
         for (Offer offer : offers) {
             if (offer.version == best.version && offer.sha256.equals(best.sha256)) addresses.addAll(offer.zip);
+        }
+        // A link is fetched from where it points, not from the addresses in its latest.json.
+        if (link != null) {
+            addresses.clear();
+            addresses.add(link);
         }
         root.mkdirs();
         File archive = new File(root, "download.tmp");
@@ -368,9 +374,7 @@ final class Updater {
         connection.setConnectTimeout(timeout);
         connection.setReadTimeout(timeout);
         connection.setRequestProperty("Cache-Control", "no-cache");
-        int code = connection.getResponseCode();
-        if (code == 404) throw new FileNotFoundException("HTTP 404");
-        if (code != 200) throw new IOException("HTTP " + code);
+        if (connection.getResponseCode() != 200) throw new IOException("HTTP " + connection.getResponseCode());
         return connection;
     }
 
