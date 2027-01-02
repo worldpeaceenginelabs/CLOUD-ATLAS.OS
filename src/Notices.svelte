@@ -9,7 +9,7 @@
   // -----------------------------------------------------------------------
   import { appStore, closeToast, closeStatus, closeNeedApp, declineLink, acceptOfferedLink, confirmMenuSwitch, declineMenuSwitch, requestAbort, showTooltip, requestBlock, closeBlockQuestion } from './orchestrator/appStore';
   import { shortLink } from './shared/windowLock';
-  import { platform } from './shared/shell';
+  import { platform, shell } from './shared/shell';
   import ModalHeader from './shared/ModalHeader.svelte';
 
   // The newest release carries both files under these names.
@@ -18,6 +18,7 @@
   const WINDOWS_FILE = `${RELEASE}/CloudAtlasOS-Setup-1.0.1L40.exe`;
 
   const onIOS = platform() === 'ios';
+  const inApp = !!shell();
 
   /** The LiveView is on screen: everything about a LIVE ride is said there, and the pill is not shown. */
   $: liveScreen = !!($appStore.live || $appStore.liveStart);
@@ -115,6 +116,13 @@
             <a href={WINDOWS_FILE}>Windows</a>
           {/if}
         </div>
+        <!-- LIVE needs Android. Outside the apps the Windows app is named too, as what it is: for the PC, without LIVE. -->
+        {#if !inApp && !$appStore.needApp.openOn.includes('windows')}
+          <p>The Android app does everything. For your PC, there is also a Windows app, without LIVE.</p>
+          <div class="link-actions">
+            <a href={WINDOWS_FILE}>Windows</a>
+          </div>
+        {/if}
       </div>
     </div>
   </div>
