@@ -4,7 +4,7 @@
     "target": {
       "namespace": "android_app",
       "package_name": "org.cloudatlasos",
-      "sha256_cert_fingerprints": ["0C:D9:53:82:00:DB:CF:2B:FE:B2:DC:3D:51:9F:C3:60:27:B9:20:2E:4B:49:F2:F8:6A:01:00:A3:71:64:DA:72"]
+      "sha256_cert_fingerprints": ["47:0D:F6:6D:D8:6C:26:B1:B6:79:D8:DE:D5:2B:60:31:83:5A:04:03:98:3F:C9:87:AC:29:77:F3:5A:DB:49:68"]
     }
   }
 ]
