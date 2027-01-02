@@ -140,6 +140,8 @@ export function createAreaPicker(
           if (!currentCarto) return;
 
           currentRectangle = rectangleFromCartos(startCarto, currentCarto);
+          // The rectangle follows through a callback, which Cesium does not notice by itself.
+          viewer.scene.requestRender();
         },
         Cesium.ScreenSpaceEventType.MOUSE_MOVE
       );
@@ -154,6 +156,7 @@ export function createAreaPicker(
 
           if (endCarto) {
             currentRectangle = rectangleFromCartos(startCarto, endCarto);
+            viewer.scene.requestRender();
 
             onSelect(toBoundingBox(startCarto, endCarto));
           }

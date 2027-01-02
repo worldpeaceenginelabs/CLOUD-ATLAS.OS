@@ -378,6 +378,8 @@ export interface AppState {
   busyText: string | null;
   /** Ids of the own listings and missions whose deletion not every section has confirmed yet. */
   deleting: string[];
+  /** A LIVE ride's last message still waits in the outbox: the Android app stays awake for it. */
+  rideSending: boolean;
   /** The mission that was last handed over for publishing: what became of it. */
   missionSave: { nonce: number; status: 'saving' | 'saved' | 'failed' } | null;
 
@@ -473,6 +475,7 @@ const initialState: AppState = {
   asking: null,
   busyText: null,
   deleting: [],
+  rideSending: false,
   missionSave: null,
   relays: [],
   relayAdd: null,
@@ -655,6 +658,10 @@ export function setBusyText(busyText: string | null) {
 
 export function setDeleting(ids: string[]) {
   appStore.update((s) => (s.deleting.join() === ids.join() ? s : { ...s, deleting: ids }));
+}
+
+export function setRideSending(rideSending: boolean) {
+  appStore.update((s) => (s.rideSending === rideSending ? s : { ...s, rideSending }));
 }
 
 export function finishMissionSave(nonce: number, saved: boolean) {

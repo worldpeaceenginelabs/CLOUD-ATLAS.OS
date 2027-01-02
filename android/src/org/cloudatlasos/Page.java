@@ -64,11 +64,13 @@ final class Page {
     /** Made at every start and written into our own page only: without it nobody gets the functions of Shell. */
     private static final String WORD = word();
 
-    private static WebView view;
-    /** The screen is not showing the app. The page itself cannot tell, see AwakeWebView. */
+    private static AwakeWebView view;
+    /** The screen is not showing the app. While `awake`, the page itself cannot tell, see AwakeWebView. */
     static volatile boolean hidden;
     /** A LIVE ride is running: no update is taken then. */
     static volatile boolean live;
+    /** A LIVE ride runs or its last message still waits: the page and the phone stay awake in the background. */
+    static volatile boolean awake;
     /** The path of a link that was tapped outside and waits for the page. */
     static volatile String link;
     /** How long a freshly shown version has to say that it runs. */
@@ -100,15 +102,24 @@ final class Page {
 
     private Page() {}
 
-    /** A WebView that never learns that its window is hidden, otherwise the page gets paused. */
+    /** While `awake`, the WebView never learns that its window is hidden, otherwise the page gets paused. */
     private static final class AwakeWebView extends WebView {
+        /** The visibility that Android reported last. */
+        private int window = View.VISIBLE;
+
         AwakeWebView(Context context) {
             super(context);
         }
 
         @Override
         protected void onWindowVisibilityChanged(int visibility) {
-            super.onWindowVisibilityChanged(View.VISIBLE);
+            window = visibility;
+            follow();
+        }
+
+        /** Hands on the window's visibility, or "visible" while `awake`. */
+        void follow() {
+            super.onWindowVisibilityChanged(awake ? View.VISIBLE : window);
         }
     }
 
@@ -177,10 +188,16 @@ final class Page {
             if (pubkey.matches("[0-9a-f]{64}")) Page.identify(app, pubkey);
         }
 
-        /** The page says that a LIVE ride starts or ends. */
+        /** The page says whether a LIVE ride runs and whether its last message still waits. */
         @JavascriptInterface
-        public void live(boolean busy) {
-            Page.live = busy;
+        public void live(boolean ride, boolean sending) {
+            Page.live = ride;
+            // JavaScript calls arrive on another thread.
+            new Handler(Looper.getMainLooper()).post(() -> {
+                Page.awake = ride || sending;
+                if (view != null) view.follow();
+                KeepService.follow();
+            });
         }
 
         /** The page's key record, decrypted; empty if there is none or it cannot be read. */
@@ -521,8 +538,8 @@ final class Page {
     }
 
     /**
-     * Tells the page that it is in front again, as a browser would. The app then builds its relay
-     * connections anew, because a socket may be dead although it looks open.
+     * Tells a page that did not learn that it was hidden that it is in front again, as a browser would. The app
+     * then builds its relay connections anew, because a socket may be dead although it looks open.
      */
     static void wake() {
         if (view != null) view.evaluateJavascript("document.dispatchEvent(new Event('visibilitychange'))", null);

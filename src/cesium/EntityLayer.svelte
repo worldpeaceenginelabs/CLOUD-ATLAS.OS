@@ -286,11 +286,7 @@
         if (!recordId) return;
 
         // The pulsing location rings open the profile instead of zooming in.
-        if (
-          recordId === OWN_RINGS_ID ||
-          recordId === `${OWN_RINGS_ID}_outer` ||
-          recordId === `${OWN_RINGS_ID}_inner`
-        ) {
+        if (recordId === OWN_RINGS_ID) {
           openProfile();
           return;
         }

@@ -775,6 +775,12 @@
     return { ...n, px: base.x, py: base.y };
   }) : [];
 
+  /** How strongly a hexagon shows: faded while it cannot be picked. */
+  $: nodeOpacity = (node: MenuNode) =>
+    node.lock === 'closed' || node.lock === 'app'
+      ? 0.35
+      : node.dimmed && !node.selected && !tour?.lit.includes(node.id) ? 0.22 : 1;
+
   const gradId = 'hexgrad_' + Math.random().toString(36).slice(2);
   const glowId = 'hexglow_' + Math.random().toString(36).slice(2);
 
@@ -885,15 +891,14 @@
 
     <!-- Menu nodes -->
     {#each nodePositions as node}
+      {@const marked = node.formRow ? node.done : node.selected}
       <g
         class:menu-locked={locked}
         data-node-id={node.id}
         style="
           pointer-events:{node.lock === 'closed' ? 'none' : 'all'};
           cursor:{node.lock === 'closed' ? 'default' : didDrag ? 'grabbing' : 'pointer'};
-          opacity:{(node.lock === 'closed' || node.lock === 'app')
-            ? 0.35
-            : (node.dimmed && !node.selected && !tour?.lit.includes(node.id)) ? 0.22 : 1};
+          opacity:{nodeOpacity(node)};
           transition: opacity 0.25s;
         "
         on:click={() => !didDrag && go(node.id)}
@@ -905,21 +910,15 @@
             : (node.selected ? 'rgba(51,91,244,0.38)' : '#111')}
           style="pointer-events:all;"
         />
+        <!-- Not marked: the line is on the layer below, here it only takes taps. -->
         <path
           d={hexPath(node.px, node.py, R)}
           fill="none"
-          stroke={node.formRow
-            ? (node.done ? '#57e389' : '#ff6b6b')
-            : (node.selected ? '#8fb0ff' : `url(#${gradId})`)}
-          stroke-width={((node.formRow ? node.done : node.selected) ? 3 : 1.5) * scale}
-          opacity={(node.formRow ? node.done : node.selected) ? 1 : 0.85}
-          filter={(node.formRow ? node.done : node.selected) ? `url(#${glowId})` : 'none'}
+          stroke={!marked ? 'transparent' : node.formRow ? '#57e389' : '#8fb0ff'}
+          stroke-width={(marked ? 3 : 1.5) * scale}
+          filter={marked ? `url(#${glowId})` : 'none'}
           style="pointer-events:all;"
-        >
-          {#if !(node.formRow ? node.done : node.selected)}
-            <animate attributeName="opacity" values="0.5;1;0.5" dur="2.8s" repeatCount="indefinite"/>
-          {/if}
-        </path>
+        />
         {#each node.label.split('\n') as line, li}
           {@const labelFont = fitLabelFont(node.label, HEX_W, FONT, MIN_LABEL_FONT)}
           <text
@@ -932,12 +931,29 @@
               : (node.selected ? '#e4ecff' : '#fff')}
             font-size={labelFont}
             font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-            font-weight={(node.formRow ? node.done : node.selected) ? 700 : 600}
+            font-weight={marked ? 700 : 600}
             letter-spacing="0.5"
             style="pointer-events:none; user-select:none;"
           >{line}</text>
         {/each}
       </g>
+    {/each}
+  </svg>
+
+  <!-- The pulsing lines of the hexagons that are not marked, on a layer of their own: the browser fades it as a
+       whole, without drawing the menu anew in every frame. -->
+  <svg class="hexoutlines" xmlns="http://www.w3.org/2000/svg">
+    {#each nodePositions as node}
+      {#if !(node.formRow ? node.done : node.selected)}
+        <g class:menu-locked={locked} style="opacity:{nodeOpacity(node)}; transition: opacity 0.25s;">
+          <path
+            d={hexPath(node.px, node.py, R)}
+            fill="none"
+            stroke={node.formRow ? '#ff6b6b' : `url(#${gradId})`}
+            stroke-width={1.5 * scale}
+          />
+        </g>
+      {/if}
     {/each}
   </svg>
 
@@ -1013,7 +1029,8 @@
     display: none;
   }
 
-  .hexmenu {
+  .hexmenu,
+  .hexoutlines {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -1027,6 +1044,15 @@
     -webkit-user-select: none;
   }
 
+
+  .hexoutlines {
+    animation: outline-pulse 2.8s linear infinite;
+  }
+
+  @keyframes outline-pulse {
+    0%, 100% { opacity: 0.5; }
+    50% { opacity: 1; }
+  }
 
   /* Locked: visible, but clearly not to be tapped. */
   .menu-locked {

@@ -283,10 +283,7 @@ namespace CloudAtlasOS
             ShowNotice(Checking, -1);
             try
             {
-                // No throttling: the page must keep its timers while the window is minimized.
-                var options = new CoreWebView2EnvironmentOptions(
-                    additionalBrowserArguments: "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows");
-                environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Updater.Data, "webview"), options);
+                environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Updater.Data, "webview"));
                 await web.EnsureCoreWebView2Async(environment);
             }
             catch (WebView2RuntimeNotFoundException)

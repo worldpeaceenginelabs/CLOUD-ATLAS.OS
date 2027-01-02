@@ -19,14 +19,19 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 
-/** Keeps the process, the CPU and the position source awake until "Exit" is tapped in the notification. */
+/**
+ * Keeps the process until "Exit" is tapped in the notification, and the CPU and the position source awake while
+ * Page.awake.
+ */
 public class KeepService extends Service implements LocationListener {
     private static final String EXIT = "org.cloudatlasos.EXIT";
     /** Sent to MainActivity by the "Diagnose" button of the notification. */
     static final String DIAGNOSE = "org.cloudatlasos.DIAGNOSE";
 
+    /** The service while it exists, null otherwise. */
+    private static KeepService service;
+
     private PowerManager.WakeLock wakeLock;
-    private boolean running;
 
     /** "LIVE update" with the phone's notification tone. The page vibrates by itself. */
     static void alert(Context context) {
@@ -48,7 +53,14 @@ public class KeepService extends Service implements LocationListener {
             .build());
     }
 
-    @SuppressLint({"MissingPermission", "WakelockTimeout"})
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        wakeLock = getSystemService(PowerManager.class)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "caos:keep");
+        service = this;
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && EXIT.equals(intent.getAction())) {
@@ -81,21 +93,26 @@ public class KeepService extends Service implements LocationListener {
             .build();
         startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
 
-        // Opening the app again must not register everything a second time.
-        if (running) return START_NOT_STICKY;
-        running = true;
+        follow();
+        return START_NOT_STICKY;
+    }
 
-        wakeLock = getSystemService(PowerManager.class)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "caos:keep");
-        wakeLock.acquire();
-
-        LocationManager locations = getSystemService(LocationManager.class);
+    /** Takes or gives up the wake lock and the position source, as Page.awake says. */
+    @SuppressLint({"MissingPermission", "WakelockTimeout"})
+    static void follow() {
+        if (service == null || service.wakeLock.isHeld() == Page.awake) return;
+        LocationManager locations = service.getSystemService(LocationManager.class);
+        if (!Page.awake) {
+            locations.removeUpdates(service);
+            service.wakeLock.release();
+            return;
+        }
+        service.wakeLock.acquire();
         for (String provider : new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
             if (locations.getAllProviders().contains(provider)) {
-                locations.requestLocationUpdates(provider, 5_000, 0, this, Looper.getMainLooper());
+                locations.requestLocationUpdates(provider, 5_000, 0, service, Looper.getMainLooper());
             }
         }
-        return START_NOT_STICKY;
     }
 
     /** The page reads the position itself; this request only keeps the position source running. */
@@ -115,7 +132,8 @@ public class KeepService extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         getSystemService(LocationManager.class).removeUpdates(this);
-        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        if (wakeLock.isHeld()) wakeLock.release();
+        service = null;
         super.onDestroy();
     }
 

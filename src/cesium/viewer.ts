@@ -30,6 +30,10 @@ const DEFAULT_VIEWER_OPTIONS: Cesium.Viewer.ConstructorOptions = {
   timeline: false,
   navigationHelpButton: false,
   shouldAnimate: true,
+  // The globe is drawn only when something changed, not in every frame: drawing costs battery.
+  requestRenderMode: true,
+  // Without a change it is drawn once a minute, which moves the day and night shadow on.
+  maximumRenderTimeChange: 60,
   skyBox: false,
   sceneModePicker: false,
   baseLayerPicker: false,
@@ -260,6 +264,8 @@ function configureImagery(viewer: Cesium.Viewer): void {
     }
 
     applyAlpha(currentAlpha);
+    // Still fading: the next frame has to be drawn too.
+    if (currentAlpha !== target) viewer.scene.requestRender();
   });
 }
 
@@ -283,4 +289,6 @@ function configureGlobe(viewer: Cesium.Viewer): void {
 
 function configureRendering(viewer: Cesium.Viewer): void {
   viewer.scene.highDynamicRange = true;
+  // Cesium draws by itself when the camera moves or tiles and imagery arrive, but not for a changed entity.
+  viewer.entities.collectionChanged.addEventListener(() => viewer.scene.requestRender());
 }

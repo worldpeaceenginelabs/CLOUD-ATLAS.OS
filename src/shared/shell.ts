@@ -3,7 +3,7 @@
  * It is what the page cannot do by itself: take the public key for the user agent, keep the private key in the
  * system's key store, hear that the web app runs, and tell the diagnosis about the app and save its file. The Android
  * app can also notify with the system's sound, hand over links that were tapped outside and hear when a LIVE ride
- * runs. And it says what the page runs on (see platform()).
+ * runs or its last message waits. And it says what the page runs on (see platform()).
  */
 
 import relays from '../../update/relays.json';
@@ -32,8 +32,11 @@ export interface AndroidShell extends Shell {
   alert(): void;
   /** The link that was tapped outside and waits for the page, once; empty if there is none. */
   takeLink(): string;
-  /** A LIVE ride starts or ends; no update is taken while one runs. */
-  live(busy: boolean): void;
+  /**
+   * `ride`: a LIVE ride runs, no update is taken then. `sending`: its last message still waits. While neither is so,
+   * the app lets the phone and the page rest in the background.
+   */
+  live(ride: boolean, sending: boolean): void;
 }
 
 export const shell = (): Shell | undefined => (globalThis as { CaosShell?: Shell }).CaosShell;

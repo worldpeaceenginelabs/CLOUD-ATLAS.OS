@@ -10,7 +10,7 @@ import { getNow } from './TimeSync';
 import { POSITION_KIND, type LivePositionMessage } from './SharedValidationRules';
 import type { RelaysApi } from './relays';
 import type { IngestItem } from './ReceiveVerifyApply';
-import { setDeleting, showError } from './appStore';
+import { setDeleting, setRideSending, showError } from './appStore';
 import { LIVE_END_TTL_SECS, LIVE_ORDER_RETRY_MS } from '../live/liveTimings';
 import type { LiveOrder } from '../live/liveMatch';
 import {
@@ -62,28 +62,31 @@ export function createOutbox(host: OutboxHost) {
   /** The deletions not every section has confirmed yet. */
   const openDeletes = () => own().filter((o): o is StoredDeleteOrder => o.kind === 'delete' && !o.done);
 
-  /** What "Deleting…" is shown for. */
-  const showDeleting = () => setDeleting(openDeletes().map((o) => `${o.from}:${dTagOf(o)}`));
+  /** What the Store tells of the orders: what "Deleting…" is shown for, and whether a ride's message still waits. */
+  function report() {
+    setDeleting(openDeletes().map((o) => `${o.from}:${dTagOf(o)}`));
+    setRideSending(own().some((o) => o.kind === 'cancel' || o.kind === 'done' || o.kind === 'failed'));
+  }
 
   /** Stores the orders; the stored ride stays as it is. */
   const save = () => saveLive(undefined, orders);
 
   function put(order: StoredOrder): Promise<void> {
     orders = [...orders.filter((o) => o.id !== order.id), order];
-    showDeleting();
+    report();
     return save();
   }
 
   function drop(order: StoredOrder): Promise<void> {
     orders = orders.filter((o) => o !== order);
-    showDeleting();
+    report();
     return save();
   }
 
   async function load(): Promise<void> {
     orders = await loadLiveOrders();
     markLoaded();
-    showDeleting();
+    report();
   }
 
   // ─── LIVE: messages to the partner and blocks ───
@@ -99,6 +102,7 @@ export function createOutbox(host: OutboxHost) {
       notBefore,
     };
     orders = [...orders.filter((o) => o.id !== entry.id), entry];
+    report();
   }
 
   /** The end of a match as a position event: it replaces the sender's last position. */
@@ -157,7 +161,7 @@ export function createOutbox(host: OutboxHost) {
       if (!order.done && (await host.getRelays().publish(order.event, confirmed)) !== null) {
         order.done = true;
         diagLine(`Deletion confirmed by every section: ${dTagOf(order)}`); // DIAG
-        showDeleting();
+        report();
         await host.ingestRaw([{ raw: order.event }]);
       }
       if (order.done && order.also.length) await host.getRelays().send(order.also, order.event, confirmed);

@@ -259,7 +259,7 @@ public class MainActivity extends Activity implements Page.Screen {
     protected void onResume() {
         super.onResume();
         Page.hidden = false;
-        Page.wake();
+        if (Page.awake) Page.wake();
         if (started) update();
     }
 

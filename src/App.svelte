@@ -53,9 +53,12 @@
   const NO_LINKS_ELSEWHERE = 'Cloud Atlas OS is already open in another window. You can’t open links while live.';
   const LINK_HANDED_OVER = 'The link will open in your other window. You can close this one and go back there.';
 
-  // The app around the page learns who this is and when a LIVE ride runs (no update is taken then).
+  // The app around the page learns who this is, when a LIVE ride runs (no update is taken then) and when its last
+  // message still waits (the Android app stays awake for both).
   $: if ($appStore.ownPubkey) shell()?.identify($appStore.ownPubkey);
-  $: androidShell()?.live(isLive($appStore.live?.status));
+  $: ride = isLive($appStore.live?.status);
+  $: rideSending = $appStore.rideSending;
+  $: androidShell()?.live(ride, rideSending);
 
   async function startAsSecondWindow(link: DeepLink | null) {
     // The running window stores its ride: asked there, not at the window, which may be asleep.
