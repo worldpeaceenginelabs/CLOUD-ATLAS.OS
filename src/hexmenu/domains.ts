@@ -91,6 +91,8 @@ export interface DetailsConfig {
   // (HexMenu writes 'in_person' for them), so nothing downstream ever
   // branches on whether a model has the selector.
   interactionMode?: true;
+  /** What the selector asks, where a model words it its own way (for offer and search). */
+  interactionHeading?: string;
   title?: { label: string; placeholder: string };
   category?: { options: CategoryOption[]; multi: boolean };
   /**
@@ -359,7 +361,6 @@ const PRODUCTION_CATEGORIES: CategoryOption[] = [
   { id: 'ceramics-pottery', name: 'Ceramics & Pottery' },
   { id: 'electronics', name: 'Electronics' },
   { id: 'handmade-art', name: 'Handmade Art' },
-  { id: 'food-production', name: 'Food Production' },
   { id: 'other-production', name: 'Other Production' },
 ];
 
@@ -509,7 +510,7 @@ export const DOMAINS: DomainConfig[] = [
         id: 'ridehailing', label: 'Ridehailing',
         anypay: ANYPAY_OPTIONS.map(o => o.id), // live path leaves all 5 open
         description: 'Real-time matching between someone who needs a ride and someone driving right now.',
-        examples: 'Person or package pickup, on-demand — no listing, no browsing.',
+        examples: 'Person, package or animal pickup, on-demand — no listing, no browsing.',
         internalOnly: true,
         // Chosen already when the form opens; can be changed as usual.
         preselect: { category: 'person', anypay: ['money'] },
@@ -552,6 +553,18 @@ export const DOMAINS: DomainConfig[] = [
     id: 'food', label: 'FOOD',
     models: [
       {
+        id: 'food_rescue', label: 'Food Rescue', anypay: ['swap', 'free'],
+        description: 'Rescue food from being wasted.',
+        examples: 'Surplus food from households or businesses.',
+        location: { geometry: 'point' },
+        details: {
+          title: { label: 'Title', placeholder: 'e.g. End-of-Day Bakery Surplus, Grocery Overstock...' },
+          category: { options: FOOD_RESCUE_CATEGORIES, multi: false },
+          description: { placeholder: "What's available, how much is there, and when should it be collected?" },
+          contact: { hint: 'Telegram, WhatsApp, Signal, or any link' },
+        },
+      },
+      {
         id: 'food_production', label: 'Food Production', anypay: ['money', 'share', 'zerodollar', 'swap'],
         description: 'People produce food or meals for others.',
         examples: 'Home cooking, bread, cheese, garden produce, community kitchens.',
@@ -588,18 +601,6 @@ export const DOMAINS: DomainConfig[] = [
           contact: { hint: 'Telegram, WhatsApp, Signal, or any link' },
         },
       },
-      {
-        id: 'food_rescue', label: 'Food Rescue', anypay: ['swap', 'free'],
-        description: 'Rescue food from being wasted.',
-        examples: 'Surplus food from households or businesses.',
-        location: { geometry: 'point' },
-        details: {
-          title: { label: 'Title', placeholder: 'e.g. End-of-Day Bakery Surplus, Grocery Overstock...' },
-          category: { options: FOOD_RESCUE_CATEGORIES, multi: false },
-          description: { placeholder: "What's available, how much is there, and when should it be collected?" },
-          contact: { hint: 'Telegram, WhatsApp, Signal, or any link' },
-        },
-      },
     ],
   },
   {
@@ -612,6 +613,7 @@ export const DOMAINS: DomainConfig[] = [
         location: { geometry: 'point' },
         details: {
           interactionMode: true,
+          interactionHeading: 'Mode of Delivery',
           title: { label: 'Title', placeholder: 'e.g. Logo Design, Web Development...' },
           category: { options: HELPOUT_CATEGORIES, multi: false },
           description: { placeholder: "What can you offer, and what's your experience?" },
@@ -625,6 +627,7 @@ export const DOMAINS: DomainConfig[] = [
         location: { geometry: 'point' },
         details: {
           interactionMode: true,
+          interactionHeading: 'Mode of Delivery',
           title: { label: 'Title', placeholder: 'e.g. Custom Furniture, 3D-Printed Parts...' },
           category: { options: PRODUCTION_CATEGORIES, multi: false },
           description: { placeholder: 'What can you make, and what do you need from the other person to get started?' },
@@ -716,6 +719,7 @@ export const DOMAINS: DomainConfig[] = [
         examples: 'Animal shelter help, environmental action, reforestation, community gardens, health drives, education projects, repair days.',
         location: { geometry: 'point' },
         details: {
+          interactionMode: true,
           title: { label: 'Project Title', placeholder: 'e.g. Beach Clean-Up...' },
           category: { options: SOCIAL_TIME_CATEGORIES, multi: false },
           date: { label: 'Date & Time' },

@@ -107,3 +107,65 @@ export function flyToRectangle(
     });
   });
 }
+
+/** How long the height stays up after the last zoom. */
+const HEIGHT_SHOWN_MS = 3000;
+
+function formatHeight(meters: number): string {
+  const m = Math.round(meters);
+  if (m < 1000) return `${m} m`;
+  const km = m / 1000;
+  return `${km < 10 ? km.toFixed(1) : Math.round(km).toLocaleString('en-US')} km`;
+}
+
+/**
+ * Tells the camera's height while the person zooms with the mouse wheel or two fingers: on every zoom and every
+ * change that follows it, and null once nothing zoomed for a while. Returns the function that stops it.
+ */
+export function watchZoom(viewer: Cesium.Viewer, show: (height: string | null) => void): () => void {
+  const container = viewer.container;
+  let shown: string | null = null;
+  let hide: ReturnType<typeof setTimeout> | undefined;
+  let fingerDistance = 0;
+  let fingerY = 0;
+
+  function zoomed(): void {
+    clearTimeout(hide);
+    hide = setTimeout(() => {
+      shown = null;
+      show(null);
+    }, HEIGHT_SHOWN_MS);
+    shown = formatHeight(viewer.camera.positionCartographic.height);
+    show(shown);
+  }
+
+  function onTouch(event: Event): void {
+    const { touches } = event as TouchEvent;
+    if (touches.length !== 2) return;
+
+    const distance = Math.hypot(touches[1].clientX - touches[0].clientX, touches[1].clientY - touches[0].clientY);
+    const y = (touches[0].clientY + touches[1].clientY) / 2;
+    // Fingers that move apart or together zoom; side by side up or down they tilt (touchTiltHandler.ts).
+    if (event.type === 'touchmove' && Math.abs(distance - fingerDistance) > Math.abs(y - fingerY)) zoomed();
+
+    fingerDistance = distance;
+    fingerY = y;
+  }
+
+  container.addEventListener('wheel', zoomed, { passive: true });
+  container.addEventListener('touchstart', onTouch, { passive: true });
+  container.addEventListener('touchmove', onTouch, { passive: true });
+
+  // The camera keeps moving after the wheel or the fingers stopped.
+  const stopFollowing = viewer.scene.postRender.addEventListener(() => {
+    if (shown !== null && formatHeight(viewer.camera.positionCartographic.height) !== shown) zoomed();
+  });
+
+  return () => {
+    clearTimeout(hide);
+    container.removeEventListener('wheel', zoomed);
+    container.removeEventListener('touchstart', onTouch);
+    container.removeEventListener('touchmove', onTouch);
+    if (!viewer.isDestroyed()) stopFollowing();
+  };
+}

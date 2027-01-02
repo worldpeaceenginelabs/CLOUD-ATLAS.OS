@@ -88,7 +88,7 @@
 
         {#if schema.interactionMode}
           <p class="hint">
-            {action === 'search' ? 'How do you want to take part?' : 'How can people take part?'}
+            {schema.interactionHeading ?? (action === 'search' ? 'How do you want to take part?' : 'How can people take part?')}
           </p>
 
           <div class="mode-row">

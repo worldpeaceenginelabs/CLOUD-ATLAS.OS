@@ -364,6 +364,23 @@ test('a search can leave the date open, an offer cannot', () => {
   assert.ok(missingFields(model, 'offer', values, PLACE, ['share']).includes('date'));
 });
 
+test('a mission area with its south above its north is refused', () => {
+  const sk = generateSecretKey();
+  const T = 1_900_000_000;
+  const area = (south: number, north: number) => finalizeEvent({
+    kind: MISSION_KIND,
+    created_at: T,
+    tags: [['d', 'mission-0'], ...typed('mission'), ['expiration', String(missionExpiration(T))]],
+    content: JSON.stringify({
+      uid: crypto.randomUUID(), title: 't', description: 'd', lanes: { brainstorming: 'https://example.org' },
+      location: { kind: 'area', west: 10, south, east: 11, north },
+    }),
+  }, sk);
+
+  assert.equal(validateEvent(area(19, 20), { nowSecs: T }).ok, true);
+  assert.equal((validateEvent(area(20, 19), { nowSecs: T }) as any).reason, 'mission area location has its south above its north');
+});
+
 test('a mission needs title, description, brainstorming link and location', () => {
   const full = { title: 't', description: 'd', lanes: { brainstorming: 'https://example.org' }, location: { kind: 'point' } };
   assert.deepEqual(missingMissionFields(full), []);

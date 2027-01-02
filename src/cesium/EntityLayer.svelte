@@ -22,8 +22,9 @@
   // Store record — never LIVE/LISTING/Mission business logic, and it never
   // calls into Orchestrator.ts or Nostr.
   //
-  // The device's own location rings are drawn here, from the start of the app on;
-  // they follow the GPS. A click on the rings is not a record: it opens the
+  // The device's own location rings are drawn here; they follow the GPS. The
+  // position is asked for once no tour is open, so the permission question does
+  // not interrupt the first-run tour. A click on the rings is not a record: it opens the
   // profile panel (openProfile).
   //
   // A request to show a record (`$appStore.openRequest`: a list row, a profile
@@ -35,6 +36,9 @@
   //
   // While the details of a listing with a route are open, its destination and
   // a dashed line to it are drawn, and the camera shows the whole route.
+  //
+  // An area mission is a pin in the middle of its area; the area itself is
+  // drawn while the details of that mission are open.
   //
   // Mount once, alongside <Cesium /> (after it, so the viewer exists by
   // the time this tries to place entities — though placement/picking both
@@ -85,6 +89,39 @@
     routeShown = null;
   }
 
+  // The area of the mission the details show, for as long as they are open.
+  let areaShown: { key: string; id: string } | null = null;
+  $: if (globeReady) syncArea($selectedRecord);
+
+  function removeArea() {
+    try {
+      if (areaShown) entity.remove(areaShown.id);
+    } catch {
+      // Cesium viewer already gone.
+    }
+
+    areaShown = null;
+  }
+
+  function syncArea(record: EntityRecord | null) {
+    const area = record?.kind === 'mission' && record.location.kind === 'area' ? record.location : null;
+    const key = record && area ? JSON.stringify([record.id, area]) : null;
+
+    if ((areaShown?.key ?? null) === key) return;
+
+    removeArea();
+    if (!record || !area || key === null) return;
+
+    const id = `area:${record.id}`;
+
+    try {
+      entity.add(id, lookOf(record, $appStore.ownPubkey), area);
+      areaShown = { key, id };
+    } catch {
+      // Cesium viewer not mounted yet.
+    }
+  }
+
   /** The start has its pin already: only the destination and the line are added. */
   function syncRoute(record: EntityRecord | null) {
     const ends = record?.kind === 'listing' ? routeOf(record.content.location) : null;
@@ -133,7 +170,7 @@
     const id = `temp:${record.id}`;
 
     try {
-      entity.add(id, lookOf(record, $appStore.ownPubkey), placeOf(record));
+      entity.add(id, lookOf(record, $appStore.ownPubkey), toLatLon(record)!);
       temporaryMarker = { record, id };
     } catch {
       temporaryMarker = { record, id: null };
@@ -199,20 +236,16 @@
     return own ? 'ownListing' : 'foreignListing';
   }
 
-  /** A representative lat/lon for entities whose location is always a single point — every kind except an Area mission. */
+  /** Where the pin of a record that has a location goes: its point, or the middle of its area. */
   function toLatLon(
     record: EntityRecord
   ): { latitude: number; longitude: number } | null {
-    if (record.kind === 'mission') {
-      return record.location.kind === 'point' ? record.location : null;
-    }
+    if (record.kind !== 'mission') return record.location;
+    if (record.location.kind === 'point') return record.location;
 
-    return record.location;
-  }
-
-  /** Where the pin of a record that has a location goes. */
-  function placeOf(record: EntityRecord): PinPlace {
-    return record.kind === 'mission' && record.location.kind === 'area' ? record.location : toLatLon(record)!;
+    const { west, south, east, north } = record.location;
+    // An area across the date line has its east west of its west.
+    return { latitude: (south + north) / 2, longitude: (west + east + (east < west ? 360 : 0)) / 2 };
   }
 
   /** Missions always have a location, a listing may have none (e.g. an online one). */
@@ -243,7 +276,7 @@
       }
 
       try {
-        entity.add(id, lookOf(record, state.ownPubkey), placeOf(record));
+        entity.add(id, lookOf(record, state.ownPubkey), toLatLon(record)!);
         activeMarkers.set(id, drawingOf(record));
       } catch {
         // Cesium viewer not mounted yet — retried on the next store change.
@@ -304,6 +337,8 @@
   let releasePosition: (() => void) | null = null;
   let startFlightDone = false;
 
+  $: if (!$appStore.tour && !releasePosition) releasePosition = devicePosition.retain();
+
   function showOwnRings(fix: { lat: number; lon: number }) {
     const state = { latitude: fix.lat, longitude: fix.lon, label: null, stale: false };
     if (ownRings) ownRings.update(state);
@@ -323,7 +358,6 @@
   }
 
   onMount(async () => {
-    releasePosition = devicePosition.retain();
     await waitForGlobeLoaded();
 
     globeReady = true;
@@ -344,6 +378,7 @@
 
     removeTemporaryMarker();
     removeRoute();
+    removeArea();
     releasePosition?.();
     // The viewer may be gone already, and the rings with it.
     try {

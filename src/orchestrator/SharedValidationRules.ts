@@ -836,6 +836,8 @@ function validateMission(event: NostrEvent): Verdict<Validated> {
   } else if (location.kind === 'area') {
     const box = ['west', 'south', 'east', 'north'].every((k) => typeof location[k] === 'number' && Number.isFinite(location[k]));
     if (!box) return violation('mission area location has no valid bounds');
+    // The globe cannot draw an area upside down: it stops drawing altogether.
+    if ((location.south as number) > (location.north as number)) return violation('mission area location has its south above its north');
   } else {
     return violation('mission location is neither a point nor an area');
   }

@@ -1,5 +1,5 @@
 import { getActiveViewer, waitForGlobeLoaded } from './viewer';
-import { flyTo, getCameraState, flyToRectangle, lockNorthUp } from './camera';
+import { flyTo, getCameraState, flyToRectangle, lockNorthUp, watchZoom } from './camera';
 import type { FlyToTarget } from './camera';
 import { devicePosition } from './location';
 import { createLocationPicker } from './pickLocation';
@@ -68,6 +68,10 @@ export const ready = waitForGlobeLoaded;
 export const camera = {
   lockNorthUp(locked: boolean): void {
     lockNorthUp(requireViewer(), locked);
+  },
+  /** Tells the camera's height while the person zooms, null afterwards. Returns the function that stops it. */
+  watchZoom(show: (height: string | null) => void): () => void {
+    return watchZoom(requireViewer(), show);
   },
   flyTo(target: FlyToTarget, options?: { duration?: number }): Promise<void> {
     return flyTo(requireViewer(), target, options);

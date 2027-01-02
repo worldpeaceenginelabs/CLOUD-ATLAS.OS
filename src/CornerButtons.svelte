@@ -3,16 +3,23 @@
   // -----------------------------------------------------------------------
   // The round glass buttons in the corners: MissionTV (top right), About
   // (bottom left), My location (bottom right) and, in the apps, Paste a link
-  // above it: the apps have no address bar. Dumb: a tap goes to the Store
+  // above it: the apps have no address bar. While the person zooms, the camera's
+  // height stands at the right edge, halfway up. Dumb: a tap goes to the Store
   // (openMissionTV, openAbout, receivePastedLink) or to the map
-  // (location.locateMe). OverlayLayer.svelte shows it.
+  // (location.locateMe), the height comes
+  // from the map (camera.watchZoom). OverlayLayer.svelte shows it.
   // -----------------------------------------------------------------------
-  import { slide } from 'svelte/transition';
+  import { onMount } from 'svelte';
+  import { fade, slide } from 'svelte/transition';
   import { appStore, openMissionTV, openAbout, receivePastedLink } from './orchestrator/appStore';
-  import { location } from './cesium/api';
+  import { camera, location } from './cesium/api';
   import { shell } from './shared/shell';
 
   const inApp = !!shell();
+
+  /** The camera's height, only while it is to be seen. The globe is mounted before this component. */
+  let height: string | null = null;
+  onMount(() => camera.watchZoom((text) => (height = text)));
 
   /** The field that slides out of the Paste button, and what is in it. */
   let pasting = false;
@@ -44,6 +51,10 @@
     <line x1="12" y1="8" x2="12.01" y2="8"/>
   </svg>
 </button>
+
+{#if height}
+  <div class="height-display" transition:fade={{ duration: 200 }}>{height}</div>
+{/if}
 
 {#if $appStore.liveRestored}
   <button class="corner-btn locate-btn" on:click={() => location.locateMe()} title="My location" aria-label="My location">
@@ -127,6 +138,28 @@
   .locate-btn {
     bottom: 0;
     right: 0;
+  }
+
+  /* The camera's height (right edge, halfway up): the buttons' glass, but nothing to tap. */
+  .height-display {
+    position: absolute;
+    z-index: 1000;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    height: 32px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    color: white;
+    font: 600 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    pointer-events: none;
   }
 
   /* Paste a link (above My location) */

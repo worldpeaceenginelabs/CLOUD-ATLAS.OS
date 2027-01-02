@@ -121,6 +121,16 @@
     { duration: reduceMotion ? 0 : 380, easing: cubicOut }
   );
 
+  /** Where the panels around a target stood before the tour scrolled them. */
+  const scrolledFrom = new Map<Element, number>();
+
+  function scrollToTarget(el: Element) {
+    for (let panel = el.parentElement; panel; panel = panel.parentElement) {
+      if (!scrolledFrom.has(panel)) scrolledFrom.set(panel, panel.scrollTop);
+    }
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
   function findNode(id: string): Element | null {
     const v = CSS.escape(id);
     return document.querySelector(`[data-node-id="${v}"], [data-onboarding="${v}"]`);
@@ -153,8 +163,9 @@
     const isHex = found[0].hasAttribute('data-node-id');
     // A target inside a scrolling panel (EntityDetails' .scroll) may sit
     // below the fold. The shield keeps the person from scrolling during
-    // the tour, so bring it into view once here. No-op when already visible.
-    if (!isHex) found[0].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    // the tour, so bring it into view here (no-op when already visible); the
+    // panel goes back to where it stood when the tour ends.
+    if (!isHex) scrollToTarget(found[0]);
 
     const boxes = found.map((el) => {
       const b = el.getBoundingClientRect();
@@ -484,6 +495,7 @@
   onDestroy(() => {
     clearIntroTimers();
     clearInterval(viewTimer);
+    scrolledFrom.forEach((top, panel) => (panel.scrollTop = top));
     run += 1;
     if (resizeObserver) resizeObserver.disconnect();
   });
